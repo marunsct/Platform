@@ -2,7 +2,7 @@
 // A question the assistant asks, as a card: its choices as radios, checkboxes, a searchable list or a field, by kind
 // and number. The wording and plain labels are the model's, drawn as text only. Once answered it shrinks to a line
 // for each question.
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Sparkles, X } from "lucide-react";
 import { answeredLines } from "./answers";
 import type { Ask as Asked, Question } from "./types";
@@ -89,6 +89,37 @@ export function Choices({
   );
 }
 
+/** What is typed into a choice with more records than it lists, searched on the server once the typing pauses. */
+export function useSearch(find: ((q: string) => Promise<void>) | undefined) {
+  const [state, setState] = useState<"done" | "busy" | "failed">("done");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const asked = useRef(0);
+  useEffect(
+    () => () => {
+      asked.current++;
+      clearTimeout(timer.current);
+    },
+    [],
+  );
+  if (!find) return {};
+  const onSearch = (typed: string) => {
+    const mine = ++asked.current;
+    clearTimeout(timer.current);
+    if (!typed.trim()) return setState("done");
+    setState("busy");
+    const ended = (how: "done" | "failed") => mine === asked.current && setState(how);
+    timer.current = setTimeout(
+      () =>
+        void find(typed.trim()).then(
+          () => ended("done"),
+          () => ended("failed"),
+        ),
+      250,
+    );
+  };
+  return { onSearch, empty: state === "busy" ? "Searching…" : state === "failed" ? "The list could not be searched. Type again to retry." : undefined };
+}
+
 /** Several of many: found by typing, each chosen one a chip that can be taken away. */
 export function ManyCombobox({
   id,
@@ -97,6 +128,7 @@ export function ManyCombobox({
   picked,
   disabled,
   onPick,
+  onFind,
 }: {
   id?: string;
   label: string;
@@ -104,7 +136,9 @@ export function ManyCombobox({
   picked: string[];
   disabled?: boolean;
   onPick: (values: string[]) => void;
+  onFind?: (q: string) => Promise<void>;
 }) {
+  const search = useSearch(onFind);
   return (
     <div className="flex flex-col gap-1.5">
       {picked.length ? (
@@ -122,12 +156,14 @@ export function ManyCombobox({
           })}
         </ul>
       ) : null}
-      <Combobox id={id} aria-label={label} placeholder="Search" disabled={disabled} value="" options={options.filter((o) => !picked.includes(o.value))} onChange={(v) => onPick([...picked, v])} />
+      <Combobox id={id} aria-label={label} placeholder="Search" disabled={disabled} value="" options={options.filter((o) => !picked.includes(o.value))} onChange={(v) => onPick([...picked, v])} {...search} />
     </div>
   );
 }
 
-function OneQuestion({ q, picked, disabled, error, onPick, onClickOne }: { q: Question; picked: string[]; disabled: boolean; error?: string; onPick: (values: string[]) => void; onClickOne?: (value: string) => void }) {
+function OneQuestion({ q, picked, disabled, error, onPick, onClickOne, onFind }: { q: Question; picked: string[]; disabled: boolean; error?: string; onPick: (values: string[]) => void; onClickOne?: (value: string) => void; onFind?: (q: string) => Promise<void> }) {
+  const find = q.more ? onFind : undefined;
+  const search = useSearch(find);
   const name = useId();
   const options = q.options ?? [];
   const said = error ? (
@@ -142,16 +178,16 @@ function OneQuestion({ q, picked, disabled, error, onPick, onClickOne }: { q: Qu
       </Field>
     );
   }
-  const searched = q.kind === "one" ? options.length >= 8 : options.length > 7;
+  const searched = !!q.more || (q.kind === "one" ? options.length >= 8 : options.length > 7);
   return (
     <fieldset className="flex min-w-0 flex-col gap-1.5">
       <legend className="mb-1.5 font-medium break-words">{q.question}</legend>
       {!searched ? (
         <Choices name={name} kind={q.kind} options={options} picked={picked} cards={q.kind === "one" && options.length <= 4} disabled={disabled} onPick={onPick} onClickOne={onClickOne} />
       ) : q.kind === "one" ? (
-        <Combobox aria-label={q.question} placeholder="Search" disabled={disabled} value={picked[0] ?? ""} options={options} onChange={(v) => onPick([v])} />
+        <Combobox aria-label={q.question} placeholder="Search" disabled={disabled} value={picked[0] ?? ""} options={options} onChange={(v) => onPick([v])} {...search} />
       ) : (
-        <ManyCombobox label={q.question} options={options} picked={picked} disabled={disabled} onPick={onPick} />
+        <ManyCombobox label={q.question} options={options} picked={picked} disabled={disabled} onPick={onPick} onFind={find} />
       )}
       {said}
     </fieldset>
@@ -168,6 +204,7 @@ export function Ask({
   onSend,
   onElse,
   onChoice,
+  onFind,
 }: {
   ask: Asked;
   picked: string[][];
@@ -182,6 +219,8 @@ export function Ask({
   onElse: () => void;
   /** An older server's choice, sent as it reads. */
   onChoice: (choice: string) => void;
+  /** Searches the records of question n, and adds what it finds to the question's options. */
+  onFind?: (n: number, q: string) => Promise<void>;
 }) {
   const questions = ask.questions;
   const [elsewhere, setElsewhere] = useState(false);
@@ -227,7 +266,7 @@ export function Ask({
   }
   const only = questions.length === 1 ? questions[0]! : undefined;
   // one of a few answers at once
-  const atOnce = only?.kind === "one" && (only.options?.length ?? 0) <= 4;
+  const atOnce = only?.kind === "one" && !only.more && (only.options?.length ?? 0) <= 4;
   const complete = questions.every((_, i) => picked[i]?.some((v) => v.trim()));
   const set = (i: number, values: string[]) => onPick(questions.map((_, n) => (n === i ? values : (picked[n] ?? []))));
   const about = error ? questions.findIndex((q) => error.toLowerCase().startsWith(q.header.toLowerCase())) : -1;
@@ -250,6 +289,7 @@ export function Ask({
             disabled={disabled}
             error={about === i ? error : undefined}
             onPick={(values) => set(i, values)}
+            onFind={onFind && ((typed) => onFind(i, typed))}
             onClickOne={atOnce ? (value) => !disabled && onSend([[value]]) : undefined}
           />
         ))}

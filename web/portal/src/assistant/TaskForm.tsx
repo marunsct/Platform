@@ -3,7 +3,7 @@
 // confirmation card takes the fields' place. Continue sends the values, which makes a proposal and changes nothing.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
-import { Choices, ManyCombobox } from "./Ask";
+import { Choices, ManyCombobox, useSearch } from "./Ask";
 import type { FormItem } from "./chat";
 import type { Action, AskOption, Pair, TaskField } from "./types";
 import { Badge } from "../ui/Badge";
@@ -91,6 +91,7 @@ function TaskInput({
   error,
   disabled,
   onChange,
+  onFind,
 }: {
   field: TaskField;
   values: Record<string, unknown>;
@@ -99,8 +100,11 @@ function TaskInput({
   error: string | undefined;
   disabled: boolean;
   onChange: (value: unknown) => void;
+  onFind?: (q: string) => Promise<void>;
 }) {
   const name = useId();
+  const find = f.more ? onFind : undefined;
+  const typing = useSearch(find);
   const value = values[f.name];
   const found = optionsOf(f, values);
   // a choice that need not be made can be taken back
@@ -154,13 +158,13 @@ function TaskInput({
   else if (!options.length) control = <p className="text-small text-fg-muted">{f.depends ? "Make the choice above first." : "There is nothing to choose from."}</p>;
   else if (f.kind === "many") {
     control =
-      options.length > 7 ? (
-        <ManyCombobox label={f.label} options={ordered} picked={list<string>(value)} disabled={disabled} onPick={onChange} />
+      options.length > 7 || f.more ? (
+        <ManyCombobox label={f.label} options={ordered} picked={list<string>(value)} disabled={disabled} onPick={onChange} onFind={find} />
       ) : (
         <Choices name={name} kind="many" options={ordered} picked={list<string>(value)} disabled={disabled} onPick={onChange} />
       );
-  } else if (options.length >= 8) {
-    control = <Combobox aria-label={f.label} placeholder="Search" disabled={disabled} options={ordered} value={word(value)} onChange={onChange} />;
+  } else if (options.length >= 8 || f.more) {
+    control = <Combobox aria-label={f.label} placeholder="Search" disabled={disabled} options={ordered} value={word(value)} onChange={onChange} {...typing} />;
   } else {
     control = <Choices name={name} kind="one" options={ordered} picked={word(value) ? [word(value)] : []} cards={options.length <= 4} disabled={disabled} onPick={(v) => onChange(v[0])} />;
   }
@@ -199,6 +203,7 @@ export function TaskForm({
   onChange,
   onSubmit,
   onCancel,
+  onFind,
   review,
 }: {
   item: FormItem;
@@ -208,6 +213,8 @@ export function TaskForm({
   onChange: (change: Partial<FormItem>) => void;
   onSubmit: () => void;
   onCancel: () => void;
+  /** Searches the records of a field and adds what it finds to its options; with parent, loads those that parent brings. */
+  onFind?: (field: TaskField, q: string, parent?: string) => Promise<void>;
   /** The proposal's card. edit says whether the fields may be shown again, and whether a proposal still waits. */
   review: ((edit: "waiting" | "decided" | undefined) => ReactNode) | undefined;
 }) {
@@ -265,7 +272,12 @@ export function TaskForm({
   const change = (f: TaskField, value: unknown) => {
     const next = { ...values, [f.name]: value };
     // what depended on the earlier choice no longer fits
-    for (const other of steps.flatMap((s) => s.fields)) if (other.depends === f.name) delete next[other.name];
+    for (const other of steps.flatMap((s) => s.fields)) {
+      if (other.depends !== f.name) continue;
+      delete next[other.name];
+      // a record found by searching came without the choices that depend on it
+      if (word(value) && other.source && !other.options_by?.[word(value)]) onFind?.(other, "", word(value)).catch(() => {});
+    }
     const rest = { ...errors };
     delete rest[f.name];
     onChange({ values: next, errors: rest, suggested: item.suggested.filter((n) => n !== f.name) });
@@ -298,6 +310,7 @@ export function TaskForm({
               error={errors[f.name]}
               disabled={disabled || !!item.busy}
               onChange={(value) => change(f, value)}
+              onFind={onFind && ((q) => onFind(f, q))}
             />
           ))}
         </div>

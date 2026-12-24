@@ -23,6 +23,8 @@ export interface ComboboxProps {
   id?: string;
   "aria-label"?: string;
   placeholder?: string;
+  /** Called with what is typed, for options that are found elsewhere: whoever gives the options adds what it finds. */
+  onSearch?: (typed: string) => void;
   /** What to say when typing matches nothing. */
   empty?: string;
   disabled?: boolean;
@@ -30,7 +32,7 @@ export interface ComboboxProps {
   className?: string;
 }
 
-export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, ...rest }: ComboboxProps) {
+export function Combobox({ options, value, onChange, onSearch, id, placeholder, empty = "No matches.", disabled, autoFocus, className, ...rest }: ComboboxProps) {
   const own = useId();
   const listId = `${own}-list`;
   const [open, setOpen] = useState(false);
@@ -79,6 +81,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
         onClick={show}
         onChange={(e) => {
           setTyped(e.target.value);
+          onSearch?.(e.target.value);
           setOpen(true);
           list.setActive(0);
         }}

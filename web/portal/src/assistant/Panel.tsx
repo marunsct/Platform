@@ -436,6 +436,8 @@ export default function Panel({
             }}
             onTask={startTask}
             onForm={(key, change) => ("ask" in change ? chat.patchItem(key, "ask", { picked: change.ask, error: undefined }) : chat.patchItem(key, "form", change))}
+            onFindAsk={chat.searchAsk}
+            onFindForm={chat.searchForm}
             onFormSubmit={(item) => void chat.submitTask(item)}
             onFormEdit={(item, waiting) => void chat.editTask(item, waiting)}
             onFormCancel={(item) => {
