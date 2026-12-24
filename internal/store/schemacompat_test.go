@@ -42,6 +42,7 @@ var additiveMigrations = []string{
 	"0097_schema_compat.sql", "0098_jobs.sql", "0099_erase_directory_records.sql", "0100_data_lifecycle.sql",
 	"0101_data_hold.sql", "0102_launch_choice.sql", "0103_data_delete_by.sql", "0104_export_login.sql", "0104_export_login_validate.sql",
 	"0105_data_erase.sql", "0106_invitation_budget.sql", "0107_audit_evidence_index.sql", "0108_lookup_indexes.sql", "0109_audit_purge_bounded.sql", "0110_consent_per_app.sql",
+	"0111_binding_work_indexes.sql",
 }
 
 // TestEveryMigrationSaysWhetherItBreaksOlderBinaries: nobody adds a migration without deciding, and the marker is
