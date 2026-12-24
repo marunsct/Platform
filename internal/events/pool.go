@@ -25,16 +25,30 @@ type Pool struct {
 	started map[uuid.UUID]uint64 // order of the last start, for fairness
 	starts  uint64
 	slowNow int
+	again   map[uuid.UUID]bool // busy receivers that have more to be sent
+	more    chan struct{}
 }
 
 // NewPool returns a pool of workers; perGroup bounds the workers one group holds (0: no bound), and receivers whose
 // last turn took longer than slowAfter share at most half the workers.
 func NewPool(workers, perGroup int, slowAfter time.Duration) *Pool {
 	p := &Pool{workers: max(workers, 1), perGroup: perGroup, slowAfter: slowAfter, busy: map[uuid.UUID]uuid.UUID{},
-		groups: map[uuid.UUID]int{}, slow: map[uuid.UUID]bool{}, started: map[uuid.UUID]uint64{}}
+		groups: map[uuid.UUID]int{}, slow: map[uuid.UUID]bool{}, started: map[uuid.UUID]uint64{},
+		again: map[uuid.UUID]bool{}, more: make(chan struct{}, 1)}
 	p.freed = sync.NewCond(&p.mu)
 	return p
 }
+
+// Again says, from within a receiver's turn, that there is more for it: More is signalled once the turn has ended and
+// the receiver can start again.
+func (p *Pool) Again(receiver uuid.UUID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.again[receiver] = true
+}
+
+// More is signalled when a turn that called Again has ended.
+func (p *Pool) More() <-chan struct{} { return p.more }
 
 // Busy lists the receivers with a delivery in flight. Read what is due after calling it, leaving these out: a
 // receiver not listed cannot start before the caller starts it, so what was read about it is current.
@@ -110,6 +124,13 @@ func (p *Pool) start(receiver, group uuid.UUID, fn func()) bool {
 				p.slow[receiver] = true
 			} else {
 				delete(p.slow, receiver)
+			}
+			if p.again[receiver] {
+				delete(p.again, receiver)
+				select {
+				case p.more <- struct{}{}:
+				default: // signalled already, and not looked at yet
+				}
 			}
 			p.freed.Broadcast()
 		}()
