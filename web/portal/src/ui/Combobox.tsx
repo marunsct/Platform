@@ -118,8 +118,8 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
       />
       <ChevronsUpDown aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-fg-muted" />
       {open ? (
-        <div ref={popup} style={FLOATING} className="pop z-50 flex flex-col overflow-y-auto rounded-md bg-bg-elevated p-1 shadow-2" onMouseDown={(e) => e.preventDefault()}>
-          <ul id={listId} role="listbox" aria-label={rest["aria-label"] ?? "Choices"} hidden={!shown.length} className="max-h-72">
+        <div ref={popup} style={FLOATING} className="pop z-50 flex flex-col overflow-hidden rounded-md bg-bg-elevated p-1 shadow-2" onMouseDown={(e) => e.preventDefault()}>
+          <ul id={listId} role="listbox" aria-label={rest["aria-label"] ?? "Choices"} hidden={!shown.length} className="max-h-72 min-h-0 overflow-y-auto">
             {shown.map((o, i) => (
               <li
                 key={o.value}

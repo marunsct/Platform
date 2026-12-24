@@ -39,7 +39,7 @@ export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { lab
         <THead>
           <tr role="row">
             {columns.map((c) => (
-              <Th key={c.id} role="columnheader" className={c.className}>
+              <Th key={c.id} role="columnheader" className={cx(c.align === "right" && "text-right", c.className)}>
                 {c.header}
               </Th>
             ))}
@@ -58,7 +58,7 @@ export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { lab
                     role="cell"
                     data-title={c.priority === 1 ? "" : undefined}
                     data-label={c.priority === 1 ? undefined : (c.label ?? (typeof c.header === "string" ? c.header : undefined))}
-                    className={cx(c.className)}
+                    className={cx(c.align === "right" && "text-right", c.className)}
                   >
                     {c.cell(row)}
                   </Td>
