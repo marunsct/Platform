@@ -13,8 +13,7 @@ package docs
 import "embed"
 
 // Corpus holds the user guide, the guides, the specification, the SQL contract and the assistant's own knowledge
-// files (screens.json, recipes.md and the retrieval questions).
+// files (screens.json and recipes.md).
 //
 //go:embed user-guide/*.md guide/*.md spec/*.md contract/sql/* assistant/screens.json assistant/recipes.md
-//go:embed assistant/eval/questions.yaml
 var Corpus embed.FS

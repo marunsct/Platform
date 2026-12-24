@@ -168,7 +168,7 @@ type question struct {
 // 95 % of docs/assistant/eval/questions.yaml.
 func TestDocsRetrieval(t *testing.T) {
 	ix := builtIndex(t)
-	raw, err := docs.Corpus.ReadFile("assistant/eval/questions.yaml")
+	raw, err := os.ReadFile("../../../docs/assistant/eval/questions.yaml") // not embedded: only this test reads it
 	if err != nil {
 		t.Fatal(err)
 	}
