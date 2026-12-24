@@ -867,7 +867,7 @@ async def test_the_role_of_the_shared_pool_is_checked_once(harness, fake, tenant
 def test_the_pools_defaults(fake):
     """The same in every SDK: 5 connections for a tenant's own pool, 10 for the shared one."""
     router = SyncTenantRouter(SyncMaturaAPI("http://matura", fake.app, fake.app, "s"))
-    base = dict(host="h", port=1, sslmode="disable", database="d", user="u", password="p")
+    base = {"host": "h", "port": 1, "sslmode": "disable", "database": "d", "user": "u", "password": "p"}
 
     def most(mode, limit=0, **sizes):
         r = SyncTenantRouter(router.api, **sizes) if sizes else router

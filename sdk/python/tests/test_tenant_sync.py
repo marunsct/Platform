@@ -4,6 +4,7 @@ storage of its tenant and no other, one storage that cannot be written neither b
 and storage that is new or has moved gets a full copy."""
 
 import asyncio
+import hashlib
 import socket
 import uuid
 
@@ -11,7 +12,7 @@ import httpx
 import pytest
 from fake_matura import FakeMatura, admin_url
 from fastapi import FastAPI
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.pool import NullPool
 
 from matura import Contract, MaturaAPI, RoutingError, sign, tenantsync
@@ -781,3 +782,44 @@ def test_one_sync_for_several_event_loops(world):
         assert asyncio.run(sync.catch_up()).ok
         assert asyncio.run(sync.apply(event)).ok
         assert name in fake.column(tenants["schema"][0], "matura_workspace", "name")
+
+
+def test_app_managed_storage_has_one_name_in_every_sdk():
+    """The rows ``copy:<tenant>`` hold it: apps in different languages may share a database."""
+    where = hashlib.sha256(b"db.example:5432/notes/owner/t_1").hexdigest()
+    for url in ("postgresql+asyncpg://owner:secret@db.example/notes", "postgresql://owner@db.example:5432/notes?x=1"):
+        assert tenantsync._app_key(make_url(url), "t_1") == "app/" + where
+
+
+async def test_the_rows_of_a_storages_place_are_as_in_every_sdk(world):
+    fake, tenants = world
+    assert (await synced(fake).catch_up()).ok
+    one, two = tenants["schema"][0], tenants["shared"]
+    head = str(len(fake.feed))
+    c = fake.tenants[one]
+    assert set(fake.sql(one, "SELECT stream, cursor FROM matura_sync_cursor")) == {
+        ("changes", head), ("copy:" + one, f"platform/server-1/{c['database']}/{c['schema']}")}
+    shared = f"platform/server-1/{fake.tenants[two[0]]['database']}/"
+    assert set(fake.sql(two[0], "SELECT stream, cursor FROM matura_sync_cursor")) == {
+        ("changes", head), *(("copy:" + t, shared) for t in two)}
+
+
+async def test_a_copy_that_is_stuck_in_the_database_ends_that_storages_run(world):
+    """The step's time is over while a statement runs: the connection is not used again, and the next run goes on."""
+    fake, tenants = world
+    sync = synced(fake, timeout=1)
+    contract = sync.contract
+    first, second = sorted(tenants["shared"])
+    stuck = {second}
+
+    async def hook(conn, e):
+        if e["data"]["workspace"]["tenant_id"] in stuck:
+            await conn.execute(text("SELECT pg_sleep(30)"))
+
+    contract.on("workspace", hook)
+    fake.workspace(second, "w")
+    report = await sync.catch_up()
+    assert set(report.failed) == {first, second} and first in report.copied, report
+    stuck.clear()
+    report = await sync.catch_up()
+    assert report.ok and report.copied == [second], report
