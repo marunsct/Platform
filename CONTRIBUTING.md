@@ -34,6 +34,15 @@ TypeScript SDK need Node.js and npm, the Python SDK needs `uv`, the Keycloak ext
 - A new source file starts with `SPDX-License-Identifier: Apache-2.0` in a comment. `python3 scripts/spdx.py` adds
   missing ones and `python3 scripts/spdx.py --check` fails when one is missing.
 
+## The hash of a data map
+
+An operator's approval, the evidence of a deletion that goes on over several turns, an isolation check and
+`matura data agent` name a data map by its hash (`internal/datamap/hash.go`), and compare it with one that another
+release may have computed. The hash is taken over the map as JSON, so a new field of the map without `omitempty`, a
+renamed key or a changed default changes it for maps already approved. `TestHashGolden` fails when that happens. Give a
+new field `omitempty` and leave it empty when it is not used. If the hash has to change, every one of those comparisons
+must also accept the earlier form, agents of the previous release included, before the golden value is updated.
+
 ## Database migrations
 
 Migrations (`internal/store/migrations`) run from `maturad migrate`, or when `maturad` starts with the owner's URL,
