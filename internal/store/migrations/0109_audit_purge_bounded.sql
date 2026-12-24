@@ -7,7 +7,7 @@
 -- when it takes both (store/audit.go). seq still decides what goes. The index on the chain and seq cannot serve these
 -- statements: they run under row-level security, where Postgres takes coalesce() in a condition for one that may leak.
 -- The conditions and orders name (tenant_id, id) together so that only that index fits them: given tenant_id = and an
--- order by id, Postgres may walk the primary key instead, over every other organisation's older events.
+-- id, Postgres may walk the primary key instead, over every other organisation's older events.
 -- An earlier maturad calls the functions as before.
 
 CREATE OR REPLACE FUNCTION matura_audit_purge(p_tenant uuid) RETURNS TABLE (purged bigint, anchor_seq bigint, anchor_hash bytea)
@@ -39,6 +39,12 @@ BEGIN
     SELECT c.seq INTO v_head FROM audit_chain c WHERE c.chain = p_tenant FOR UPDATE;
     IF v_head IS NULL THEN
         RETURN QUERY SELECT 0::bigint, NULL::bigint, NULL::bytea;
+        RETURN;
+    END IF;
+    IF (SELECT e.time FROM audit_event e
+        WHERE (e.tenant_id, e.id) >= (p_tenant, 0) AND (e.tenant_id, e.id) <= (p_tenant, 9223372036854775807)
+        ORDER BY e.tenant_id, e.id LIMIT 1) >= now() - make_interval(days => v_days) THEN
+        RETURN QUERY SELECT 0::bigint, NULL::bigint, NULL::bytea;  -- the usual case: the oldest event is not due
         RETURN;
     END IF;
     -- only a prefix: stop before the first event still inside the retention period
