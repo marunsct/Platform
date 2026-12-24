@@ -13,7 +13,8 @@ info:
       `operator-service-account` for a client's service account unless the installation allows it
       (`MATURA_OPERATOR_SERVICE_ACCOUNTS`; technical specification §4). Operator automation sends an operator token
       (`mop_...`, `POST /admin/v1/operator-tokens`) instead: it reaches only the routes of its scopes (403
-      `operator-token-scope` elsewhere). Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      `operator-token-scope` elsewhere): `x-matura-operator-scope` names each operation's, `none` where no token may
+      call it. Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
       `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
       `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
@@ -790,6 +791,7 @@ paths:
     get:
       operationId: getTenant
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: Get a tenant
       description: Members and operators. The `ETag` is the tenant's version, for `If-Match`.
       tags: [tenants]
@@ -806,7 +808,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -814,6 +816,7 @@ paths:
     patch:
       operationId: updateTenant
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Update a tenant
       description: |
         Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
@@ -868,7 +871,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -882,6 +885,7 @@ paths:
     delete:
       operationId: deleteTenant
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Delete a tenant
       description: |
         Owners and operators. The tenant becomes `pending_deletion` with `purge_after` (default 30 days,
@@ -906,7 +910,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -922,6 +926,7 @@ paths:
     post:
       operationId: restoreTenant
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Restore a tenant pending deletion
       description: Owners and operators, until `purge_after`. The tenant returns to the status it had (a suspended tenant stays suspended).
       tags: [tenants]
@@ -937,7 +942,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -950,6 +955,7 @@ paths:
     get:
       operationId: getEntitlements
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: Get the tenant's plan, limits and usage
       description: Members and operators.
       tags: [entitlements]
@@ -963,7 +969,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -1668,6 +1674,7 @@ paths:
     get:
       operationId: adminSignupCounts
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: A tenant's sign-up links, counted
       description: |
         Operators. How many of the tenant's sign-up links work now, and how many of its members (not removed) joined
@@ -1689,7 +1696,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -2283,6 +2290,7 @@ paths:
     get:
       operationId: listTenantPlacements
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: Where the tenant's app data lives
       description: >-
         `error` and `db_server_id` name the installation's servers: only operators get them; others see `db_server_id`
@@ -2298,7 +2306,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -2310,6 +2318,7 @@ paths:
     get:
       operationId: listTenantBindings
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: What each app was given for this organisation
       description: |
         Members, and operators. One binding per enabled app and service (technical specification §7.9), without
@@ -2325,7 +2334,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -2852,6 +2861,7 @@ paths:
     get:
       operationId: getSecurityPolicy
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: Read the tenant's security policy
       description: Owners and admins. A tenant that never set one gets the default (nothing enforced, version 0).
       tags: [security]
@@ -2868,7 +2878,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -2876,6 +2886,7 @@ paths:
     put:
       operationId: putSecurityPolicy
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Replace the tenant's security policy
       description: |
         Owners and admins. maturad enforces `allowed_email_domains` on new invitations (422 otherwise) and
@@ -2932,7 +2943,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '412':
@@ -3353,6 +3364,7 @@ paths:
     put:
       operationId: applyAppManifest
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Register or update an app from its manifest
       description: >-
         Operators. The manifest's `slug` must match the URL (or be left out). Applying the same manifest again
@@ -3389,7 +3401,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -3402,6 +3414,7 @@ paths:
     post:
       operationId: createAppRole
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Create an app role
       description: Operators. Permissions must be in the app's catalogue.
       tags: [operator, apps]
@@ -3437,7 +3450,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3458,6 +3471,7 @@ paths:
     get:
       operationId: getAppRole
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Read an app role
       description: Operators (token scope `apps:write`).
       tags: [operator, apps]
@@ -3474,7 +3488,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3482,6 +3496,7 @@ paths:
     patch:
       operationId: updateAppRole
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Change an app role
       description: Operators. Marks the role edited, so later manifests leave it alone.
       tags: [operator, apps]
@@ -3520,7 +3535,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3534,6 +3549,7 @@ paths:
     delete:
       operationId: deleteAppRole
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Delete an app role
       description: Operators.
       tags: [operator, apps]
@@ -3543,7 +3559,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3560,6 +3576,7 @@ paths:
     get:
       operationId: listAppSecrets
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: List an app's client secrets
       description: Operators. Secret values are never listed.
       tags: [operator, apps]
@@ -3573,7 +3590,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3581,6 +3598,7 @@ paths:
     post:
       operationId: createAppSecret
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Create a client secret
       description: 'Operators. The response carries the secret once (`Cache-Control: no-store`).'
       tags: [operator, apps]
@@ -3608,7 +3626,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -3622,6 +3640,7 @@ paths:
     delete:
       operationId: revokeAppSecret
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Revoke a client secret
       description: Operators.
       tags: [operator, apps]
@@ -3631,7 +3650,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3644,6 +3663,7 @@ paths:
     get:
       operationId: listWebhooks
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: List an app's webhook endpoints
       description: Operators. Includes delivery state.
       tags: [operator, apps]
@@ -3657,7 +3677,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3665,6 +3685,7 @@ paths:
     post:
       operationId: createWebhook
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Add a webhook endpoint
       description: 'Operators. The response carries the signing secret once (`Cache-Control: no-store`).'
       tags: [operator, apps]
@@ -3694,7 +3715,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3710,6 +3731,7 @@ paths:
     patch:
       operationId: updateWebhook
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Change a webhook endpoint
       description: |
         Operators. Change the URL, or disable and re-enable delivery. Setting `active` retries at once, where the
@@ -3742,7 +3764,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3754,6 +3776,7 @@ paths:
     delete:
       operationId: deleteWebhook
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Delete a webhook endpoint
       description: Operators.
       tags: [operator, apps]
@@ -3763,7 +3786,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3775,6 +3798,7 @@ paths:
     post:
       operationId: restartWebhook
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Restart a failed endpoint, skipping what it missed
       description: |
         Operators (§8). A `failed` endpoint (or one the change feed has pruned past) becomes `active` at the current
@@ -3807,7 +3831,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3823,6 +3847,7 @@ paths:
     post:
       operationId: rotateWebhookSecret
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Replace a webhook endpoint's signing secret
       description: |
         Operators. Makes a new signing secret. Until the old one expires, every delivery carries two `v1` signatures in
@@ -3859,7 +3884,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -3873,6 +3898,7 @@ paths:
     post:
       operationId: testWebhook
       x-stability: stable
+      x-matura-operator-scope: apps:write
       summary: Send a test event
       description: |
         Operators. Sends a signed `matura.ping` event now and reports what the receiver answered. The test reaches
@@ -3890,7 +3916,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3901,6 +3927,7 @@ paths:
     get:
       operationId: listPlans
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: List plans
       description: Operators.
       tags: [operator]
@@ -3914,7 +3941,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/plans/{id}:
@@ -3928,6 +3955,7 @@ paths:
     put:
       operationId: putPlan
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Create or replace a plan
       description: Operators.
       tags: [operator]
@@ -3974,7 +4002,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
         default:
@@ -3986,6 +4014,7 @@ paths:
     put:
       operationId: assignDBServer
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Assign the database server of a placement
       description: |
         Operators. Says which server a platform-managed placement is created on, while it is `requested` or `failed`;
@@ -4017,7 +4046,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4034,6 +4063,7 @@ paths:
     put:
       operationId: assignBindingInstance
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Assign the instance of a binding
       description: |
         Operators. As `assignDBServer`, for any of the app's services (that call is this one for `main`): says which
@@ -4064,7 +4094,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4079,6 +4109,7 @@ paths:
     get:
       operationId: getAppData
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: What an app says it holds, and what operators did about it
       description: |
         Operators (token scope `data:read`). Per service of the app's manifest `data` block (ADR 0012): the normalised
@@ -4096,7 +4127,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4108,6 +4139,7 @@ paths:
     get:
       operationId: getAppDataGrants
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: The statements that make a least-privilege login for a map
       description: |
         Operators (token scope `data:read`). Plain text: `CREATE ROLE` and `GRANT` statements built from the map, for an
@@ -4139,7 +4171,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4153,6 +4185,7 @@ paths:
     post:
       operationId: approveAppDataMap
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Approve a data map
       description: |
         Operators from their own sign-in; never an operator token: approving which rows are an organisation's, for what a
@@ -4182,7 +4215,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4198,6 +4231,7 @@ paths:
     put:
       operationId: putAppDataCheckLogin
       x-stability: preview
+      x-matura-operator-scope: data-logins:write
       summary: Register the check login of a service
       description: |
         Operators (token scope `data-logins:write`). The read-only login Matura counts an organisation's rows with
@@ -4223,7 +4257,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4233,6 +4267,7 @@ paths:
     delete:
       operationId: deleteAppDataCheckLogin
       x-stability: preview
+      x-matura-operator-scope: data-logins:write
       summary: Remove the check login of a service
       description: |
         Operators (token scope `data-logins:write`). Matura stops counting this service for deletions that begin from
@@ -4270,7 +4305,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4284,6 +4319,7 @@ paths:
     post:
       operationId: testAppDataCheckLogin
       x-stability: preview
+      x-matura-operator-scope: data-logins:write
       summary: Test the check login of a service
       description: |
         Operators (token scope `data-logins:write`). Connects with the stored login and says, by codes, whether
@@ -4303,7 +4339,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4319,6 +4355,7 @@ paths:
     put:
       operationId: putAppDataDeleteLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Register the delete login of a service
       description: |
         Operators from their own sign-in; never an operator token: a login that can delete in an app's database is a
@@ -4345,7 +4382,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4355,6 +4392,7 @@ paths:
     delete:
       operationId: deleteAppDataDeleteLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Remove the delete login of a service
       description: |
         Operators from their own sign-in; never an operator token. It needs no `reason`: only the check login's removal
@@ -4368,7 +4406,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4380,6 +4418,7 @@ paths:
     post:
       operationId: testAppDataDeleteLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Test the delete login of a service
       description: Operators from their own sign-in; never an operator token. As the check login's test.
       tags: [operator, apps]
@@ -4393,7 +4432,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4409,6 +4448,7 @@ paths:
     put:
       operationId: putAppDataExportLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Register the export login of a service
       description: |
         Operators from their own sign-in; never an operator token: a login that reads an app's data is a person's own
@@ -4434,7 +4474,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4444,6 +4484,7 @@ paths:
     delete:
       operationId: deleteAppDataExportLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Remove the export login of a service
       description: |
         Operators from their own sign-in; never an operator token. It needs no `reason`: only the check login's removal
@@ -4457,7 +4498,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4469,6 +4510,7 @@ paths:
     post:
       operationId: testAppDataExportLogin
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Test the export login of a service
       description: Operators from their own sign-in; never an operator token. As the check login's test.
       tags: [operator, apps]
@@ -4482,7 +4524,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -4498,6 +4540,7 @@ paths:
     post:
       operationId: queueIsolationRun
       x-stability: preview
+      x-matura-operator-scope: data:write
       summary: Check that an app's database keeps organisations apart
       description: |
         Operators (token scope `data:write`). Queues the isolation check of ADR 0012 section 8 for the service: with the
@@ -4519,7 +4562,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4532,6 +4575,7 @@ paths:
     get:
       operationId: getAppIsolation
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: The latest isolation check of each of an app's services
       description: |
         Operators (token scope `data:read`). Per service of the manifest's `data` block: the latest finished isolation
@@ -4560,7 +4604,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4572,6 +4616,7 @@ paths:
     post:
       operationId: adminExportAppData
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Export an organisation's data in an app's own database
       description: |
         Operators from their own sign-in; never an operator token. Reads the organisation's rows of the tables of the
@@ -4633,7 +4678,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4670,6 +4715,7 @@ paths:
     post:
       operationId: queueDataRun
       x-stability: preview
+      x-matura-operator-scope: data:write
       summary: Count an organisation's rows in an app's database
       description: |
         Operators (token scope `data:write`). Queues a `plan` (the counts, as a dry run) or a `check` (the counts and the
@@ -4701,7 +4747,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4713,6 +4759,7 @@ paths:
     get:
       operationId: listBindingDataRuns
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: A binding's runs
       description: Operators (token scope `data:read`). Newest first; reports are left out of lists.
       tags: [operator, bindings]
@@ -4743,7 +4790,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4752,6 +4799,7 @@ paths:
     get:
       operationId: listDataRuns
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: Runs of every binding
       description: |
         Operators (token scope `data:read`). Newest first, without reports. `held=true` lists the latest check or
@@ -4798,7 +4846,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/data-runs/{id}:
@@ -4807,6 +4855,7 @@ paths:
     get:
       operationId: getDataRun
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: One run, with its report
       description: Operators (token scope `data:read`). With `operator_detail`, which names what the installation's servers said.
       tags: [operator, bindings]
@@ -4820,7 +4869,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -4831,6 +4880,7 @@ paths:
     post:
       operationId: vouchErasure
       x-stability: preview
+      x-matura-operator-scope: none
       summary: An operator's word for a held erasure of a person
       description: |
         Operators from their own sign-in; never an operator token (403 `operator-person-only`): an
@@ -4864,7 +4914,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -4937,6 +4987,7 @@ paths:
     post:
       operationId: adminMarkBindingDataDeleted
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Confirm for an app that a binding's data is deleted
       description: |
         Operators, with a second factor, for an app that is gone and cannot confirm (a disabled app too). Only while
@@ -5000,7 +5051,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5013,6 +5064,7 @@ paths:
     get:
       operationId: listServiceInstances
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: List service instances
       description: |
         Operators. The engines registered for bindings (technical specification §7.9), of every kind or of one. Admin
@@ -5035,12 +5087,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: createServiceInstance
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Register a service instance
       description: |
         Operators. The admin password is stored encrypted. The address may be private: it is not filtered, as database
@@ -5097,7 +5150,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -5110,6 +5163,7 @@ paths:
     patch:
       operationId: updateServiceInstance
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Change a service instance
       description: Operators. Drain or disable it, move it, or rotate the admin password.
       tags: [operator, bindings]
@@ -5146,7 +5200,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5158,6 +5212,7 @@ paths:
     delete:
       operationId: deleteServiceInstance
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Remove a service instance
       description: Operators. Refused (422) while bindings use it; drain it first.
       tags: [operator, bindings]
@@ -5167,7 +5222,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5182,6 +5237,7 @@ paths:
     post:
       operationId: testServiceInstance
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Test a service instance
       description: |
         Operators. Connects with the stored admin credentials, to every server of a cluster or primary with replicas,
@@ -5199,7 +5255,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -5208,6 +5264,7 @@ paths:
     get:
       operationId: listDBServers
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: List database servers
       description: Operators. Admin passwords are never returned.
       tags: [operator, placements]
@@ -5221,12 +5278,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: createDBServer
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Register a database server
       description: Operators. The admin password is stored encrypted.
       tags: [operator, placements]
@@ -5274,7 +5332,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -5287,6 +5345,7 @@ paths:
     patch:
       operationId: updateDBServer
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Change a database server
       description: Operators. Drain or disable it, move it, or rotate the admin password.
       tags: [operator, placements]
@@ -5323,7 +5382,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5335,6 +5394,7 @@ paths:
     delete:
       operationId: deleteDBServer
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Remove a database server
       description: Operators. Refused (422) while placements use it; drain it first.
       tags: [operator, placements]
@@ -5344,7 +5404,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5359,6 +5419,7 @@ paths:
     post:
       operationId: testDBServer
       x-stability: stable
+      x-matura-operator-scope: service-instances:write
       summary: Test a database server
       description: Operators. Connects with the stored admin credentials and reports whether provisioning can use it.
       tags: [operator, placements]
@@ -5374,7 +5435,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -5383,6 +5444,7 @@ paths:
     get:
       operationId: adminListAudit
       x-stability: stable
+      x-matura-operator-scope: audit:read
       summary: Read the audit log across the installation
       description: |
         Operators. Every chain, or one with `tenant` (a tenant id, or `installation` for events with no tenant:
@@ -5409,13 +5471,14 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/audit:verify:
     get:
       operationId: adminVerifyAudit
       x-stability: stable
+      x-matura-operator-scope: audit:read
       summary: Verify one audit chain
       description: >-
         Operators. The chain of `tenant`, or the installation chain without it. The answer is the result the
@@ -5444,7 +5507,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -5453,6 +5516,7 @@ paths:
     get:
       operationId: adminExportAudit
       x-stability: stable
+      x-matura-operator-scope: audit:read
       summary: Export the installation's audit log
       description: |
         Operators. Streams the installation chain (events with no tenant) oldest first as NDJSON, one `AuditEvent` per
@@ -5475,7 +5539,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -5484,6 +5548,7 @@ paths:
     get:
       operationId: listInstallationAuditSinks
       x-stability: stable
+      x-matura-operator-scope: audit:read
       summary: List the installation log's streaming destinations
       description: Operators. Includes delivery state. A tenant's destinations are not among them.
       tags: [operator, audit]
@@ -5497,12 +5562,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: createInstallationAuditSink
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Stream the installation log to a destination
       description: |
         Operators; at most 10. As `POST /v1/tenants/{tid}/audit/sinks`, for the installation chain: tenants' events
@@ -5543,7 +5609,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
         default:
@@ -5554,6 +5620,7 @@ paths:
     patch:
       operationId: updateInstallationAuditSink
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Change a destination of the installation log
       description: Operators. Change the URL, or disable and re-enable delivery.
       tags: [operator, audit]
@@ -5583,7 +5650,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -5593,6 +5660,7 @@ paths:
     delete:
       operationId: deleteInstallationAuditSink
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Delete a destination of the installation log
       description: Operators.
       tags: [operator, audit]
@@ -5602,7 +5670,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -5611,6 +5679,7 @@ paths:
     get:
       operationId: listOperatorTokens
       x-stability: stable
+      x-matura-operator-scope: none
       summary: List operator API tokens
       description: |
         Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). Newest
@@ -5626,12 +5695,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: createOperatorToken
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Make an operator API token
       description: |
         Operators, from a person's own sign-in with a second factor; an operator token cannot make one (403). The
@@ -5674,7 +5744,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
         default:
@@ -5685,6 +5755,7 @@ paths:
     delete:
       operationId: revokeOperatorToken
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Revoke an operator API token
       description: >-
         Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). The token
@@ -5696,7 +5767,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -5705,6 +5776,7 @@ paths:
     get:
       operationId: adminListTenants
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: List tenants
       description: Operators. Every tenant with its active member count, by slug, a page at a time.
       tags: [operator]
@@ -5738,7 +5810,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
         default:
@@ -5749,6 +5821,7 @@ paths:
     delete:
       operationId: adminDeleteTenant
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Delete a tenant (operators)
       description: As `DELETE /v1/tenants/{tid}`; `grace_days=0` lets the purger delete it on its next round.
       tags: [operator]
@@ -5768,7 +5841,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5783,6 +5856,7 @@ paths:
     post:
       operationId: suspendTenantAdmin
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Suspend a tenant
       description: Operators. Sign-in into the tenant is refused (`tenant_suspended`) and its API answers 403 `tenant-suspended` to members; apps get `tenant.suspended`. Repeating it updates the reason.
       tags: [operator]
@@ -5816,7 +5890,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5833,6 +5907,7 @@ paths:
     post:
       operationId: resumeTenantAdmin
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Resume a suspended tenant
       description: Operators. Apps get `tenant.reactivated`.
       tags: [operator]
@@ -5854,7 +5929,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5871,6 +5946,7 @@ paths:
     post:
       operationId: restoreTenantAdmin
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Restore a tenant pending deletion (operators)
       description: Operators. As `POST /v1/tenants/{tid}:restore`.
       tags: [operator]
@@ -5892,7 +5968,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -5909,6 +5985,7 @@ paths:
     put:
       operationId: putTenantPlan
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Set a tenant's plan and overrides
       description: |
         Operators. `plan` null or "" removes the plan (no limits). `overrides` (same shape as a plan's limits)
@@ -5941,7 +6018,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -5954,6 +6031,7 @@ paths:
     get:
       operationId: getOwnerInvitation
       x-stability: stable
+      x-matura-operator-scope: tenants:read
       summary: The owner invitation of a tenant waiting for its owner
       description: |
         Operators. The newest owner invitation of a tenant that is `awaiting_owner`. 404 for any other tenant: its
@@ -5969,7 +6047,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -5977,6 +6055,7 @@ paths:
     post:
       operationId: sendOwnerInvitation
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Send the owner invitation again, or to another address
       description: |
         Operators. A new link goes to `email`, or without one to the address invited last, and earlier links stop
@@ -6008,7 +6087,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -6023,6 +6102,7 @@ paths:
     get:
       operationId: adminListSupportAccess
       x-stability: stable
+      x-matura-operator-scope: none
       summary: List a tenant's support access requests (operators)
       tags: [operator, support-access]
       parameters:
@@ -6040,7 +6120,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -6048,6 +6128,7 @@ paths:
     post:
       operationId: requestSupportAccess
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Request support access
       description: |
         Operators. Asks for read-only access to the tenant's admin views (its GET routes) for up to 8 hours. With
@@ -6088,7 +6169,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -6102,6 +6183,7 @@ paths:
     post:
       operationId: endSupportAccess
       x-stability: stable
+      x-matura-operator-scope: none
       summary: End your support access early
       description: The operator who asked ends a pending or active grant.
       tags: [operator, support-access]
@@ -6117,7 +6199,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -6128,6 +6210,7 @@ paths:
     get:
       operationId: adminStats
       x-stability: stable
+      x-matura-operator-scope: readiness:read
       summary: Installation counts
       description: Operators. Tenants and users by status (with `total`), and each app with the number of tenants that enabled it.
       tags: [operator]
@@ -6141,7 +6224,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   # --- the in-product assistant (docs/review/2026-11-29-assistant.md §11.4, §12.1) ------------------------------------
@@ -6817,6 +6900,7 @@ paths:
     get:
       operationId: getAssistantSettings
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Read the assistant's model configuration
       description: |
         Operators. The stored configuration without the API key (`api_key_set`, `key_fingerprint` and `key_set_at`
@@ -6837,7 +6921,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -6845,6 +6929,7 @@ paths:
     patch:
       operationId: updateAssistantSettings
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Change the assistant's model configuration
       description: |
         Operators. Fields left out stay as they are. `api_key` is write-only: it is sealed with the installation's
@@ -6877,7 +6962,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '412':
@@ -6888,6 +6973,7 @@ paths:
     post:
       operationId: testAssistantSettings
       x-stability: preview
+      x-matura-operator-scope: none
       summary: Test the connection to the model
       description: |
         Operators, at most 6 a minute. Sends one small request with one tool to the model of the stored configuration,
@@ -6915,7 +7001,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -6926,6 +7012,7 @@ paths:
     get:
       operationId: getReadiness
       x-stability: stable
+      x-matura-operator-scope: readiness:read
       summary: Readiness report
       description: |
         Operators. Evaluates every control against the installation's configuration and live state (tenant
@@ -6944,13 +7031,14 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/readiness/controls/{id}/tenants:
     get:
       operationId: listControlTenants
       x-stability: stable
+      x-matura-operator-scope: readiness:read
       summary: One tenant control's result for each organisation
       description: |
         Operators. Every active organisation's result for a control of scope `tenant`, by slug, a page at a time.
@@ -6991,7 +7079,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7000,6 +7088,7 @@ paths:
     get:
       operationId: listEvidence
       x-stability: stable
+      x-matura-operator-scope: readiness:read
       summary: List recorded evidence
       description: Operators. Newest first.
       tags: [operator, readiness]
@@ -7030,12 +7119,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
     post:
       operationId: recordEvidence
       x-stability: stable
+      x-matura-operator-scope: evidence:write
       summary: Record evidence
       description: |
         Operators and scripts with an operator token (`scripts/backup.sh restore-test --report`). The evidence is
@@ -7076,7 +7166,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -7087,6 +7177,7 @@ paths:
     get:
       operationId: listUsers
       x-stability: stable
+      x-matura-operator-scope: none
       summary: List users
       description: Operators. By user id.
       tags: [operator]
@@ -7117,7 +7208,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/billing:
@@ -7126,6 +7217,7 @@ paths:
     get:
       operationId: getBillingCustomer
       x-stability: stable
+      x-matura-operator-scope: none
       summary: The tenant's billing customer
       tags: [operator]
       responses:
@@ -7138,7 +7230,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7146,6 +7238,7 @@ paths:
     put:
       operationId: putBillingCustomer
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Link a tenant to its billing customer
       description: Usage of the tenant is exported to that provider from now on (§22.3). Audited as `billing.customer_linked`.
       tags: [operator]
@@ -7177,7 +7270,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -7188,6 +7281,7 @@ paths:
     get:
       operationId: listBillingExports
       x-stability: stable
+      x-matura-operator-scope: none
       summary: How far usage reached each billing provider
       tags: [operator]
       responses:
@@ -7224,7 +7318,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/billing/exports/{provider}:rewind:
@@ -7238,6 +7332,7 @@ paths:
     post:
       operationId: rewindBillingExport
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Bill usage from before the export or the link began
       description: |
         Queues usage from `from` on that the export passed over and no provider was handed (§22.3), 50,000 events a call.
@@ -7279,7 +7374,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -7290,6 +7385,7 @@ paths:
     get:
       operationId: listBillingDeadLetters
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Usage the billing provider refused
       description: |
         Oldest first (§22.3). The export passed these events over; replay them once the cause is fixed.
@@ -7348,13 +7444,14 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/billing/dead-letters:replay:
     post:
       operationId: replayBillingDeadLetters
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Send all refused usage again
       description: |
         Puts the dead letters back in the export queue, but those with `may_be_counted`. Audited as
@@ -7376,7 +7473,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/billing/dead-letters/{id}:replay:
@@ -7389,6 +7486,7 @@ paths:
     post:
       operationId: replayBillingDeadLetter
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Send one refused usage event again
       description: |
         Puts the event back in the export queue, also one with `may_be_counted`. Audited as `billing.usage_replayed`.
@@ -7409,7 +7507,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7418,6 +7516,7 @@ paths:
     post:
       operationId: importUsers
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Import people with their organisations and roles
       description: |
         Operators (§5.1.1). Accounts are found by email or created at Keycloak (with `UPDATE_PASSWORD`), tenants are
@@ -7538,7 +7637,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '413':
           description: '`too-large`: the request body is over 8 MiB. Send the people in several requests.'
           content:
@@ -7555,6 +7654,7 @@ paths:
     get:
       operationId: getKeys
       x-stability: stable
+      x-matura-operator-scope: keys:rewrap
       summary: Which key-encryption keys the stored secrets need
       description: |
         Operators. Counts the stored secrets and installation-sealed tenant keys by the key that sealed them, and tries
@@ -7606,7 +7706,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '501':
           $ref: '#/components/responses/KeysNotEnabled'
         default:
@@ -7615,6 +7715,7 @@ paths:
     post:
       operationId: rewrapKeys
       x-stability: stable
+      x-matura-operator-scope: keys:rewrap
       summary: Re-seal stored secrets under the current key-encryption key
       description: |
         Operators, after rotating or switching the key-encryption key (the old one configured as
@@ -7650,7 +7751,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '501':
           $ref: '#/components/responses/KeysNotEnabled'
         default:
@@ -7659,6 +7760,7 @@ paths:
     get:
       operationId: listJobs
       x-stability: preview
+      x-matura-operator-scope: keys:rewrap
       summary: List the jobs you started
       description: |
         Operators. The imports and rewraps the caller started as jobs (`Prefer: respond-async`), newest first, a page at
@@ -7684,7 +7786,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/jobs/{id}:
@@ -7693,6 +7795,7 @@ paths:
     get:
       operationId: getJob
       x-stability: preview
+      x-matura-operator-scope: keys:rewrap
       summary: Follow a job
       description: |
         Operators: a job the caller started. `state` goes from `queued` to `running` to `succeeded`, with `result`
@@ -7715,7 +7818,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7726,6 +7829,7 @@ paths:
     get:
       operationId: listUserDataErasures
       x-stability: preview
+      x-matura-operator-scope: data:read
       summary: What apps erased of a deleted person
       description: |
         Operators (token scope `data:read`). The erase runs of the person (ADR 0012 §23), oldest first, with their
@@ -7749,7 +7853,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7760,6 +7864,7 @@ paths:
     post:
       operationId: revokeUserTokens
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Stop all of a user's tokens, everywhere
       description: Operators. As `POST /v1/me/tokens:revoke`, for any user; deactivating or deleting a user does it too.
       tags: [operator]
@@ -7769,7 +7874,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7780,6 +7885,7 @@ paths:
     get:
       operationId: getUser
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Get a user
       description: |
         Operators. With the organisations the user is a member of (also deactivated there; not removed ones, nor
@@ -7814,7 +7920,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -7822,6 +7928,7 @@ paths:
     patch:
       operationId: updateUser
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Deactivate or reactivate a user
       description: Operators. A deactivated user's requests answer 403 within a minute.
       tags: [operator]
@@ -7849,7 +7956,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -7861,6 +7968,7 @@ paths:
     delete:
       operationId: deleteUser
       x-stability: stable
+      x-matura-operator-scope: none
       summary: Erase a user
       description: Operators. The same erasure as `DELETE /v1/me` (technical specification §14.2).
       tags: [operator]
@@ -7870,7 +7978,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -12134,6 +12242,7 @@ paths:
     delete:
       operationId: adminDisconnectExternalPortal
       x-stability: stable
+      x-matura-operator-scope: tenants:write
       summary: Turn off an organisation's own portal
       description: Operators. As the owners' disconnect, recorded in the organisation's audit log and the installation's.
       tags: [operator]
@@ -12143,7 +12252,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/OperatorForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -13226,6 +13335,21 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    OperatorForbidden:
+      description: |
+        As `Forbidden`. An operator token without the operation's scope (`x-matura-operator-scope`) gets
+        `operator-token-scope` with that `scope`, null when no token may call it.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  scope:
+                    anyOf:
+                      - $ref: '#/components/schemas/OperatorScope'
+                      - type: 'null'
     NotFound:
       description: Not found, or in a tenant the caller is not a member of.
       content:
