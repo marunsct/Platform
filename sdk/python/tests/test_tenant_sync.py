@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
-from matura import Contract, MaturaAPI, RoutingError, sign
+from matura import Contract, MaturaAPI, RoutingError, sign, tenantsync
 from matura.fastapi import tenant_webhook_router
 from matura.tenantsync import TenantSync
 
@@ -38,6 +38,10 @@ class Directory(FakeMatura):
         self.snapshot_override: dict[str, dict] = {}
         self.credentials_override: dict[str, dict] = {}
         self.no_placement: set[str] = set()  # the placement call fails for these
+        self.asks: list[str] = []  # the query of each snapshot call
+        self.paged = False  # a tenant's users come on a second page
+        self.many_rows = False  # a snapshot without a limit is too large, and users= is not known
+        self.slow = None  # awaited with the tenant and the request before a tenant's snapshot is answered
 
     def next(self) -> int:
         self.version += 1
@@ -91,7 +95,8 @@ class Directory(FakeMatura):
     def snapshot(self, tid: str | None) -> dict | None:
         head = len(self.feed)
         if tid is None:
-            return {"cursor": str(head), "tenants": sorted(set(self.tenants) - self.disabled), "roles": []}
+            there = {t for t, x in self.tenants.items() if x["state"] != "deleted"}
+            return {"cursor": str(head), "tenants": sorted(there - self.disabled), "roles": []}
         if tid in self.disabled or tid not in self.tenants:
             return None
         d = self.directory[tid]
@@ -110,14 +115,45 @@ class Directory(FakeMatura):
         if self.down or parts[4] not in ("snapshot", "changes"):
             return super().handle(request)
         if parts[4] == "snapshot":
-            out = self.snapshot(request.url.params.get("tenant"))
-            return httpx.Response(404, json={}) if out is None else httpx.Response(200, json=out)
+            q = request.url.params
+            self.asks.append(request.url.query.decode())
+            out = self.snapshot(q.get("tenant"))
+            if out is None:
+                return httpx.Response(404, json={})
+            if q.get("tenant") and self.many_rows and "limit" not in q:
+                return httpx.Response(422, json={"type": "urn:matura:problem:too-many-rows"})
+            if "users" in q:
+                out = {**out, "workspaces": [], "memberships": [], "grants": [],
+                       "users": [u for u in out["users"] if u["id"] in q["users"].split(",")]}
+            elif q.get("tenant") and self.paged:
+                if "page" in q:
+                    out = {**out, "workspaces": [], "memberships": [], "grants": []}
+                else:
+                    out = {**out, "users": [], "next_page": "users"}
+            return httpx.Response(200, json=out)
         after, limit = int(request.url.params.get("cursor", "0")), 3  # small pages: a run takes several
         if after < self.pruned:
             return httpx.Response(410, json={"detail": "cursor expired"})
         items = self.feed[after:after + limit]
         return httpx.Response(200, json={"items": items, "next_cursor": str(after + len(items)),
                                          "has_more": after + limit < len(self.feed)})
+
+    async def answer_slowly(self, request: httpx.Request) -> httpx.Response:
+        tenant = request.url.params.get("tenant")
+        if self.slow is not None and tenant and request.url.path.endswith("/snapshot"):
+            await self.slow(tenant, request)
+        return self.handle(request)
+
+    def questions(self) -> tuple[int, list[str]]:
+        """How often placements were asked for, and the queries of the snapshot calls, since the last time."""
+        placements, asks = len([c for c in self.calls if c[0] == "placement"]), self.asks
+        self.calls, self.asks = [], []
+        return placements, asks
+
+    def delete(self, tid: str) -> dict:
+        self.tenants[tid]["state"] = "deleted"
+        row = {**self.directory[tid]["tenant"], "status": "deleted", "version": self.next()}
+        return self.emit("tenant.deleted", "tenant", row, tid)
 
     # --- looking into storage ----------------------------------------------------------------------------------------
 
@@ -167,7 +203,7 @@ def world():
 
 def synced(fake, contract=None, **options) -> TenantSync:
     api = MaturaAPI("http://matura", fake.app, fake.app, "s",
-                    client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)))
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(fake.answer_slowly)))
     return TenantSync(api, contract or Contract("postgresql"), **options)
 
 
@@ -540,3 +576,208 @@ async def test_catch_up_prunes_every_storage_s_inbox(world):
     age("older", 8)
     await sync.catch_up()
     assert "older" in fake.column(homes[0], "matura_inbox", "event_id")  # not again within the hour
+
+
+@pytest.fixture
+def dials(monkeypatch):
+    """The connections TenantSync opens."""
+    made = []
+    real = tenantsync.create_async_engine
+    monkeypatch.setattr(tenantsync, "create_async_engine", lambda *a, **k: made.append(a[0]) or real(*a, **k))
+    return made
+
+
+@pytest.fixture
+def empty():
+    fake = Directory()
+    try:
+        yield fake
+    finally:
+        fake.drop()
+
+
+def no_profile(fake, tid):
+    return {r[0] for r in fake.sql(tid, "SELECT id FROM matura_user WHERE version = 0")}
+
+
+async def test_many_storages_cost_few_questions_and_connections(world, dials):
+    """An event for every storage asks maturad for no placement once a catch-up has read them, and a catch-up connects
+    to each storage once, however many pages the feed has."""
+    fake, tenants = world
+    everywhere = everyone(tenants)
+    for _ in range(10):
+        everywhere.append(fake.tenant("schema"))
+        fake.migrate(everywhere[-1])
+    sync = synced(fake, webhook_timeout=20)
+    report = await sync.catch_up()
+    assert report.ok and not report.waiting, report
+    fake.questions()
+    person = next(iter(fake.members(everywhere[0])))
+    for event in (fake.rename_user(person, "By webhook"), fake.role("viewer")):
+        report = await sync.apply(event)
+        assert report.ok and not report.waiting, report
+    assert fake.questions() == (0, [])
+    assert "By webhook" in fake.column(everywhere[0], "matura_user", "display_name")
+    # the tenant's own event ends what is held of it
+    moving = {"tenant_id": everywhere[0], "id": str(uuid.uuid4()), "mode": "shared", "manager": "platform",
+              "state": "ready"}
+    report = await sync.apply(fake.emit("placement.updated", "placement", moving, everywhere[0]))
+    assert report.ok and fake.questions()[0] == 1, report
+
+    storages = len(everywhere) - 1  # the two shared tenants have one
+    for i in range(12):  # four pages, each for every storage
+        fake.rename_user(person, f"name {i}")
+    dials.clear()
+    report = await sync.catch_up()
+    assert report.ok and len(dials) == storages, report
+    # a role with few connections is not kept connected
+    fake.tenants[tenants["database"][0]]["limit"] = 3
+    for i in range(12):
+        fake.rename_user(person, f"again {i}")
+    dials.clear()
+    assert (await sync.catch_up()).ok and len(dials) > storages
+
+
+async def test_a_new_members_profile_is_one_question(world):
+    fake, tenants = world
+    big, shared = tenants["database"][0], tenants["shared"][0]
+    for _ in range(300):
+        fake.member(big)
+    fake.paged = True
+    sync = synced(fake)
+    assert (await sync.catch_up()).ok
+    assert len(fake.column(big, "matura_user", "id")) == 301 and not no_profile(fake, big)
+    fake.questions()
+    known = next(iter(fake.members(shared)))
+    fake.member(big, known)  # their profile is older than the storage's place in the feed
+    assert (await sync.catch_up()).ok
+    assert fake.questions()[1] == ["limit=1000", f"tenant={big}&users={known}"], "the index, and the one user"
+    assert not no_profile(fake, big)
+    # by webhook
+    other = next(iter(fake.members(tenants["shared"][1])))
+    fake.member(big, other)
+    report = await sync.apply(fake.feed[-1])
+    assert report.ok and not report.waiting, report
+    assert fake.questions()[1] == [f"tenant={big}&users={other}"] and not no_profile(fake, big)
+
+    # a maturad that cannot be asked for users leaves the place in the feed where it is
+    async def broken(tenant, request):
+        raise httpx.ConnectError("gone", request=request)
+
+    third = next(iter(fake.members(tenants["schema"][0])))
+    fake.member(big, third)
+    fake.slow = broken
+    sync.api.retries = 0
+    report = await sync.catch_up()
+    assert big in report.failed and no_profile(fake, big) == {third}, report
+    # one that does not know the call is read page by page
+    fake.slow, fake.many_rows = None, True
+    assert (await sync.catch_up()).ok and not no_profile(fake, big)
+
+
+async def test_copies_made_are_not_made_again(empty):
+    """A run that could not make every copy is continued by the next."""
+    fake = empty
+    first, second, third = sorted(fake.tenant("shared") for _ in range(3))
+    for tid in (first, second, third):
+        fake.migrate(tid)
+    fake.paged = True
+
+    def streams():
+        return {s for s in fake.column(first, "matura_sync_cursor", "stream") if not s.startswith("copy:")}
+
+    # the process ends in the second copy
+    arrived = asyncio.Event()
+
+    async def in_the_second(tenant, request):
+        if tenant == second and "page" in request.url.params:
+            arrived.set()
+            await asyncio.sleep(60)
+
+    fake.slow = in_the_second
+    run = asyncio.create_task(synced(fake).catch_up())
+    await asyncio.wait_for(arrived.wait(), 20)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert streams() == {"copy-floor"}
+    fake.workspace(first, "after its copy")
+
+    # the second copy takes longer than a step may
+    async def slow_second(tenant, request):
+        if tenant == second:
+            await asyncio.sleep(60)
+
+    fake.slow = slow_second
+    sync = synced(fake, timeout=2)
+    report = await sync.catch_up()
+    assert report.copied == [third] and set(report.failed) == {second}, report
+    assert streams() == {"changes"} and "after its copy" in fake.column(first, "matura_workspace", "name")
+    fake.slow = None
+    report = await sync.catch_up()
+    assert report.ok and report.copied == [second], report
+
+
+async def test_a_long_catch_up_does_not_hold_up_webhooks(world):
+    fake, tenants = world
+    sync = synced(fake, concurrency=1)
+    assert (await sync.catch_up()).ok
+    fresh, up = fake.tenant("database"), tenants["database"][0]
+    fake.migrate(fresh)
+    arrived, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow(tenant, request):
+        if tenant == fresh:
+            arrived.set()
+            await gate.wait()
+
+    fake.slow = slow
+    run = asyncio.create_task(sync.catch_up())
+    await asyncio.wait_for(arrived.wait(), 20)
+    try:
+        report = await sync.apply(fake.workspace(up, "meanwhile"))
+        names = fake.column(up, "matura_workspace", "name")
+    finally:
+        gate.set()
+    assert (await run).ok and report.ok and not report.waiting and "meanwhile" in names, report
+
+
+async def test_a_tenant_deleted_from_shared_storage_is_marked_there(world):
+    """By webhook and by the feed, and its hook runs once."""
+    fake, tenants = world
+    ran = []
+    contract = Contract("postgresql")
+    contract.on("matura.tenant.deleted", lambda conn, e: ran.append(e["tenantid"]))
+    sync = synced(fake, contract)
+    assert (await sync.catch_up()).ok
+    last = fake.tenant("shared")
+    fake.migrate(last)
+    assert (await sync.catch_up()).ok
+
+    def status(tid):
+        return fake.sql(last, "SELECT status FROM matura_tenant WHERE id = :t", t=tid)
+
+    for i, gone in enumerate(tenants["shared"]):
+        event = fake.delete(gone)
+        if i == 0:  # the other comes by the feed alone
+            report = await sync.apply(event)
+            assert report.ok and not report.waiting, report
+        report = await sync.catch_up()
+        assert report.ok and not report.waiting and not report.copied, report
+        assert ran.count(gone) == 1 and status(gone) == [("deleted",)]
+    assert status(last) == [("active",)]
+    # the last one of a storage leaves nobody to ask for credentials: that is no fault
+    fake.delete(last)
+    report = await synced(fake, contract).catch_up()
+    assert report.ok and not report.waiting, report
+
+
+def test_one_sync_for_several_event_loops(world):
+    """A synchronous host calls ``asyncio.run(sync.catch_up())`` again and again on one object."""
+    fake, tenants = world
+    sync = synced(fake, concurrency=1)
+    for name in ("one", "two"):
+        event = fake.workspace(tenants["schema"][0], name)
+        assert asyncio.run(sync.catch_up()).ok
+        assert asyncio.run(sync.apply(event)).ok
+        assert name in fake.column(tenants["schema"][0], "matura_workspace", "name")

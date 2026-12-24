@@ -2,7 +2,9 @@
 """The cache helper without a server (technical specification §7.9.7). Against real servers and a real maturad:
 scripts/e2e-routing.sh."""
 
+import asyncio
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -124,3 +126,31 @@ def test_a_pool_logs_in_with_any_tenant_it_serves():
         provider.refused()
         with pytest.raises(TenantSuspended):
             provider.get_credentials()
+
+
+def test_a_refused_tenant_costs_one_question():
+    fake = Fake()
+    fake.suspended.add(A)
+    caches = SyncTenantCaches(fake)
+
+    def ask(_):
+        with pytest.raises(TenantSuspended):
+            caches.credentials(A)
+
+    with ThreadPoolExecutor(20) as threads:
+        list(threads.map(ask, range(100)))
+    assert fake.asked == [A]
+    fake.suspended.clear()
+    caches.handle_event({"data": {"object": "tenant", "tenant": {"id": A}}})
+    assert caches.credentials(A).password == "one" and fake.asked == [A, A]
+
+
+async def test_a_refused_tenant_costs_one_question_async():
+    fake = AsyncFake()
+    fake.suspended.add(A)
+    caches = TenantCaches(fake)
+    answers = await asyncio.gather(*(caches.credentials(A) for _ in range(100)), return_exceptions=True)
+    assert all(isinstance(a, TenantSuspended) for a in answers) and fake.asked == [A]
+    fake.suspended.clear()
+    caches.invalidate(A)
+    assert (await caches.credentials(A)).password == "one" and fake.asked == [A, A]

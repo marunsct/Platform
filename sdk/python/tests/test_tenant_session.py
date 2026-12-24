@@ -5,14 +5,16 @@ PostgreSQL, sync and async. No cached connection or credential may serve another
 import asyncio
 import contextlib
 import random
+import socket
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 from fake_matura import FakeMatura, admin_url, seed
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError, InvalidRequestError
 
 from matura import (
@@ -24,7 +26,7 @@ from matura import (
     TenantNotReady,
     TenantSuspended,
 )
-from matura.db import SyncTenantRouter, TenantRouter
+from matura.db import Credentials, SyncTenantRouter, TenantRouter
 
 pytestmark = pytest.mark.skipif(not admin_url(), reason="MATURA_TEST_DATABASE_URL is not set")
 
@@ -49,9 +51,9 @@ def world():
 def fake(world):
     f, _ = world
     for t in f.tenants.values():
-        t.update(state="ready", suspended=False, manager="platform")
+        t.update(state="ready", suspended=False, manager="platform", limit=0)
     f.calls.clear()
-    f.down, f.before_credentials = False, None
+    f.down, f.before_credentials, f.hang, f.arrived = False, None, None, 0
     return f
 
 
@@ -83,11 +85,11 @@ class Harness:
         self.fake, self.kind = fake, kind
         if kind == "async":
             api = MaturaAPI("http://matura", fake.app, fake.app, "s",
-                            client=httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)))
+                            client=httpx.AsyncClient(transport=httpx.MockTransport(fake.answer_async)))
             self.router = TenantRouter(api, **options)
         else:
             api = SyncMaturaAPI("http://matura", fake.app, fake.app, "s",
-                                client=httpx.Client(transport=httpx.MockTransport(fake.handle)))
+                                client=httpx.Client(transport=httpx.MockTransport(fake.answer)))
             self.router = SyncTenantRouter(api, **options)
 
     async def run(self, who, fn):
@@ -638,7 +640,6 @@ async def test_a_failed_commit_is_not_answered_with_success(fake, tenants, kind)
 
 
 def _cleanup(fake, tenants, kind):
-    from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
 
     for tid in everyone(tenants):
@@ -681,3 +682,190 @@ async def test_extensions_resolve_in_every_mode(fake, tenants, kind):
                     await h.run(tid, peek)
     finally:
         await h.close()
+
+
+async def _many(h, tid, wanted, count=100):
+    """``count`` sessions at once, each refused with ``wanted``."""
+    async def one():
+        with pytest.raises(wanted):
+            await h.rows(tid)
+    await asyncio.gather(*(one() for _ in range(count)))
+
+
+async def test_a_refusal_is_remembered_for_a_moment(harness, fake, tenants):
+    """A tenant that is refused costs one question to maturad, however many requests come."""
+    h = harness()
+    h.router.cache.clock = clock = Clock()
+    suspended, unready = tenants["shared"][0], tenants["database"][0]
+    fake.tenants[suspended]["suspended"] = True
+    fake.tenants[unready]["state"] = "provisioned"
+    await _many(h, suspended, TenantSuspended)
+    await _many(h, unready, TenantNotReady)
+    assert (fake.asked("credentials", suspended), fake.asked("placement", unready)) == (1, 1)
+    clock.now += 6
+    await _many(h, suspended, TenantSuspended)
+    assert fake.asked("credentials", suspended) == 2
+    fake.tenants[suspended]["suspended"] = False
+    h.router.handle_event({"data": {"object": "tenant", "tenant": {"id": suspended}}})
+    assert await h.rows(suspended) == ["of " + suspended]
+
+
+async def test_credentials_are_renewed_beside_the_caller(harness, fake, tenants):
+    """A session does not wait for a maturad that does not answer while the credentials held may be used."""
+    h = harness()
+    h.router.cache.clock = clock = Clock()
+    a = tenants["shared"][0]
+    await h.rows(a)
+    fake.hang = threading.Event()
+
+    async def within(seconds):
+        started = time.monotonic()
+        assert await asyncio.wait_for(h.rows(a), 10) == ["of " + a]
+        took = time.monotonic() - started
+        assert took < seconds, f"a session took {took:.2f}s"
+
+    try:
+        clock.now += 50  # younger than max_age, and due for a refresh
+        for _ in range(20):
+            await within(0.1)
+        assert fake.arrived == 2, "the first and one refresh"
+        clock.now += 20  # older than max_age: the first waits a moment, the others not at all
+        await within(1.5)
+        await within(0.1)
+        fake.tenants[a]["suspended"] = True  # what the refresh brings then holds
+    finally:
+        fake.hang.set()
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            await h.rows(a)
+        except TenantSuspended:
+            break
+        assert time.monotonic() < deadline, "still served after the refresh said it is suspended"
+        await asyncio.sleep(0.01)
+
+
+async def _refused(h, tid):
+    with pytest.raises(TenantNotReady) as e:
+        await h.rows(tid)
+    assert (e.value.status, e.value.retry_after, e.value.tenant) == (503, 5, tid)
+    return e.value.__cause__
+
+
+async def test_a_pool_stays_within_the_roles_connection_limit(harness, fake, tenants):
+    """A tenant's pool keeps to its role's connection limit, and a database that takes no more connections is "not
+    ready", not a fault."""
+    a = tenants["database"][0]
+    user = fake.tenants[a]["user"]
+
+    def limit(n):
+        fake._run(None, f"ALTER ROLE {user} CONNECTION LIMIT {n}")
+        fake.tenants[a]["limit"] = max(n, 0)
+
+    async def busy(h):
+        async def fn(db):
+            await db("SELECT pg_sleep(0.05)")
+        await asyncio.gather(*(h.run(a, fn) for _ in range(6)))
+
+    try:
+        limit(2)
+        h = harness()
+        await busy(h)
+        # another process that does not know of this one takes the third connection
+        cause = await _refused(harness(), a)
+        assert getattr(cause, "sqlstate", None) == "53300" or "too many connections" in str(cause)
+        await h.close()
+        limit(4)  # two processes share it: each has 2
+        one, two = harness(replicas=2), harness(replicas=2)
+        await asyncio.gather(busy(one), busy(two))
+        await one.close()
+        await two.close()
+    finally:
+        limit(-1)
+
+
+async def test_no_connection_in_time_is_not_ready(harness, fake, tenants):
+    for mode in ("shared", "database"):
+        a = tenants[mode][0]
+        h = harness(acquire_timeout=0.1, pool_size=1, max_overflow=0, shared_pool_size=1, shared_max_overflow=0)
+
+        async def outer(db, h=h, a=a):
+            await db("SELECT 1")
+            started = time.monotonic()
+            with pytest.raises(TenantNotReady) as e:
+                await h.rows_inside(a)
+            assert time.monotonic() - started < 2 and e.value.retry_after == 5 and e.value.tenant == a
+            assert e.value.__cause__ is not None
+
+        await h.run(a, outer)
+        assert await h.rows(a) == ["of " + a]
+
+
+async def test_a_server_that_does_not_answer_is_not_ready(harness, fake, tenants, monkeypatch):
+    a = tenants["schema"][0]
+    with socket.socket() as silent:  # accepts connections and never answers
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(8)
+        real = fake.credentials
+        monkeypatch.setattr(fake, "credentials", lambda *args: {**real(*args), "host": "127.0.0.1",
+                                                                "port": silent.getsockname()[1]})
+        started = time.monotonic()
+        h = harness(acquire_timeout=2)
+        await _refused(h, a)
+        assert time.monotonic() - started < 6
+
+
+async def test_idle_pools_close_sooner_when_they_are_a_tenants_own(harness, tenants):
+    h = harness()
+    h.router.pools.clock = clock = Clock()
+    for tid in everyone(tenants):
+        await h.rows(tid)
+    clock.now += 61
+    await h.rows(tenants["schema"][0])
+    assert len(h.router.pools) == 2, "the shared one and the one just used"
+    clock.now += 660
+    await h.rows(tenants["schema"][0])
+    assert len(h.router.pools) == 1
+    given = harness(idle_seconds=30)
+    given.router.pools.clock = clock
+    await given.rows(tenants["shared"][0])
+    clock.now += 31
+    await given.rows(tenants["schema"][0])
+    assert len(given.router.pools) == 1, "a value of the app's own is for both"
+
+
+async def test_the_role_of_the_shared_pool_is_checked_once(harness, fake, tenants, caplog):
+    shared, own = tenants["shared"][0], tenants["schema"][0]
+    user = fake.tenants[shared]["user"]
+
+    async def errors(**options):
+        caplog.clear()
+        h = harness(shared_pool_size=1, shared_max_overflow=0, **options)
+        for tid in (own, shared, shared):
+            await h.whoami(tid)
+        return len([r for r in caplog.records if r.levelname == "ERROR"])
+
+    assert await errors() == 0
+    fake._run(None, f"ALTER ROLE {user} BYPASSRLS")
+    try:
+        assert await errors() == 1
+        assert await errors(allow_owner_role=True) == 0
+    finally:
+        fake._run(None, f"ALTER ROLE {user} NOBYPASSRLS")
+
+
+def test_the_pools_defaults(fake):
+    """The same in every SDK: 5 connections for a tenant's own pool, 10 for the shared one."""
+    router = SyncTenantRouter(SyncMaturaAPI("http://matura", fake.app, fake.app, "s"))
+    base = dict(host="h", port=1, sslmode="disable", database="d", user="u", password="p")
+
+    def most(mode, limit=0, **sizes):
+        r = SyncTenantRouter(router.api, **sizes) if sizes else router
+        engine = r._engine(create_engine, Credentials(**base, mode=mode, search_path="s", connection_limit=limit))
+        return engine.pool.size() + engine.pool._max_overflow, engine.pool._timeout
+
+    assert most("shared") == (10, 5.0) and most("shared", 3) == (10, 5.0)
+    assert most("database") == (5, 5.0) and most("schema", 100) == (5, 5.0)
+    assert most("schema", 4)[0] == 4 and most("schema", 1)[0] == 1
+    assert most("schema", 7, replicas=3)[0] == 2 and most("schema", 2, replicas=3)[0] == 1
+    assert most("schema", 7, pool_size=3, max_overflow=-1)[0] == 7 and most("schema", 7, pool_size=0)[0] == 7
