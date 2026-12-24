@@ -452,16 +452,35 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q, ok := searchOf(w, r)
-	if !ok {
+	q := store.MemberQuery{Page: page}
+	if q.Q, ok = searchOf(w, r); !ok {
 		return
 	}
-	ms, next, err := s.store.ListMembers(r.Context(), sc, tid, store.MemberQuery{Page: page, Q: q})
+	if q.Role, ok = oneOf(w, r, "role", "owner", "admin", "billing", "member"); !ok {
+		return
+	}
+	if q.Status, ok = oneOf(w, r, "status", "active", "deactivated"); !ok {
+		return
+	}
+	if q.Source, ok = oneOf(w, r, "source", "other", "signup"); !ok {
+		return
+	}
+	if q.Users, ok = userIDsOf(w, r); !ok {
+		return
+	}
+	if q.Count, ok = countOf(w, r); !ok {
+		return
+	}
+	ms, next, count, err := s.store.ListMembers(r.Context(), sc, tid, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, listPage(ms, next))
+	out := listPage(ms, next)
+	if q.Count {
+		out["count"] = count
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 var errDirectAdd = &apiProblem{http.StatusForbidden, "domain-not-verified", "only people whose email is in a " +
@@ -785,11 +804,11 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := store.GrantFilter{App: r.URL.Query().Get("app")}
-	if u := r.URL.Query().Get("user_id"); u != "" {
-		if f.UserID, err = uuid.Parse(u); err != nil {
-			problem(w, http.StatusBadRequest, "bad-request", "user_id must be a UUID")
-			return
-		}
+	if f.Users, ok = userIDsOf(w, r); !ok {
+		return
+	}
+	if f.EarlierRule, ok = oneOf(w, r, "earlier_rule", "default", "admin"); !ok {
+		return
 	}
 	page, ok := pageOf(w, r)
 	if !ok {

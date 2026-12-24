@@ -327,6 +327,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/tenants/{tid}/role-collections/{id}", s.deleteRoleCollection)
 	s.handle(api, "GET /v1/tenants/{tid}/role-collections/{id}/assignments", s.listCollectionAssignments)
 	s.handle(api, "POST /v1/tenants/{tid}/role-collections/{id}/assignments", s.assignRoleCollection)
+	s.handle(api, "POST /v1/tenants/{tid}/role-collections/{id}/assignments:bulk", s.assignRoleCollectionMany)
 	s.handle(api, "DELETE /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}", s.unassignRoleCollection)
 	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}/access", s.getMemberAccess)
 	s.handle(api, "GET /v1/tenants/{tid}/agents", s.listAgents)
@@ -626,6 +627,7 @@ var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration)
 		"PATCH /v1/tenants/{tid}/role-collections/{id}",
 		"DELETE /v1/tenants/{tid}/role-collections/{id}",
 		"POST /v1/tenants/{tid}/role-collections/{id}/assignments", // a directory group may have any number of members
+		"POST /v1/tenants/{tid}/role-collections/{id}/assignments:bulk",
 		"DELETE /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}",
 		"POST /v1/tenants/{tid}/grants:revoke",
 	} {

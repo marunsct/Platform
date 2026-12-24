@@ -201,8 +201,10 @@ func getGrant(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Grant, er
 }
 
 type GrantFilter struct {
-	App    string
-	UserID uuid.UUID
+	App         string
+	UserID      uuid.UUID
+	Users       []uuid.UUID // only grants to these people
+	EarlierRule string      // default or admin: only grants the earlier rules probably made (GrantListing.EarlierRule)
 }
 
 // GrantListing is a grant as the organisation's list shows it: when it was made, what made it, and whether the rules
@@ -247,17 +249,18 @@ func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f 
 		return nil, "", err
 	}
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		var user any
+		users := f.Users
 		if f.UserID != uuid.Nil {
-			user = f.UserID
+			users = []uuid.UUID{f.UserID}
 		}
 		rows, err := tx.Query(ctx, `SELECT `+grantCols+`, g.created_at, coalesce(`+earlierRuleGrants+`, '')
 			FROM role_grant g JOIN app a ON a.id = g.app_id JOIN tenant t ON t.id = g.tenant_id
 			WHERE g.tenant_id = $1 AND g.status = 'active' AND ($2 = '' OR a.slug = $2)
-			  AND ($3::uuid IS NULL OR g.subject_id = $3)
+			  AND ($3::uuid[] IS NULL OR g.subject_id = ANY($3))
 			  AND ($4 OR (a.slug, g.role, g.id) > ($5, $6, $7::uuid))
-			ORDER BY a.slug, g.role, g.id LIMIT $8`, tenantID, f.App, user,
-			after == nil, keyAt(after, 0), keyAt(after, 1), uuidOr(keyAt(after, 2)), p.Size()+1)
+			  AND ($9 = '' OR `+earlierRuleGrants+` = $9)
+			ORDER BY a.slug, g.role, g.id LIMIT $8`, tenantID, f.App, users,
+			after == nil, keyAt(after, 0), keyAt(after, 1), uuidOr(keyAt(after, 2)), p.Size()+1, f.EarlierRule)
 		if err != nil {
 			return err
 		}

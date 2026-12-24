@@ -4,9 +4,12 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -39,6 +42,44 @@ func searchOf(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return q, true
+}
+
+// oneOf reads a filter that is one of a few words; "" when it is not given.
+func oneOf(w http.ResponseWriter, r *http.Request, name string, words ...string) (string, bool) {
+	v := r.URL.Query().Get(name)
+	if v != "" && !slices.Contains(words, v) {
+		problem(w, http.StatusBadRequest, "bad-request", name+" must be one of "+strings.Join(words, ", "))
+		return "", false
+	}
+	return v, true
+}
+
+// maxUserIDs is how many people ?user_id= names at once: what a page shows, in an address proxies accept.
+const maxUserIDs = 100
+
+// userIDsOf reads ?user_id=, one id or several with commas between them; nil when it is not given.
+func userIDsOf(w http.ResponseWriter, r *http.Request) ([]uuid.UUID, bool) {
+	v := r.URL.Query().Get("user_id")
+	if v == "" {
+		return nil, true
+	}
+	var out []uuid.UUID
+	for _, part := range strings.SplitN(v, ",", maxUserIDs+1) {
+		id, err := uuid.Parse(part)
+		if err != nil || len(out) == maxUserIDs {
+			problem(w, http.StatusBadRequest, "bad-request", "user_id must be a UUID, or at most "+
+				strconv.Itoa(maxUserIDs)+" with commas between them")
+			return nil, false
+		}
+		out = append(out, id)
+	}
+	return out, true
+}
+
+// countOf reads ?count=true, which asks a list to say how many its filters match.
+func countOf(w http.ResponseWriter, r *http.Request) (bool, bool) {
+	v, ok := oneOf(w, r, "count", "true", "false")
+	return v == "true", ok
 }
 
 // listPage is a page of a list as the API answers it: next_cursor only when there is more.

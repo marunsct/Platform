@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
@@ -364,5 +365,100 @@ func TestSnapshotPaged(t *testing.T) {
 	}
 	if code, _ := df.get("/v1/apps/devflow/snapshot?tenant=" + acme + "&limit=3"); code != http.StatusOK {
 		t.Fatalf("a page of the cap: %d", code)
+	}
+}
+
+// TestListFilters: the filters and counts the portal's pages ask for, so that no page reads a whole organisation.
+func TestListFilters(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", launchable("notes", "https://notes.example.com/login"))
+	owner := client{t: t, srv: srv, user: ids.New(), email: "aa@example.test"}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	base := "/v1/tenants/" + tid
+	owner.must(http.StatusOK, "PUT", base+"/apps/notes", nil)
+	var people []client
+	for i := range 5 {
+		c := client{t: t, srv: srv, user: ids.New(), email: fmt.Sprintf("p%d@example.test", i)}
+		c.must(http.StatusOK, "GET", "/v1/me", nil)
+		owner.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": c.user, "tenant_role": "member"})
+		owner.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "notes", "user_id": c.user, "role": "viewer"})
+		people = append(people, c)
+	}
+	owner.must(http.StatusOK, "PATCH", base+"/members/"+people[0].user.String(), map[string]any{"tenant_role": "admin"})
+	owner.must(http.StatusOK, "PATCH", base+"/members/"+people[1].user.String(), map[string]any{"status": "deactivated"})
+	two := people[3].user.String() + "," + people[2].user.String()
+	field := func(out map[string]any, name string) string {
+		var got []string
+		for _, it := range out["items"].([]any) {
+			got = append(got, fmt.Sprint(it.(map[string]any)[name]))
+		}
+		return strings.Join(got, " ")
+	}
+	for query, want := range map[string]string{
+		"role=admin":                        "p0@example.test",
+		"status=deactivated":                "p1@example.test",
+		"status=active&role=member":         "p2@example.test p3@example.test p4@example.test",
+		"source=signup":                     "",
+		"user_id=" + two:                    "p2@example.test p3@example.test",
+		"q=p0&status=active&limit=1":        "p0@example.test",
+		"user_id=" + two + "&q=p3&limit=10": "p3@example.test",
+	} {
+		if got := field(owner.must(http.StatusOK, "GET", base+"/members?"+query, nil), "email"); got != want {
+			t.Errorf("members?%s: %q, want %q", query, got, want)
+		}
+	}
+	// the count is of all that match, not of the page, and only on request
+	out := people[4].must(http.StatusOK, "GET", base+"/members?status=active&limit=1&count=true", nil)
+	if out["count"] != 5.0 || len(out["items"].([]any)) != 1 {
+		t.Fatalf("count: %v", out)
+	}
+	if out := owner.must(http.StatusOK, "GET", base+"/members", nil); out["count"] != nil {
+		t.Fatalf("a count nobody asked for: %v", out["count"])
+	}
+	if got := owner.must(http.StatusOK, "GET", base+"/grants?user_id="+two, nil)["items"].([]any); len(got) != 2 {
+		t.Fatalf("grants of two people: %v", got)
+	}
+	if app := owner.must(http.StatusOK, "GET", base+"/apps", nil)["items"].([]any)[0].(map[string]any); app["roles_granted"] != 5.0 {
+		t.Fatalf("roles granted: %v", app)
+	}
+	many := strings.Repeat(two+",", 50) + two
+	for _, bad := range []string{"/members?role=king", "/members?status=removed", "/members?source=x", "/members?count=yes",
+		"/members?user_id=x", "/members?user_id=" + many, "/grants?user_id=" + two + ",", "/grants?earlier_rule=x",
+		"/invitations?state=lost", "/invitations?expires_before=soon"} {
+		owner.must(http.StatusBadRequest, "GET", base+bad, nil)
+	}
+
+	// invitations by state, by address and by expiry; a pending one past its expiry is expired
+	invite := func(email string) string {
+		return owner.must(http.StatusCreated, "POST", base+"/invitations", map[string]any{"email": email})["id"].(string)
+	}
+	soon, late, gone, revoked := invite("soon@else.test"), invite("late@else.test"), invite("gone@else.test"), invite("revoked@else.test")
+	owner.must(http.StatusNoContent, "DELETE", base+"/invitations/"+revoked, nil)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `SELECT set_config('matura.scope', 'operator', true)`)
+		for id, in := range map[string]string{soon: "1 day", gone: "-1 day"} {
+			if err == nil {
+				_, err = tx.Exec(t.Context(), `UPDATE invitation SET expires_at = now() + $2::text::interval WHERE id = $1`, id, in)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = owner.must(http.StatusOK, "GET", base+"/invitations?state=pending&limit=1&count=true", nil)
+	if fmt.Sprint(out["count"], out["states"]) != "2 map[accepted:0 expired:1 pending:2 revoked:1]" || field(out, "id") != late {
+		t.Fatalf("pending: %v", out)
+	}
+	in2days := url.QueryEscape(time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339))
+	out = owner.must(http.StatusOK, "GET", base+"/invitations?state=pending&count=true&expires_before="+in2days, nil)
+	if out["count"] != 1.0 || field(out, "id") != soon {
+		t.Fatalf("expiring: %v", out)
+	}
+	if out := owner.must(http.StatusOK, "GET", base+"/invitations?state=expired", nil); field(out, "id") != gone || out["count"] != nil {
+		t.Fatalf("expired: %v", out)
+	}
+	if got := field(owner.must(http.StatusOK, "GET", base+"/invitations?q=REVOKED@", nil), "id"); got != revoked {
+		t.Fatalf("by address: %v", got)
 	}
 }

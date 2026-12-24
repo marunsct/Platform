@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -170,12 +171,32 @@ func (s *Server) listInvitations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, next, err := s.store.ListInvitations(r.Context(), sc, tid, page)
+	q := store.InvitationQuery{Page: page}
+	if q.Q, ok = searchOf(w, r); !ok {
+		return
+	}
+	if q.State, ok = oneOf(w, r, "state", "pending", "accepted", "expired", "revoked"); !ok {
+		return
+	}
+	if b := r.URL.Query().Get("expires_before"); b != "" {
+		if q.ExpiresBefore, err = time.Parse(time.RFC3339, b); err != nil {
+			problem(w, http.StatusBadRequest, "bad-request", "expires_before must be a time such as 2026-12-31T00:00:00Z")
+			return
+		}
+	}
+	if q.Count, ok = countOf(w, r); !ok {
+		return
+	}
+	list, next, counts, err := s.store.ListInvitations(r.Context(), sc, tid, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, listPage(out, next))
+	out := listPage(list, next)
+	if counts != nil {
+		out["count"], out["states"] = counts.Count, counts.States
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // invitationAction handles POST …/invitations/{id}:resend.

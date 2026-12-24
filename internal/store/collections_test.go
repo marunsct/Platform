@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/store"
@@ -573,12 +574,24 @@ func TestAccessChange(t *testing.T) {
 	}
 	slices.Sort(got)
 	want(t, "admin's grants", got, "devflow:admin=admin", "devflow:viewer=default", "notes:editor=admin")
+	// the review asks for each kind by itself
+	for rule, expected := range map[string][]string{"admin": {"devflow:admin", "notes:editor"}, "default": {"devflow:viewer", "devflow:viewer"}} {
+		gs, _, err := st.ListGrants(ctx, sc, acme.ID, store.GrantFilter{EarlierRule: rule}, store.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = nil
+		for _, g := range gs {
+			got = append(got, g.AppSlug+":"+g.Role)
+		}
+		want(t, "grants of the rule "+rule, got, expected...)
+	}
 	// the owner still holds roles without grants; a newly promoted admin does not
 	want(t, "owner", launcher(owner, "owner"), "devflow:admin", "notes:editor")
 	want(t, "promoted admin", launcher(member, "admin"), "devflow:viewer")
 
 	// pending invitations name what they would have given
-	invs, _, err := st.ListInvitations(ctx, sc, acme.ID, store.Page{})
+	invs, _, _, err := st.ListInvitations(ctx, sc, acme.ID, store.InvitationQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -746,4 +759,57 @@ func mustGrantsOf(t *testing.T, st *store.Store, sc store.Scope, tid, u uuid.UUI
 		t.Fatal(err)
 	}
 	return gs
+}
+
+// TestAssignCollectionMany: several people in one transaction, everyone or no one; those who hold it already are left
+// as they are; with all, every active member; for many the worker makes the grants.
+func TestAssignCollectionMany(t *testing.T) {
+	defer func(n int) { store.CollectionInRequest = n }(store.CollectionInRequest)
+	store.CollectionInRequest = 3
+	w := newCollectionWorld(t, 5)
+	team := w.collection(t, "Team", item("devflow", "viewer"))
+	many := func(all bool, users ...uuid.UUID) (store.CollectionAssigned, bool, error) {
+		return w.st.AssignCollectionMany(ctx, w.sc, w.t.ID, team.ID, users, all)
+	}
+	stranger := user(t, w.st, "stranger@else.test")
+	if _, _, err := many(false, w.members[0], stranger); err == nil {
+		t.Fatal("someone who is no member was given a collection")
+	}
+	want(t, "nobody after a refusal", w.roles(t, w.members[0]))
+	w.assign(t, team, w.members[0])
+	got, applying, err := many(false, w.members[0], w.members[1], w.members[2], w.members[2])
+	if err != nil || applying || got != (store.CollectionAssigned{Assigned: 2, Already: 1}) {
+		t.Fatalf("three people: %+v %v %v", got, applying, err)
+	}
+	for _, u := range w.members[:3] {
+		want(t, "given", w.roles(t, u), "devflow:viewer")
+	}
+	want(t, "not given", w.roles(t, w.members[3]))
+	var events int
+	if err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE action = 'role_collection.assigned'`).Scan(&events)
+	}); err != nil || events != 2 {
+		t.Fatalf("%d audit events, %v", events, err)
+	}
+	// deactivated: not among all members
+	off := "deactivated"
+	if _, err := w.st.UpdateMember(ctx, w.sc, w.t.ID, w.members[4], store.MemberPatch{Status: &off}); err != nil {
+		t.Fatal(err)
+	}
+	store.CollectionInRequest = 1
+	got, applying, err = many(true)
+	if err != nil || !applying || got != (store.CollectionAssigned{Assigned: 2, Already: 3}) { // the owner and members[3]
+		t.Fatalf("all: %+v %v %v", got, applying, err)
+	}
+	want(t, "not yet", w.roles(t, w.members[3]))
+	if n, err := w.st.ApplyRoleCollections(ctx); err != nil || n != 1 {
+		t.Fatalf("apply: %d %v", n, err)
+	}
+	want(t, "applied", w.roles(t, w.members[3]), "devflow:viewer")
+	if got, applying, err = many(true); err != nil || applying || got != (store.CollectionAssigned{Already: 5}) {
+		t.Fatalf("again: %+v %v %v", got, applying, err)
+	}
 }

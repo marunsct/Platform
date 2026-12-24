@@ -89,6 +89,8 @@ type TenantApp struct {
 	Status    string     `json:"status"`
 	Version   int64      `json:"version"`
 	Placement *Placement `json:"placement,omitempty"`
+	// RolesGranted is how many roles people hold in the app by a grant; in the organisation's own list of its apps only.
+	RolesGranted *int `json:"roles_granted,omitempty"`
 }
 
 type Placement struct {

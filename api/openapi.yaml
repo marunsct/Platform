@@ -1158,6 +1158,26 @@ paths:
       tags: [members]
       parameters:
         - $ref: '#/components/parameters/MemberSearch'
+        - name: role
+          in: query
+          description: Only members with this organisation role.
+          schema:
+            type: string
+            enum: [owner, admin, billing, member]
+        - name: status
+          in: query
+          description: Only members with this status.
+          schema:
+            type: string
+            enum: [active, deactivated]
+        - name: source
+          in: query
+          description: '`signup`: only people who joined through a sign-up link; `other`: only the rest.'
+          schema:
+            type: string
+            enum: [other, signup]
+        - $ref: '#/components/parameters/UserIDs'
+        - $ref: '#/components/parameters/ListCount'
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -1686,12 +1706,13 @@ paths:
           description: Only grants of this app (slug).
           schema:
             type: string
-        - name: user_id
+        - $ref: '#/components/parameters/UserIDs'
+        - name: earlier_rule
           in: query
-          description: Only grants to this user.
+          description: Only grants the rules before access only through roles probably made (`earlier_rule` of the grant).
           schema:
             type: string
-            format: uuid
+            enum: [default, admin]
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -2146,6 +2167,25 @@ paths:
       description: Owners and admins. A pending invitation past `expires_at` lists as `expired`.
       tags: [invitations]
       parameters:
+        - name: q
+          in: query
+          description: Only invitations whose address holds this text (any case; at most 200 characters).
+          schema:
+            type: string
+            maxLength: 200
+        - name: state
+          in: query
+          description: Only invitations in this state.
+          schema:
+            type: string
+            enum: [pending, accepted, expired, revoked]
+        - name: expires_before
+          in: query
+          description: Only invitations whose `expires_at` is before this time.
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/ListCount'
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -11400,6 +11440,62 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/role-collections/{id}/assignments:bulk:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: assignRoleCollectionMany
+      x-stability: stable
+      summary: Give a role collection to several members, or to all
+      description: |
+        Owners and admins. `user_ids` (1 to 1,000 active members) or `all_members: true` (every active member), in one
+        transaction: all of them or, when the answer is an error, nobody. People who were given it already are left as
+        they are, so the request can be repeated. The roles are granted at once; for more than 1,000 people, or 5,000
+        grants to make (people times roles), the answer is 202 and the grants are made in the background.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                user_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: string
+                    format: uuid
+                all_members:
+                  type: boolean
+      responses:
+        '200':
+          description: Given.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssigned'
+        '202':
+          description: Given; the grants are being made.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssigned'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11695,6 +11791,19 @@ components:
       schema:
         type: string
         maxLength: 200
+    UserIDs:
+      name: user_id
+      in: query
+      description: Only what is of this user, or of any of several (at most 100 ids with commas between them).
+      schema:
+        type: string
+    ListCount:
+      name: count
+      in: query
+      description: '`true`: the answer also says how many items the filters match in all (`count`).'
+      schema:
+        type: string
+        enum: ['true', 'false']
     service:
       name: service
       in: path
@@ -13632,6 +13741,9 @@ components:
       properties:
         next_cursor:
           $ref: '#/components/schemas/Cursor'
+        count:
+          type: integer
+          description: How many members the filters match; only with `count=true`.
         items:
           type: array
           items:
@@ -15297,6 +15409,9 @@ components:
           format: int64
         placement:
           $ref: '#/components/schemas/Placement'
+        roles_granted:
+          type: integer
+          description: How many roles people hold in the app by a grant; only in the organisation's list of its apps.
     TenantAppList:
       type: object
       required: [items]
@@ -15883,6 +15998,16 @@ components:
         updated_at:
           type: string
           format: date-time
+    RoleCollectionAssigned:
+      type: object
+      required: [assigned, already]
+      properties:
+        assigned:
+          type: integer
+          description: How many people were given it.
+        already:
+          type: integer
+          description: How many of those named had been given it before.
     RoleCollectionAssignment:
       type: object
       required: [id, collection_id, subject, source, created_at]
@@ -16141,6 +16266,18 @@ components:
       properties:
         next_cursor:
           $ref: '#/components/schemas/Cursor'
+        count:
+          type: integer
+          description: How many invitations the filters match; only with `count=true`.
+        states:
+          type: object
+          description: How many of each state the filters other than `state` match; only with `count=true`.
+          required: [pending, accepted, expired, revoked]
+          properties:
+            pending: {type: integer}
+            accepted: {type: integer}
+            expired: {type: integer}
+            revoked: {type: integer}
         items:
           type: array
           items:
