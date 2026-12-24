@@ -28,7 +28,7 @@ test("operator: finds a tenant by address name, filters by status and loads the 
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText(slug(42));
 
-  await page.getByLabel("Search tenants").fill(`bulk-${stamp}`);
+  await page.getByLabel("Search organisations").fill(`bulk-${stamp}`);
   await page.getByLabel("Status").selectOption("suspended");
   await expect(rows).toHaveCount(2);
   for (const row of await rows.all()) await expect(row).toContainText("suspended");
