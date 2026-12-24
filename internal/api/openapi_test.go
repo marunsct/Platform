@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/marunsct/Platform/internal/api"
+	"github.com/marunsct/Platform/internal/ids"
 )
 
 // openAPIAliases maps operations the document lists as their own paths to the router pattern that serves them:
@@ -235,4 +237,45 @@ func resolveRef(doc map[string]any, ref string) any {
 		}
 	}
 	return cur
+}
+
+// TestOpenAPIStatusChanges: the statuses the document lists for a change of a workspace or a member are those the
+// server takes; the others of the resource's own schema are answers only.
+func TestOpenAPIStatusChanges(t *testing.T) {
+	doc := loadOpenAPI(t)
+	statuses := func(ref string) []string {
+		t.Helper()
+		schema, _ := resolveRef(doc, ref).(map[string]any)
+		values, _ := schema["enum"].([]any)
+		if len(values) == 0 {
+			t.Fatalf("%s lists no values", ref)
+		}
+		out := make([]string, 0, len(values))
+		for _, v := range values {
+			out = append(out, fmt.Sprint(v))
+		}
+		return out
+	}
+
+	srv := setup(t)
+	owner := client{t: t, srv: srv, user: ids.New()}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	ws := owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/workspaces", map[string]any{"name": "Research"})
+	member := client{t: t, srv: srv, user: ids.New()}
+	member.must(http.StatusOK, "GET", "/v1/me", nil)
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": member.user})
+
+	for _, c := range []struct{ at, schema, path string }{
+		{"~1v1~1tenants~1{tid}~1workspaces~1{wid}", "Workspace", "/v1/tenants/" + tid + "/workspaces/" + ws["id"].(string)},
+		{"~1v1~1tenants~1{tid}~1members~1{uid}", "Membership", "/v1/tenants/" + tid + "/members/" + member.user.String()},
+	} {
+		taken := statuses("#/paths/" + c.at + "/patch/requestBody/content/application~1json/schema/properties/status")
+		for _, status := range statuses("#/components/schemas/" + c.schema + "/properties/status") {
+			if slices.Contains(taken, status) {
+				owner.must(http.StatusOK, "PATCH", c.path, map[string]any{"status": status})
+			} else {
+				owner.problem(http.StatusUnprocessableEntity, "invalid", "PATCH", c.path, map[string]any{"status": status})
+			}
+		}
+	}
 }

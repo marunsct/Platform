@@ -1149,7 +1149,7 @@ paths:
                   description: At most 120 characters, without control characters (422 `invalid`).
                 status:
                   type: string
-                  enum: [active, archived, deleted]
+                  enum: [active, archived]
       responses:
         '200':
           description: The updated workspace.
@@ -1319,7 +1319,7 @@ paths:
                   $ref: '#/components/schemas/TenantRole'
                 status:
                   type: string
-                  enum: [active, deactivated, removed]
+                  enum: [active, deactivated]
       responses:
         '200':
           description: The updated membership.
