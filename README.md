@@ -80,25 +80,32 @@ On Kubernetes, with your own PostgreSQL 16, a mail relay, an ingress with TLS an
 `id.example.com` and `login.example.com`). You need `kubectl`, Helm, Docker and a container registry.
 
 ```sh
-# 1. build and push the two images
-docker build -t "$REGISTRY/maturad:dev" .
-docker build -t "$REGISTRY/matura-keycloak:dev" -f keycloak/Dockerfile .
-docker push "$REGISTRY/maturad:dev" && docker push "$REGISTRY/matura-keycloak:dev"
+# 1. build and push the two images, tagged by commit: a tag that is used again leaves old pods on old images
+export REGISTRY=registry.example.com/you TAG=$(git rev-parse --short HEAD)
+docker build -t "$REGISTRY/maturad:$TAG" .
+docker build -t "$REGISTRY/matura-keycloak:$TAG" -f keycloak/Dockerfile .
+docker push "$REGISTRY/maturad:$TAG" && docker push "$REGISTRY/matura-keycloak:$TAG"
 
-# 2. create the databases, roles and Secrets: docs/guide/kubernetes.md, "Before you install"
+# 2. create the databases, their roles and the four Secrets: docs/guide/kubernetes.md, "Before you install";
+#    and matura-tls, the certificate of the two host names (from cert-manager, or kubectl create secret tls)
 
-# 3. install
+# 3. install, with your own names, and in trustedProxies the addresses your ingress controller connects from
+#    (often the cluster's pod network): only what they say about a client's address is believed
 helm install matura deploy/helm/matura \
-  --set image.repository="$REGISTRY/maturad" --set image.tag=dev \
-  --set keycloak.image.repository="$REGISTRY/matura-keycloak" --set keycloak.image.tag=dev \
+  --set image.repository="$REGISTRY/maturad" --set-string image.tag="$TAG" \
+  --set keycloak.image.repository="$REGISTRY/matura-keycloak" --set-string keycloak.image.tag="$TAG" \
   --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
   --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
   --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'trustedProxies={<CIDR of your ingress controller pods>}' \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
-  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
+  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
+
+If the mail server asks for a login, put `user` and `password` in a Secret and add
+`--set smtp.existingSecret=<its name>`.
 
 4. Follow [After installing](docs/guide/kubernetes.md#after-installing): make yourself an operator, check the
    installation, set up backups and monitoring.
