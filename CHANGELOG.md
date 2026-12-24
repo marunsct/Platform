@@ -300,6 +300,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **The first save of settings is checked too.** `If-Match: "0"` (the version of a security policy, retention, portal or
+  assistant settings never saved) is refused with 412 once someone else has saved them.
 - **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a
   revocation set they also refuse a token without `iat`, let a revocation cover tokens issued up to 5 seconds after it, as
   maturad does, and keep revocations as long as the loaded list says. Go `VerifyClaims` checks revocations too.

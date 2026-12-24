@@ -128,7 +128,7 @@ func sameRanges(a, b []netip.Prefix) bool {
 	return len(a) == len(b) && !slices.ContainsFunc(a, func(p netip.Prefix) bool { return !slices.Contains(b, p) })
 }
 
-// PutSecurityPolicy replaces the tenant's policy. ifVersion 0 skips the version check. The IP allow-list binds the
+// PutSecurityPolicy replaces the tenant's policy. ifVersion is read by VersionChanged. The IP allow-list binds the
 // owners as well, so only they (and operators) change it: others send it back as it is. Only they turn the
 // second-factor rule off, too; admins may turn it on.
 func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID, p SecurityPolicy, ifVersion int64) (SecurityPolicy, error) {
@@ -144,7 +144,7 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		if err != nil {
 			return err
 		}
-		if ifVersion != 0 && ifVersion != cur.Version {
+		if VersionChanged(ifVersion, cur.Version) {
 			return ErrVersion
 		}
 		if !sameRanges(cur.IPAllowlist, p.IPAllowlist) {

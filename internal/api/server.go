@@ -1199,14 +1199,18 @@ func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, b
 	return id, true
 }
 
+// ifMatch reads If-Match: 0 when it is not given, store.VersionUnsaved for "0", the version of settings never saved.
 func ifMatch(r *http.Request) (int64, error) {
 	h := strings.Trim(strings.TrimPrefix(r.Header.Get("If-Match"), "W/"), `"`)
 	if h == "" {
 		return 0, nil
 	}
 	v, err := strconv.ParseInt(h, 10, 64)
-	if err != nil {
+	if err != nil || v < 0 {
 		return 0, fmt.Errorf("If-Match must be the resource's version")
+	}
+	if v == 0 {
+		return store.VersionUnsaved, nil
 	}
 	return v, nil
 }
