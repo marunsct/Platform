@@ -13,7 +13,7 @@ import (
 // Role collections (docs/review/2026-11-30-portals-roles-linking.md §2.3, §2.4): bundles of roles of several apps,
 // given to people directly, through an invitation, a sign-up link or a directory group. Owners and admins manage them
 // (operators with support access read them); a member reads what they hold through their own access. A change that
-// reaches more than store.CollectionInRequest people answers 202 and the worker (internal/access) finishes it.
+// is more than one request handles (store.CollectionInRequest, store.CollectionWorkInRequest) answers 202 and the worker (internal/access) finishes it.
 
 func (s *Server) listRoleCollections(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")

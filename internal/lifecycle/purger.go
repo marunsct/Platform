@@ -151,11 +151,12 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 	step("identity providers of deleted tenants", p.removeIdentityProviders(ctx))
 	step("portals of deleted tenants", p.removePortals(ctx))
 	step("agents' clients of deleted tenants", p.removeAgentClients(ctx))
-	// access reviews past their deadline are completed (un-decided items revoked unless the review keeps them)
+	// access reviews past their deadline are completed (un-decided items revoked unless the review keeps them), and the
+	// large ones that were completed by hand go on
 	if n, err := p.Store.CompleteDueAccessReviews(ctx); err != nil {
-		step("access reviews past their deadline", err)
+		step("access reviews to complete", err)
 	} else if n > 0 {
-		p.Log.Info("access reviews completed at their deadline", "count", n)
+		p.Log.Info("access reviews completed", "count", n)
 	}
 	_, err = p.Store.PruneEmails(ctx)
 	step("email outbox", err)

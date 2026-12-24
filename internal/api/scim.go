@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -190,12 +191,24 @@ func (s *Server) scimBase(r *http.Request, tid uuid.UUID) string {
 	return strings.TrimRight(base, "/") + "/scim/v2/tenants/" + tid.String()
 }
 
-// readSCIMBody decodes a SCIM request body (application/scim+json or application/json, at most 1 MB) into a map;
-// unknown attributes are allowed.
+// scimBodyLimit is how large the body of a SCIM request for r may be, but for Bulk's: a group's carries every member.
+func scimBodyLimit(r *http.Request) int64 {
+	if strings.Contains(r.URL.Path, "/Groups") {
+		return maxSCIMGroupBody
+	}
+	return maxBody
+}
+
+// maxSCIMGroupBody takes about 75,000 members as Okta writes them.
+const maxSCIMGroupBody = 8 << 20
+
+// readSCIMBody decodes a SCIM request body (application/scim+json or application/json, at most scimBodyLimit) into a
+// map; unknown attributes are allowed.
 func readSCIMBody(w http.ResponseWriter, r *http.Request, v any) error {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	limit := scimBodyLimit(r)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
-		return scimErr(http.StatusRequestEntityTooLarge, "", "the request body is over 1 MB")
+		return scimErr(http.StatusRequestEntityTooLarge, "", fmt.Sprintf("the request body is over %d MB", limit>>20))
 	}
 	if err := json.Unmarshal(body, v); err != nil {
 		return scimErr(http.StatusBadRequest, "invalidSyntax", "the body is not valid JSON: "+err.Error())

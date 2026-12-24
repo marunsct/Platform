@@ -123,7 +123,38 @@ func (s *Server) accessReviewAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	status := http.StatusOK
+	if out.Status == "completing" { // the lifecycle worker applies the rest
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, out)
+}
+
+// GET /v1/tenants/{tid}/access-reviews/{id}/items: a review's items, a page at a time.
+func (s *Server) listAccessReviewItems(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	sc, _, err := s.tenantAccess(r, tid, true)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListAccessReviewItems(r.Context(), sc, tid, id, page)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // PATCH /v1/tenants/{tid}/access-reviews/{id}/items/{item} {decision, note}.

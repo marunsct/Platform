@@ -897,6 +897,22 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
 - Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
   agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
 
+## Access reviews in steps: migration 0112
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0112 | The states an access review may have grow by `completing` (a constraint is dropped and made again on `access_review`), and an index for reviews in that state, empty at first | A brief lock on `access_review`, a small table |
+| 0112 (`_validate`) | Checks the constraint against the reviews there are | None that stops reads or writes |
+
+- **Scripts that complete access reviews**: a review with more than 500 grants now answers 202 with
+  `status: completing` instead of 200, and is `completed` some minutes later. A review with more than 1,000 items is
+  answered with `items` empty and `items_truncated: true`; read `GET …/access-reviews/{id}/items` in pages.
+- **During a rolling upgrade** an older maturad never writes the new state and refuses to decide, complete or cancel a
+  review in it. If the older one still leads the background work, the review waits for the new one.
+- **Before rolling back**, let reviews that are being applied finish:
+  `SET matura.scope = 'operator'; SELECT count(*) FROM access_review WHERE status = 'completing';` must be 0. An older
+  maturad leaves such a review as it is, partly applied, until you upgrade again. Nothing else needs a restore.
+
 ## Invitations by address, and whole-installation reads: migration 0114
 
 | Migration | What it does | Lock it takes |

@@ -444,6 +444,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/access-reviews", s.startAccessReview)
 	s.handle(api, "GET /v1/tenants/{tid}/access-reviews/{id}", s.getAccessReview)
 	s.handle(api, "POST /v1/tenants/{tid}/access-reviews/{id}", s.accessReviewAction) // {id}:complete, :cancel
+	s.handle(api, "GET /v1/tenants/{tid}/access-reviews/{id}/items", s.listAccessReviewItems)
 	s.handle(api, "PATCH /v1/tenants/{tid}/access-reviews/{id}/items/{item}", s.decideAccessReviewItem)
 	s.handle(api, "POST /v1/tenants/{tid}/keys:rotate", s.rotateTenantKey)
 	s.handle(api, "PUT /v1/tenants/{tid}/keys/provider", s.putKeyProvider)
@@ -1139,13 +1140,16 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 var errForbidden = errors.New("you do not have permission to do this")
 
-// maxBody is how large a request body may be, on every route but the import (bodyLimit).
+// maxBody is how large a request body may be, on every route but the import and SCIM groups (bodyLimit).
 const maxBody = 1 << 20
 
 // bodyLimit is how large the body of r may be, in bytes.
 func bodyLimit(r *http.Request) int64 {
 	if r.URL.Path == importPath {
 		return maxImportBody
+	}
+	if strings.HasPrefix(r.URL.Path, "/scim/v2/") {
+		return scimBodyLimit(r)
 	}
 	return maxBody
 }

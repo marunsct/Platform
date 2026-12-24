@@ -148,6 +148,9 @@ yet: it is done through the API ([how](../guide/readiness.md#tenant-access-revie
 - Only an owner decides whether someone stays an owner. An owner nobody decided about is always kept.
 - When the review is completed, or its deadline passes, everything else that nobody decided is revoked, unless the
   review was started with `on_pending: keep`.
+- A review with more than 500 roles is applied in steps. Its status is `completing` for some minutes, then `completed`.
+  Nobody can change a decision or cancel once it has started. A role you give someone again meanwhile stays.
+- A review with more than 1,000 items is read in pages: `GET /v1/tenants/{tid}/access-reviews/{id}/items`.
 
 ## How to give people access to apps
 
@@ -256,7 +259,7 @@ joins** when that is on. People get its roles at their next sign-in or token ref
 - People who hold it through a directory group are removed from the group, not here (**Through a group**).
 - **Used by** lists pending invitations and working sign-up links that name it. While one does, the collection cannot
   be deleted. A collection a working sign-up link names cannot get a **full access** role.
-- **applying**: the change reached more than 1,000 people. Matura answers at once and applies it in the background, in
+- **applying**: the change reached more than 1,000 people, or more than 5,000 roles in all (people times roles changed). Matura answers at once and applies it in the background, in
   batches; the page updates by itself. **Saved: the change is being applied** says so.
 - At most 100 collections per organisation and 50 roles per collection.
 - **Duplicate** (in the **⋯** menu) copies the roles, not the people. **Delete** says who loses which roles.

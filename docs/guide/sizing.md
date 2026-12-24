@@ -39,6 +39,8 @@ Behind a transaction-mode pooler, the background loops need a direct connection
 | Request time | 30 s to read a request, 30 s to write a response. A request is stopped after 25 s (503 `timeout`); the long calls below have 10 minutes, and may write their answer until 30 s after that. The audit export extends its time while the receiver reads | fixed |
 | Long calls | user import, `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads, app snapshots | fixed. A proxy or load balancer in front has its own timeout, often 60 s: raise it for these paths, or send smaller batches (`matura import --batch`) |
 | SCIM Bulk | 100 operations and 1 MB a request; operations not started within 20 s are answered 503 | fixed |
+| SCIM request size | 1 MB, and 8 MB for a group (about 75,000 members) | fixed |
+| Access reviews | 500 grants a transaction, each due review in turn; items are answered inline up to 1,000 | fixed, one leader |
 | Database statements | 30 s a statement and 5 s a wait for a lock; background loops and the long calls above may run a statement for 10 minutes | `MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT` ([below](#database-time-limits)) |
 | Billing export | at most 500 usage events every 30 s for the whole installation (about 16 a second); more than that queues up | fixed: one batch per round, one leader |
 | Change feed sequencing | 5000 changes per round, a round every 500 ms | fixed, one leader |

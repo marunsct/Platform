@@ -325,6 +325,72 @@ func (s *Store) ReplaceSCIMGroup(ctx context.Context, in SCIMGroup, ifVersion in
 	return out, err
 }
 
+// ChangeSCIMGroupMembers adds people to a group and removes others, whatever the group's other members are, and grants
+// or revokes mapped roles for those whose membership changed. Adding a member again, or removing someone who is not
+// one, is nothing; a change of nothing keeps the version. The group is returned without its members.
+func (s *Store) ChangeSCIMGroupMembers(ctx context.Context, tenantID, id uuid.UUID, add, remove []uuid.UUID, ifVersion int64) (SCIMGroup, error) {
+	var out SCIMGroup
+	err := s.tx(ctx, Scope{TenantID: tenantID}, func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before the group's row
+			return err
+		}
+		var err error
+		if out, err = getSCIMGroup(ctx, tx, tenantID, id, false, true); err != nil {
+			return err
+		}
+		if ifVersion != 0 && out.Version != ifVersion {
+			return ErrVersion
+		}
+		if err := checkSCIMMembers(ctx, tx, tenantID, add); err != nil {
+			return err
+		}
+		changed := func(q string, users []uuid.UUID) ([]uuid.UUID, error) {
+			if len(users) == 0 {
+				return nil, nil
+			}
+			rows, err := tx.Query(ctx, q, tenantID, id, users)
+			if err != nil {
+				return nil, err
+			}
+			list, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			return list, mapErr(err)
+		}
+		added, err := changed(`INSERT INTO scim_group_member (tenant_id, group_id, user_id)
+			SELECT $1, $2, unnest($3::uuid[]) ON CONFLICT DO NOTHING RETURNING user_id`, add)
+		if err != nil {
+			return err
+		}
+		removed, err := changed(`DELETE FROM scim_group_member WHERE tenant_id = $1 AND group_id = $2
+			AND user_id = ANY($3) RETURNING user_id`, remove)
+		if err != nil || len(added)+len(removed) == 0 {
+			return err
+		}
+		v, err := nextVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE scim_group SET version = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+			tenantID, id, v); err != nil {
+			return err
+		}
+		if err := emitGroupMembers(ctx, tx, tenantID, id, added, true); err != nil {
+			return err
+		}
+		if err := emitGroupMembers(ctx, tx, tenantID, id, removed, false); err != nil {
+			return err
+		}
+		if err := reconcileGroupGrants(ctx, tx, tenantID, slices.Concat(added, removed)); err != nil {
+			return err
+		}
+		if out, err = getSCIMGroup(ctx, tx, tenantID, id, false, false); err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, "scim.group_updated", scimGroupTarget(tenantID, id), map[string]any{
+			"display_name": out.DisplayName, "external_id": out.ExternalID, "added": added, "removed": removed})
+	})
+	return out, err
+}
+
 // DeleteSCIMGroup removes a group; its members lose the roles it gave them.
 func (s *Store) DeleteSCIMGroup(ctx context.Context, tenantID, id uuid.UUID, ifVersion int64) error {
 	return s.tx(ctx, Scope{TenantID: tenantID}, func(tx pgx.Tx) error {

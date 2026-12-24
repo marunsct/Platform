@@ -841,7 +841,7 @@ an app is enabled, a role is renamed or deleted, a directory group's members or 
 by hand. It grants each wanted role (an active member, an active and enabled app, an existing role, an active
 workspace) that the person does not hold, and revokes a collection's grant that no collection of the person wants any
 more; a role also held by hand gets no second grant. Revoking a collection's grant by hand answers 409 naming the
-collection; one a directory group's mapping made answers 409 too. Up to 1,000 affected people are handled in the request under the tenant's lock; above that the request
+collection; one a directory group's mapping made answers 409 too. Up to 1,000 affected people, and up to 5,000 roles in all (people times roles changed), are handled in the request under the tenant's lock; above that the request
 answers 202, the collection is `applying`, and the role collections worker (the replica that holds its leader lock)
 applies it in batches of 500. Limits: 100 collections per tenant, 50 roles per collection. Audit:
 `role_collection.created`, `.updated` (with the roles added and removed), `.deleted`, `.assigned`, `.unassigned`.
@@ -3103,7 +3103,18 @@ or have their tenant role lowered to member (`membership.updated`, which revokes
 §21). An owner is lowered only when someone who still is an active owner marked that item revoke: never because
 nobody decided, by hand or at the deadline. Each item records its `outcome`: `revoked`, `kept`, `already_gone`,
 `owner_kept` (an owner nobody who is an owner decided to revoke), or `last_owner_kept` (the last owner is never
-lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
+lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited.
+
+A review with more than 500 grants is applied in several transactions (migration 0112), so that the tenant is not
+locked for the whole of it. The first one closes the review to decisions (`status` `completing`, `completed_by`),
+applies every tenant role and the first 500 grants, and answers 202; the lifecycle worker applies 500 grants at a time
+until the review is `completed`, a batch of each due review in turn. An item's `outcome` is saved in the transaction
+that applies it, and only items without one are applied: when a transaction fails or maturad stops, the next round goes
+on with the rest, and a role or grant given again meanwhile stays. The grants the worker revokes are audited as
+`access-review` (or `access-review-deadline`); `access_review.completing` records who started it.
+
+A review with more than 1,000 items is answered without them (`items_truncated`, `item_count`);
+`GET …/{id}/items?limit=&cursor=` lists them in pages. The
 newest completed review is the tenant's evidence for the readiness control `tenant-access-review`.
 
 ## 19. SCIM 2.0 provisioning (TS14)
@@ -3214,7 +3225,10 @@ Responses are `application/scim+json`; errors use the SCIM error schema (`status
 RFC 7644 defines one). Every resource has `meta.version` and an `ETag` (`W/"<version>"`); `If-Match` on PUT,
 PATCH and DELETE answers 412 when stale, `If-None-Match` on GET 304. `/ServiceProviderConfig`, `/ResourceTypes`
 and `/Schemas` describe the above (patch, filter, etag and bulk supported; sort and password change not); they need
-a token too. `meta.location` uses `MATURA_PUBLIC_URL`.
+a token too. `meta.location` uses `MATURA_PUBLIC_URL`. A request body may be 1 MB, and 8 MB for a group (POST, PUT
+and PATCH), whose body may carry every member. A PATCH whose operations only add and remove members by id changes those
+rows and reads no other member; any other PATCH of a group reads it whole, applies the operations and saves the result
+at the version it read.
 
 ### 19.5 Changes are audited per connection
 
