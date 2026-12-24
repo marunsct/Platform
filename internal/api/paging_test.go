@@ -138,7 +138,8 @@ func TestMembersPaged(t *testing.T) {
 // TestInvitationsPaged: 501 invitations are no longer cut at 500 without a sign: the list pages, newest first, and the
 // pages hold every one.
 func TestInvitationsPaged(t *testing.T) {
-	srv := setup(t)
+	srv, st, _ := setupFull(t)
+	st.SetInvitationLimits(store.InvitationLimits{}) // more than an organisation sends in a day
 	owner := client{t: t, srv: srv, user: ids.New()}
 	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	base := "/v1/tenants/" + tid + "/invitations"

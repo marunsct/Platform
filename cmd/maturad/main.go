@@ -218,6 +218,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	st.SetReadyGrace(cfg.AppReadyGrace)
 	st.SetDatabaseLimits(cfg.DBStatementTimeout, cfg.DBLockTimeout)
 	st.SetSelfServiceTenants(cfg.DefaultPlan, cfg.MaxTenantsPerUser)
+	st.SetInvitationLimits(store.InvitationLimits{PerDay: cfg.InvitationsPerDay,
+		PerDayUnverified: cfg.InvitationsPerDayUnverified, Pending: cfg.PendingInvitations})
 	if err := st.CheckDefaultPlan(ctx); err != nil {
 		return fmt.Errorf("MATURA_DEFAULT_PLAN: %w", err)
 	}
@@ -344,8 +346,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		TrustedProxies: len(cfg.TrustedProxies), MaxTokenLifetime: maxLifetime, TokenLifetimes: lifetimes.Seen,
 		IsolationEvery: cfg.IsolationCheckEvery})
 	if cfg.SMTPAddr != "" {
-		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
-			User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
+		mailer := &mail.Mailer{Store: st, Log: log, GiveUp: cfg.MailGiveUp, Sender: mail.SMTP{Addr: cfg.SMTPAddr,
+			From: cfg.SMTPFrom, Helo: cfg.SMTPHelo, User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
 		go mailer.Run(background)
 	} else {
 		log.Warn("MATURA_SMTP_ADDR is not set: invitation emails are queued but not sent; " +

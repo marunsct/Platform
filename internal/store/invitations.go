@@ -123,6 +123,107 @@ var TempPasswordTTL = 72 * time.Hour
 // Compose writes the email for an invitation; the API supplies it because it knows the public URL and the token.
 type Compose func(Invitation) Email
 
+// about ties the message with an invitation's link to this sending of it. A temporary password works however often the
+// invitation is sent, so its message stands on its own.
+func (e Email) about(i Invitation) Email {
+	if i.Delivery == "link" {
+		e.InvitationID, e.InvitationSend = i.ID, i.SentCount
+	}
+	return e
+}
+
+// InvitationLimits bound the mail an organisation can have the installation send; 0 is no limit.
+type InvitationLimits struct {
+	PerDay           int // made and resent in a day (UTC), once the organisation has verified a domain
+	PerDayUnverified int // the same before that
+	// Pending is how many may wait for an answer at once; never less than the organisation may send in a day
+	Pending int
+}
+
+// DefaultInvitationLimits are the limits unless SetInvitationLimits says otherwise.
+var DefaultInvitationLimits = InvitationLimits{PerDay: 200, PerDayUnverified: 50, Pending: 500}
+
+// SetInvitationLimits sets the installation's limits on invitations (MATURA_INVITATIONS_PER_DAY,
+// MATURA_INVITATIONS_PER_DAY_UNVERIFIED and MATURA_PENDING_INVITATIONS). A plan's max_invitations_per_day replaces the
+// numbers per day. Call it before the store is used. They do not hold for operators.
+func (s *Store) SetInvitationLimits(l InvitationLimits) { s.invitationLimits = l }
+
+const verifiedDomain = `EXISTS (SELECT 1 FROM tenant_domain WHERE tenant_id = $1 AND verified_at IS NOT NULL)`
+
+// HasVerifiedDomain reports whether the tenant has proved that it holds an email domain.
+func (s *Store) HasVerifiedDomain(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.tx(ctx, Scope{TenantID: tenantID}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT `+verifiedDomain, tenantID).Scan(&ok)
+	})
+	return ok, err
+}
+
+// chargeInvitation counts one more invitation of today, or refuses it with *LimitError saying what the admin can do.
+// newTo is the address of a new invitation, which must also fit among the pending ones; empty for one sent again. It
+// locks the tenant row, so invitations made at once are counted one after another.
+func (s *Store) chargeInvitation(ctx context.Context, tx pgx.Tx, sc Scope, tenantID uuid.UUID, newTo string) error {
+	if sc.Operator {
+		return nil
+	}
+	if err := lockTenant(ctx, tx, tenantID); err != nil {
+		return err
+	}
+	plan, err := effectiveLimits(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	const today = `(now() AT TIME ZONE 'UTC')::date`
+	var sent int
+	var verified bool
+	if err := tx.QueryRow(ctx, `SELECT CASE WHEN invitations_day = `+today+` THEN invitations_sent ELSE 0 END, `+
+		verifiedDomain+` FROM tenant WHERE id = $1`, tenantID).Scan(&sent, &verified); err != nil {
+		return err
+	}
+	limits := s.invitationLimits
+	perDay := limits.PerDay
+	if !verified {
+		perDay = limits.PerDayUnverified
+	}
+	limited, pendingLimited := perDay > 0, limits.Pending > 0
+	if plan.MaxInvitationsPerDay != nil {
+		perDay = *plan.MaxInvitationsPerDay
+		limited, pendingLimited = perDay >= 0, pendingLimited && perDay >= 0
+	}
+	if limited && sent >= perDay {
+		ways := "share a sign-up link instead, or ask the installation's operators for a higher limit"
+		if plan.MaxInvitationsPerDay == nil && !verified {
+			switch {
+			case limits.PerDay == 0:
+				ways = "verify your email domain under Single sign-on, which lifts this limit, " + ways
+			case limits.PerDay > perDay:
+				ways = fmt.Sprintf("verify your email domain under Single sign-on, which allows %d a day, %s",
+					limits.PerDay, ways)
+			}
+		}
+		return &LimitError{Limit: "invitations_per_day", Max: &perDay, Used: sent,
+			Msg: fmt.Sprintf("this organisation may send %d invitations a day and has sent %d today; to go on now, %s. "+
+				"Otherwise go on after 00:00 UTC", perDay, sent, ways)}
+	}
+	if newTo != "" && pendingLimited {
+		most := max(limits.Pending, perDay)
+		var pending int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM invitation WHERE tenant_id = $1 AND state = 'pending'
+			AND expires_at > now() AND lower(email) <> lower($2)`, tenantID, newTo).Scan(&pending); err != nil {
+			return err
+		}
+		if pending >= most {
+			return &LimitError{Limit: "pending_invitations", Max: &most, Used: pending,
+				Msg: fmt.Sprintf("%d invitations of this organisation wait for an answer and at most %d may; revoke those "+
+					"no longer needed, share a sign-up link instead, or ask the installation's operators for a higher "+
+					"limit. Invitations nobody accepts stop counting after 7 days", pending, most)}
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE tenant SET invitations_sent = $2, invitations_day = `+today+` WHERE id = $1`,
+		tenantID, sent+1)
+	return err
+}
+
 func validEmail(s string) bool {
 	at := strings.IndexByte(s, '@')
 	return at > 0 && at < len(s)-1 && !strings.ContainsAny(s, " \t\r\n<>,;")
@@ -149,6 +250,9 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 			if err := requireOwner(ctx, tx, sc, tenantID, changeOwnerInvitations); err != nil {
 				return err
 			}
+		}
+		if err := s.chargeInvitation(ctx, tx, sc, tenantID, in.Email); err != nil {
+			return err
 		}
 		var err error
 		out, err = createInvitation(ctx, tx, tenantID, in, compose)
@@ -220,8 +324,9 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			return err
 		}
 		var member bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 AND lower(u.email) = lower($2) AND m.status = 'active')`,
+		// the people with the address first, then their membership by key, so that not every member is compared
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user u CROSS JOIN LATERAL (SELECT 1 FROM membership
+			WHERE tenant_id = $1 AND user_id = u.id AND status = 'active' OFFSET 0) m WHERE lower(u.email) = lower($2))`,
 			tenantID, in.Email).Scan(&member); err != nil {
 			return err
 		}
@@ -267,7 +372,7 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 		if mail.To == "" {
 			return nil
 		}
-		return enqueueEmail(ctx, tx, tenantID, mail)
+		return enqueueEmail(ctx, tx, tenantID, mail.about(out))
 	}()
 	return out, err
 }
@@ -369,6 +474,10 @@ func getInvitation(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Invi
 func (s *Store) ResendInvitation(ctx context.Context, sc Scope, tenantID, id uuid.UUID, token string, compose Compose) (Invitation, error) {
 	var out Invitation
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// the tenant's lock, which chargeInvitation takes, before the invitation's row (as an acceptance takes them)
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		cur, err := getInvitation(ctx, tx, tenantID, id)
 		if err != nil {
 			return err
@@ -380,6 +489,9 @@ func (s *Store) ResendInvitation(ctx context.Context, sc Scope, tenantID, id uui
 			if err := requireOwner(ctx, tx, sc, tenantID, changeOwnerInvitations); err != nil {
 				return err
 			}
+		}
+		if err := s.chargeInvitation(ctx, tx, sc, tenantID, ""); err != nil {
+			return err
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
@@ -394,7 +506,7 @@ func (s *Store) ResendInvitation(ctx context.Context, sc Scope, tenantID, id uui
 		if err := auditInvitation(ctx, tx, "invitation.resent", out); err != nil {
 			return err
 		}
-		return enqueueEmail(ctx, tx, tenantID, compose(out))
+		return enqueueEmail(ctx, tx, tenantID, compose(out).about(out))
 	})
 	return out, err
 }

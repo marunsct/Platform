@@ -17,6 +17,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
+  after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
+  their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
 - **Migration 0105** (erasing a person inside apps: two nullable columns on `data_run`, `subject_id` and
   `next_attempt_at`, and two partial indexes) runs after the others and breaks nothing. **Maps that mark person
   columns now erase.** A `person` mark was stored and did nothing; after the upgrade, erasing a person erases their
@@ -254,6 +257,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Invitations have limits per organisation:** 200 a day made or resent, 50 until the organisation has verified an
+  email domain, and 500 open at once. Past one, the answer is 402 `plan-limit` (`limit` `invitations_per_day` or
+  `pending_invitations`; an error per row in a bulk upload) and says what the admin can do. Settings
+  `MATURA_INVITATIONS_PER_DAY`, `MATURA_INVITATIONS_PER_DAY_UNVERIFIED`, `MATURA_PENDING_INVITATIONS`; per plan or
+  organisation `max_invitations_per_day`. Operators are not limited.
+- **The subject of an invitation** of an organisation without a verified domain is "You are invited to join an
+  organisation on Matura"; the text still names the inviter and the organisation.
 - **Storage an app keeps in shared tables is ready as soon as an organisation enables the app.** A new manifest
   setting `ready: auto | app` (on `tenancy` and on each Postgres service) says who confirms that storage is ready. The
   default is `auto` for exactly the combination Postgres, mode `shared`, manager `app` (also with no `tenancy`
@@ -484,6 +494,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- One organisation can have only so many invitation messages sent in a day, and organisations take turns in the mail
+  queue, so a long queue of one does not hold up the others' messages.
 - The images are built with Go 1.27.5 (fixes in `net/http`, its HTTP/2 code and `encoding/json`) and on Keycloak
   26.8.3.
 - **Deleting an organisation's data: the review of Matura's own deletion and the agent** (ADR 0012 §22). Who deletes
@@ -597,6 +609,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
+  wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good
+  is given up at once.
+- **No message is sent twice** after a lost connection, a database outage or a restart in the middle of a delivery: one
+  the mail server may have taken is given up instead. An invitation sent again or withdrawn while its mail waits goes
+  out once, with the link that works, or not at all.
+- `MATURA_SMTP_FROM` may hold a display name (`Acme ID <no-reply@acme.com>`), maturad gives the mail server the public
+  URL's host in `EHLO` (or `MATURA_SMTP_HELO`), and its messages say `Auto-Submitted: auto-generated`.
 - The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
   limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
   refuses them fails the test.

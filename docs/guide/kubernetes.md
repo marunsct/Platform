@@ -411,7 +411,7 @@ installation.
 | Value | Meaning |
 |---|---|
 | `smtp.addr` | `host:port`. Empty (the default): no mail server. maturad queues emails without sending them, and the realm is imported with no mail settings, so Keycloak's emails fail |
-| `smtp.from` | The sender address; use one your server accepts |
+| `smtp.from` | The sender address; use one your server accepts. The address alone: Keycloak gets the same value and takes no display name in it |
 | `smtp.existingSecret` | A Secret with the keys `user` and `password`, for a server that asks for a login. Leave it out for a relay that takes mail by network address |
 | `smtp.security` | `starttls` (default, usually port 587), `tls` (TLS from the first byte, usually 465) or `none` (TLS not required: only in `env=development`, or without a login to a server on a loopback address) |
 | `smtp.maturadAddr` | Optional: a `host:port` maturad uses instead of `addr`. With `tls`, an address given here is the server's STARTTLS address, and maturad uses STARTTLS on it |
@@ -431,6 +431,28 @@ realm's ConfigMap. Keycloak stores it in its database, and its admin API masks i
   STARTTLS is not sent and is tried again later (the log says why); with `tls` it speaks TLS from the first byte. With
   `none` it still upgrades if the server offers STARTTLS. It checks the server's certificate and name whenever it uses
   TLS, and never sends a password without TLS, except to a server on a loopback address.
+- **When the mail server is away** (it cannot be reached, or refuses maturad's login or sender address), maturad keeps
+  every message and tries again after 1, 2, 4, 8 and then every 15 minutes. Messages still waiting after 72 hours are
+  given up. A message the server refuses for good (a 5xx answer to the recipient or the text) is given up at once; one
+  it refuses for now (4xx) after 8 tries in about two hours. No message is sent twice: when the server took a message
+  and its answer was lost, maturad gives the message up, with the reason in `email_outbox.last_error`. Resend the
+  invitation if it did not arrive. An invitation sent again or withdrawn while mail waits goes out once, or not at all.
+- **Limits on invitations** keep one organisation from sending mail without end from your domain: 200 a day, 50 until
+  it has verified an email domain, and 500 open at once. An admin past a limit is told what to do. Raise it for one
+  organisation or plan with `max_invitations_per_day` in the plan's limits or the organisation's overrides
+  (`PUT /admin/v1/plans/{id}`, `PUT /admin/v1/tenants/{tid}/plan`), or for all with the settings below. If your
+  organisations do not verify domains, raise `MATURA_INVITATIONS_PER_DAY_UNVERIFIED` before they invite their staff.
+
+Settings for `maturad.extraEnv`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MATURA_SMTP_HELO` | the host of the public URL | The name maturad gives the mail server (`EHLO`) |
+| `MATURA_MAIL_GIVE_UP` | `72h` | How long an outage may last before waiting messages are given up (`1h` to `720h`) |
+| `MATURA_INVITATIONS_PER_DAY` | `200` | Invitations a day of an organisation with a verified domain; `0`: no limit |
+| `MATURA_INVITATIONS_PER_DAY_UNVERIFIED` | `50` | The same without a verified domain |
+| `MATURA_PENDING_INVITATIONS` | `500` | Open invitations of an organisation; `0`: no limit |
+
 - **A certificate from your own authority:** `trustedCA.existingSecret` is trusted by both.
 - **Characters Keycloak cannot take:** the realm import puts the user and password into JSON as they are, so the
   Keycloak image refuses to start with `--import-realm` if either holds `"`, `\`, `${`, a line break or another control
