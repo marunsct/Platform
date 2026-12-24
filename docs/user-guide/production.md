@@ -159,7 +159,8 @@ come from your own certificate authority, see [private certificate authority](..
 
 | Problem | Fix |
 |---|---|
-| The install stops at the migration | `kubectl logs job/matura-migrate`. Check the database address, users and passwords. |
+| The install stops at the migration | `kubectl logs job/matura-migrate --all-containers`. Check the database address, users and passwords. |
+| The chart refuses a setting by name | It is misspelt or in the wrong place: compare with the chart's `values.yaml`. Quote `"off"`. |
 | The chart refuses the addresses | Both must be `https` and not `localhost`. |
 | Pods do not start | `kubectl logs deploy/matura` |
 
@@ -291,30 +292,13 @@ files to separate storage.
   [how](../guide/backup.md#the-charts-jobs)).
 
 **On a test machine** (Compose), the database port is not open, so run the script in a container of its own beside the
-stack, from the repository's folder:
-
-```sh
-backup() {
-  docker run --rm --network matura_default --user "$(id -u):$(id -g)" \
-    -v "$PWD/scripts:/scripts:ro" -v "$PWD/matura-backup:/backup" \
-    -e MATURA_BACKUP_URL="${URL:-postgres://postgres:postgres-dev@postgres:5432}" \
-    postgres:16 bash /scripts/backup.sh "$@"
-}
-mkdir -p matura-backup
-backup backup /backup/$(date +%F)
-backup restore-test /backup/$(date +%F)
-```
-
-**You should see** `restored, row counts match` for each database, and the backup in `./matura-backup`. Do not run the
-script inside the database container: with encryption it would restart the database
-([why](../guide/backup.md#compose-and-vm-installs)).
-
-On Kubernetes with CloudNativePG, you can use its scheduled backups instead; that route is untested with Matura
-([backup guide](../guide/backup.md)).
+stack ([commands](../guide/backup.md#compose-and-vm-installs)), never inside the database container: with encryption it
+would restart the database.
 
 ## How to restore
 
-Everything written after the backup is lost. Practise this before you need it.
+Everything written after the backup is lost. Practise this before you need it: **steps 4 and 5 have not yet been run on
+a cluster.**
 
 1. Stop Matura and Keycloak (turn autoscaling off first). If the chart runs OpenFGA, add `deploy/matura-openfga`.
 
@@ -339,18 +323,21 @@ Everything written after the backup is lost. Practise this before you need it.
 
    For OpenFGA, do the same with its database and owner.
 
-4. [Reconcile](../guide/backup.md#reconcile-after-a-restore) the restored databases with Keycloak, **before** Matura
-   starts, with Keycloak running. Without this, a permission given after the `matura` dump and before the `openfga`
-   dump can stay in force. Migrate first: that gives Matura its database rights back.
+4. Start everything **except** Matura, and compare the restored databases with Keycloak. Without this, a permission given
+   after the `matura` dump and before the `openfga` dump can stay in force.
 
    ```sh
-   maturad migrate                                 # with MATURA_MIGRATE_DATABASE_URL, the owner's URL
-   maturad reconcile --after-restore --repair      # with maturad's own settings
+   helm upgrade matura deploy/helm/matura -f my-values.yaml --set restore.reconcile.enabled=true
+   kubectl get pods                       # matura-restore stays in Init until Keycloak answers
+   kubectl logs -f job/matura-restore
    ```
 
-5. Start again with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml`. This also runs
-   the migration, which gives Matura its database rights back and closes what a restored database leaves open. Check `kubectl get deploy`: if one still shows no pods,
-   scale it up again with `kubectl scale ... --replicas=2`.
+   This gives Matura its database rights back, repairs what is safe to repair and lists the rest. Save the report, even
+   of a Job that failed, and deal with what it leaves to you
+   ([what each finding means](../guide/backup.md#reconcile-after-a-restore)).
+
+5. Start Matura with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml`. Check
+   `kubectl get deploy`: if one still shows no pods, scale it up with `kubectl scale ... --replicas=2`.
 6. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
 
 If Matura changed an app's database password after the backup was taken (it does every 30 days), that app may be
@@ -373,21 +360,14 @@ refused until the next change. Test your apps.
 
 5. Check `/healthz/ready`, sign in, run `matura check`.
 
-**Coming from an earlier 1.0 build without port 6007?** A single upgrade refuses some sign-ins while old and new pods
-run side by side. Upgrade twice instead:
+**Coming from an earlier 1.0 build without port 6007?** A single upgrade refuses some sign-ins. Upgrade twice, the first
+time with `--set internalAPI.onPublicPort=true`, and do not stop after it
+([steps](../guide/upgrade.md#the-internal-api-moves-to-its-own-port)).
 
-```sh
-helm upgrade matura deploy/helm/matura -f my-values.yaml --set internalAPI.onPublicPort=true
-kubectl rollout status deploy/matura
-kubectl rollout status deploy/matura-keycloak
-helm upgrade matura deploy/helm/matura -f my-values.yaml
-```
-
-Do not stop after the first: until the second, the internal API is reachable through the ingress. With your own
-Keycloak there are extra steps between the two, and coming from a pre-1.0 build needs an outage instead:
-[the internal API moves](../guide/upgrade.md#the-internal-api-moves-to-its-own-port).
-
-A database migration runs first. If it fails, the old version keeps running: read `kubectl logs job/matura-migrate`.
+A database migration runs first. If it fails, the old version keeps running: read
+`kubectl logs job/matura-migrate --all-containers`. The upgrade also stops there when the new version's migrations would
+stop the running one: [plan an outage](../guide/upgrade.md#which-versions-can-serve-a-database). When the changelog says
+that Keycloak's minor version changes, add `--set keycloak.updateStrategy=Recreate`.
 
 On a test machine: update the code, then `docker compose -f deploy/compose/compose.yaml up --build -d`. It keeps
 your [sign-in choice](getting-started.md#how-to-start-matura); if you made it with `export` only, set it again.
@@ -398,7 +378,7 @@ Database changes only go forward. To return to an older version safely, restore 
 and start the old versions. `helm rollback` alone is right only when the newer release's changelog says so.
 Restore as [above](#how-to-restore), the permission step included. More: [roll back](../guide/upgrade.md#roll-back);
 what a particular upgrade changes when you go back is in its section of the [upgrade guide](../guide/upgrade.md), the
-latest being [migrations 0093 to 0096](../guide/upgrade.md#operator-tokens-webhooks-sign-in-events-mail-and-backups-migrations-0093-to-0096).
+latest being [migrations 0115 and 0116](../guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116).
 
 Logs, alerts and capacity: [monitoring](../guide/alerts.md), [sizing](../guide/sizing.md).
 Something wrong? [Common problems](troubleshooting.md#production).

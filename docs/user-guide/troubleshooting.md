@@ -73,7 +73,7 @@
 | Problem | Cause and fix |
 |---|---|
 | maturad refuses to start | Read the last log line. Outside development it needs https public addresses, a key-encryption key, and a database user that cannot bypass row-level security. |
-| `helm install` fails at the migration | `kubectl logs job/matura-migrate`. |
+| `helm install` fails at the migration | `kubectl logs job/matura-migrate --all-containers`. |
 | Sessions, second-factor reset or creating an agent fails | maturad cannot reach Keycloak's administration address. With the chart's Keycloak it is set for you; check your network rules. With your own, set `keycloak.adminURL`. |
 | Sign-ins fail during or after an upgrade; your own Keycloak gets 404 from Matura | The internal API moved to port 6007. See [upgrade](production.md#how-to-upgrade). |
 | Keycloak pods stay in `Init` | They wait until maturad answers on port 6007. Check `kubectl logs deploy/matura`. |

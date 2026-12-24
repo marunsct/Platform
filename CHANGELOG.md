@@ -190,6 +190,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   (`ingress.directClientAddresses=true` only if client addresses reach the pods unchanged).
 - **Helm chart, metrics:** port 6006 moved from the public Service to `<release>-matura-metrics`. Point scrape
   settings of your own there.
+- **Helm chart, mistakes it refuses.** Setting names it does not know and values of the wrong kind (`values.schema.json`):
+  run `helm lint` with your values first. OpenFGA without `openfga.presharedKeySecret` outside development. An upgrade
+  whose migrations would stop the maturad that is serving, unless `database.migrate.allowBreaking` is set
+  ([upgrade guide](docs/guide/upgrade.md#which-versions-can-serve-a-database)).
 - **Helm chart, identity and drains:** maturad runs as a ServiceAccount of its own: bind cloud and OpenBao roles to
   it. The disruption budget is now `maxUnavailable: 1`; a values file that sets `minAvailable` keeps that.
 - **Audit verification:** `audit:verify` answers the stored result of a background check; add `?full=true` to check
@@ -789,6 +793,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Backups: one that fails or is killed no longer fills the volume, the chart prunes before each backup too, and what a
+  killed restore test left does not fail the next.
 - Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
   back was refused with "state mismatch". One leaves for all.
 - **SDKs:** a Go `Client` written as a literal has the 10-second limit. The TypeScript client refuses `.` and `..` as a
@@ -983,6 +989,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
+  ([backups](docs/guide/backup.md#reconcile-after-a-restore)); `keycloak.updateStrategy`; pull policies for Keycloak and
+  OpenFGA.
 - **SDKs:** `RolePermissions` gives the verifier the permissions of tokens with `perms_ref`; a ready source reads
   `matura_app_role` and keeps it 60 seconds. `CheckRuntimeRole` tells whether row-level security binds the database role.
   Python: `Revocations.load_sync` and `poll_in_thread` for apps without an event loop, and `on_principal` may return

@@ -247,7 +247,8 @@ drop_left_over() {
   local d db old="''"
   for db in $dbs; do old="$old,'restore_test_${db//[^a-zA-Z0-9_]/_}_$$'"; done
   while read -r d; do
-    [ -z "$d" ] || psql -X -q -d "$(url postgres)" -c "DROP DATABASE IF EXISTS \"$d\"" || true # it may be in use
+    [ -z "$d" ] || psql -X -q -d "$(url postgres)" -c "DROP DATABASE IF EXISTS \"$d\"" ||
+      echo "the database $d of an earlier restore test stays: it is in use, or another role's" >&2
   done < <(psql -X -q -At -d "$(url postgres)" -c "SELECT datname FROM pg_database
     WHERE datname ~ '^restore_test_.*_[0-9]{14}_[0-9]+$' AND substring(datname FROM '_([0-9]{14})_[0-9]+$')
       < to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS')
