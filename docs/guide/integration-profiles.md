@@ -81,7 +81,7 @@ found by its address: one you made by hand at the same address is the same endpo
 by hand is no longer found (the next apply makes another). The audit log records `app.webhook.created` or
 `app.webhook.updated` with `source: manifest`, never the secret.
 
-**Keep the secret when you see it.** `matura app apply` prints `webhook signing secret (shown once, store it now)`; the
+**Keep the secret when you see it.** `matura app apply` prints `webhook signing secret (shown once, store it now)` in a terminal, or writes it to `--secrets-file`; the
 portal shows it in a dialog that a click outside does not close, after the client secret when the apply made one too. The
 answer is never stored for an `Idempotency-Key`: a retry of the same request answers 409. If you lose the secret, rotate
 it: **Rotate secret** on the webhook in the portal, or `POST /admin/v1/apps/{app}/webhooks/{id}:rotate-secret`. The old

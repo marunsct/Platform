@@ -15,6 +15,10 @@ import (
 // each sign-in, failed sign-in and sign-out to POST /internal/v1/sign-in-events, and they are recorded in the log of
 // the organisations they concern.
 
+// CLIClientID is the realm's public client that `matura login` signs people in with. Like the portal's client it is the
+// installation's own: a sign-in to it is for every organisation of the person, and no app may use it.
+const CLIClientID = "matura-cli"
+
 // SignInEvent is what Keycloak reported.
 type SignInEvent struct {
 	// Type is Keycloak's event type: LOGIN, LOGIN_ERROR, LOGOUT or CODE_TO_TOKEN_ERROR (a token refused after the
@@ -27,8 +31,8 @@ type SignInEvent struct {
 	IP       string
 	Error    string // Keycloak's error code, for a failure
 	IDPAlias string // the identity provider signed in through, if any
-	// AllTenants: the client is the installation's own portal, which a person signs in to for every organisation
-	// they belong to
+	// AllTenants: the client is the installation's own portal or command line, which a person signs in to for every
+	// organisation they belong to
 	AllTenants bool
 }
 

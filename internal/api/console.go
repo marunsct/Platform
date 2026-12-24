@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/store"
+	"github.com/marunsct/Platform/internal/version"
 )
 
 // Operator console (TS10): tenant lifecycle and listing, plans per tenant, entitlements and support access.
@@ -52,11 +53,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, struct {
 		store.Stats
+		// Version is the build that answers: matura doctor compares it with its own
+		Version string `json:"version"`
 		// MATURA_OPERATOR_SECOND_FACTOR as it applies: the dashboard says so when operators sign in without one
 		OperatorSecondFactor string `json:"operator_second_factor"`
 		// each social sign-in provider: on, off, realm-outdated or error
 		Social map[string]string `json:"social"`
-	}{out, s.operatorSecondFactor(), s.socialStates()})
+	}{out, version.Get().Version, s.operatorSecondFactor(), s.socialStates()})
 }
 
 // adminTenantAction serves POST /admin/v1/tenants/{tid}:suspend {reason}, :resume and :restore.

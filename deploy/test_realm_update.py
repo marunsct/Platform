@@ -10,8 +10,8 @@ requirement, settings), and the sign-in theme and the portal client's redirect U
 them) and home address with the fresh realm's. The old realm is first given the list of event types an earlier version's realm file kept
 (the realm file beside the script, without the linking events and CODE_TO_TOKEN_ERROR) and Keycloak's own event
 listener only; afterwards it must keep the realm file's list and listeners, Matura's "matura-events" among them, and
-its client admin-cli must take no passwords. Exit
-status 0 when all of that holds.
+its client admin-cli must take no passwords and its client matura-cli (of `matura login`) must be a fresh import's.
+Exit status 0 when all of that holds.
 """
 import json
 import os
@@ -98,14 +98,15 @@ check(code == 3, f"without --apply, the old realm has changes pending (exit {cod
 check("Nothing was changed" in out and "matura social first login" in out and "matura sso operator" in out
       and "sign-in theme" in out and "/agents/consent" in out and "FEDERATED_IDENTITY_LINK" in out
       and "CODE_TO_TOKEN_ERROR" in out and "/portal/account" in out and "matura-events" in out
-      and "admin-cli" in out,
+      and "admin-cli" in out and "matura-cli" in out,
       "and it says which: " + out.strip().replace("\n", " | ")[:300])
 check(all(f["alias"] != "matura social first login" for f in get(old, "/authentication/flows"))
       and not get(old, "").get("loginTheme") and not set(ADDED) & set(events(old))
-      and listeners(old) == ["jboss-logging"] and cli(old)["directAccessGrantsEnabled"], "and changes nothing")
+      and listeners(old) == ["jboss-logging"] and cli(old)["directAccessGrantsEnabled"]
+      and not get(old, "/clients?clientId=matura-cli"), "and changes nothing")
 
 code, out = run("--apply")
-check(code == 0 and out.count("done:") == 8, f"--apply makes all eight changes (exit {code}): " + out.strip()[-400:])
+check(code == 0 and out.count("done:") == 9, f"--apply makes all nine changes (exit {code}): " + out.strip()[-400:])
 
 for args in ([], ["--apply"]):
     code, out = run(*args)
@@ -132,6 +133,24 @@ check(listeners(old) == LISTENERS == listeners(fresh),
       f"the realm has the realm file's event listeners, as a fresh import: {listeners(old)}")
 check(cli(old)["directAccessGrantsEnabled"] is False and cli(fresh)["directAccessGrantsEnabled"] is False,
       "admin-cli takes no passwords, in the updated realm and in a fresh import")
+
+
+def login(realm):
+    """What decides who signs in through the client of `matura login` and what its tokens are good for."""
+    c = next(iter(get(realm, "/clients?clientId=matura-cli")), {})
+    keys = ("enabled", "publicClient", "standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled",
+            "serviceAccountsEnabled", "fullScopeAllowed", "redirectUris", "webOrigins", "optionalClientScopes")
+    return {k: c.get(k) for k in keys} | {
+        "pkce": (c.get("attributes") or {}).get("pkce.code.challenge.method"),
+        "scopes": sorted(c.get("defaultClientScopes") or []),
+        "audience": [m["config"].get("included.client.audience") for m in c.get("protocolMappers") or []]}
+
+
+a, b = login(old), login(fresh)
+check(a == b and a["publicClient"] and a["standardFlowEnabled"] and a["redirectUris"] == ["http://127.0.0.1/*"]
+      and not (a["implicitFlowEnabled"] or a["directAccessGrantsEnabled"] or a["serviceAccountsEnabled"])
+      and a["pkce"] == "S256" and not a["optionalClientScopes"] and a["audience"] == ["matura-api"],
+      f"the client of matura login is a fresh import's, for the code flow with PKCE only: {a} {b}")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
 sys.exit(1 if failed else 0)

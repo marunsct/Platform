@@ -73,7 +73,7 @@ map names a wrong column.
 engine's lock is a session lock, and a pooler hands it to another connection. The agent refuses a run when it finds a
 pooler in between (`pooler` in the log), in any pooling mode. The agent opens one connection
 for each run and closes it after. The address is read from the environment or a file, is never an argument, and is never
-logged: errors say `login-refused`, `unreachable` or a SQLSTATE, and nothing the database wrote.
+logged: errors say `login-refused`, `unreachable`, `maturad-<status>` or a SQLSTATE, and nothing the database wrote.
 
 **The database must hold the login to its policies.** Before each run the agent looks at the role it logged in as and
 refuses a superuser (`superuser` in the log) or a role with `BYPASSRLS` (`bypassrls`), with `--login owner` too. Nothing is
@@ -144,7 +144,7 @@ settings that are wrong.
 One line per step, with the organisation's id and a **code**, never a row's value, the database's address or what the
 database wrote: `hash-mismatch`, `unapproved`, `not-agent`, `mismatch` (maturad answered for another organisation or
 service than the one asked about), `root-missing`, `column-not-unique`, `remove-failed`, `pooler`, `login-refused`,
-`superuser` and `bypassrls` (section 3), `unreachable`, `findings` (the plan cannot delete: the codes of the findings follow), `rows-remain`, `unproven` (nothing
+`superuser` and `bypassrls` (section 3), `unreachable`, `maturad-401` (the client id or secret), `maturad-404` (the app's slug), `findings` (the plan cannot delete: the codes of the findings follow), `rows-remain`, `unproven` (nothing
 showed that the login sees the rows: give `--prove-with`), `lock-timeout`, `busy` (another deletion of the organisation
 holds the lock: two agents, or a person with `matura data delete`), `confirm`. A run that did not finish is tried again.
 Matura sees a `retiring` binding and, after 7 days, raises its alert ([alerts](alerts.md)); `matura data runs --held`

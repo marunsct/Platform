@@ -7,6 +7,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Run `keycloak/update_realm.py --apply` once** for `matura login`: it adds the client `matura-cli` to an existing realm.
+  The id is now Matura's own: an app that uses it as its `client_id` must take another.
 - **The Compose stack's ports now also listen on IPv6.** Each of the four ports (6001 to 6004) is published on
   `127.0.0.1` and on `[::1]`, still on this computer only. `http://localhost:6001/portal/` works whichever address your
   browser tries first. The change applies when the containers are recreated (`docker compose up -d`). Sign-in
@@ -294,6 +296,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **`matura app apply` prints new client and webhook secrets in a terminal only.** Elsewhere it applies nothing and exits 2
+  when a secret would be made, unless `--secrets-file PATH` (or `--show-secrets`) is given; `--json` leaves secrets out
+  ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
+- **`matura import clerk` with a CSV** imports an address as verified only when `verified_email_addresses` lists it, and
+  banned or locked people as deactivated. Without the column everyone is unverified, with a warning.
+- The commands of `matura` do not follow redirects: set `MATURA_URL` to maturad's own address. `-h` exits 0 everywhere.
+- `matura data agent` logs `maturad-<status>` when maturad refuses it, instead of `unreachable`.
+- `matura-mockidp` listens on `127.0.0.1:9400` unless `-addr` says otherwise.
 - **The readiness report counts what each organisation chooses by share**
   ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)). Such controls (`kind: customer-choice`) no longer
   fail when one organisation lacks them: the status is then `by-choice`. Three controls are `informational` and not
@@ -930,6 +940,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **`matura login` and `matura logout`** ([guide](docs/guide/kubernetes.md#signing-in-from-the-command-line)): an operator
+  signs in from the command line, in the browser and with the second factor, through the realm's new public client
+  `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;
+  `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. Only its owner can read the file that keeps it.
+- **`matura token create`, `list` and `revoke`** for operator tokens: a new token goes to a file, never to the output.
+- **`matura doctor [--json]`** checks the address, the clocks, the sign-in, the operator role, the second factor and the
+  versions, with a fix for each problem. `GET /admin/v1/stats` has a new field `version`.
+- `matura help <command>`; `matura import` works on development installations (`MATURA_DEV_USER`).
 - `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
   alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).

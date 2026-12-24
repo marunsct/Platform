@@ -151,9 +151,10 @@ func (s *Server) takeSignInReport(ctx context.Context, in signInReport) (ok bool
 	if ip, err := netip.ParseAddr(in.IP); err == nil {
 		e.IP = ip.WithZone("").String()
 	}
-	// the installation's portal is signed in to for every organisation; so is a sign-out that names no client, which
-	// ends the whole sign-in session
-	e.AllTenants = (e.ClientID != "" && e.ClientID == s.invites.ClientID) || (e.Type == "LOGOUT" && e.ClientID == "")
+	// the installation's portal and its command line are signed in to for every organisation; so is a sign-out that
+	// names no client, which ends the whole sign-in session
+	e.AllTenants = (e.ClientID != "" && e.ClientID == s.invites.ClientID) || e.ClientID == store.CLIClientID ||
+		(e.Type == "LOGOUT" && e.ClientID == "")
 	targets, email, known, err := s.store.SignInTargets(ctx, e)
 	if err != nil {
 		return false, 0, err

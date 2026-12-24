@@ -62,7 +62,7 @@ An installation operator registers your app from its manifest, and applies it ag
 ```sh
 go build -o matura ./cmd/matura                       # needs Go 1.27
 export MATURA_URL=https://matura.example.com
-export MATURA_TOKEN=<an operator's access token>      # kubernetes.md, "Scripts and CI"
+./matura login                                        # in a pipeline: MATURA_TOKEN (kubernetes.md, "Scripts and CI")
 ./matura app apply --dry-run matura.yaml              # what would change; stores nothing
 ./matura app apply matura.yaml                        # register or update
 ```
@@ -90,7 +90,10 @@ none otherwise), no realm roles in its tokens, and Matura's token mapper; your a
 only end a redirect URI's path. Two more settings save code in the app: `auth.claims` (roles and permissions also under
 a claim name your login library already reads, always inline) and `auth.backchannel_logout_uri` (Keycloak tells your
 app when a session ends); see [integration profiles](integration-profiles.md#claims-under-your-own-names-and-sign-out-from-keycloak). For a confidential client (`public_client: false`) the secret is printed **once**, by
-the apply that makes the client: put it in your secret store at once, and keep it out of CI logs. Other settings you
+the apply that makes the client: put it in your secret store at once. In a pipeline, give `--secrets-file PATH`: new secrets
+are written there (`{"<slug>": {"client_secret", "webhook_secret"}}`, readable by you only) and not printed. Without
+it, an apply that would make a secret where the output is not a terminal, or is `--json`, applies nothing and exits 2
+(`--show-secrets` prints them all the same). Other settings you
 make on the client in Keycloak stay.
 
 **The webhook endpoint.** Name where your events go in the manifest, `"events": {"webhook_url": "https://…"}`

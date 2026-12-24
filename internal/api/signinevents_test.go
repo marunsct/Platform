@@ -95,6 +95,8 @@ func TestSignInEvents(t *testing.T) {
 	expect("an organisation she is not in", "user.signed_in", counts{"acme": 1})
 	post(http.StatusNoContent, map[string]any{"type": "LOGIN", "user_id": alice.user, "client_id": "matura-console"})
 	expect("the portal", "user.signed_in", counts{"acme": 1, "globex": 1})
+	post(http.StatusNoContent, map[string]any{"type": "LOGIN", "user_id": alice.user, "client_id": "matura-cli"})
+	expect("the command line", "user.signed_in", counts{"acme": 1, "globex": 1})
 	post(http.StatusNoContent, map[string]any{"type": "LOGIN", "user_id": alice.user, "client_id": "some-other-client"})
 	expect("a client of no organisation of hers", "user.signed_in", counts{"installation": 1})
 	post(http.StatusNoContent, map[string]any{"type": "LOGOUT", "user_id": bob.user, "client_id": clientID})
