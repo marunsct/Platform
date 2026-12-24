@@ -59,6 +59,16 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturadatabaseunreachable" $runbook | quote }}
             {{- end }}
+        - alert: MaturaQueueMetricsMissing
+          expr: {{ printf "matura_metrics_query_ok{%s} == 0 and matura_database_up{%s} == 1" $sel $sel | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: maturad cannot read its queue sizes
+            description: {{ "The database answers {{ $labels.instance }}, but its queue sizes have not been read for 5 minutes: the alerts about queues are blind." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaqueuemetricsmissing" $runbook | quote }}
+            {{- end }}
         - alert: MaturaHighErrorRate
           expr: |-
             sum(rate(matura_http_requests_total{ {{- $sel }},code="5xx",route!~"/healthz/.*"}[5m]))

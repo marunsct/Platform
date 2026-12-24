@@ -114,7 +114,7 @@
           "legendFormat": "database"
         }
       ],
-      "description": "0 when a replica's last metrics query failed"
+      "description": "0 when the database did not answer a replica's last scrape"
     },
     {
       "id": 3,

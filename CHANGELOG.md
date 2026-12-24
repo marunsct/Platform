@@ -114,6 +114,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([upgrade guide](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)).
 - **Run the realm update again** (`keycloak/update_realm.py --apply`): it adds the events of connecting and
   disconnecting Google and GitHub and gives `matura-console` the account page as its home address.
+- **Migrations 0108 and 0109** build twelve indexes, and nothing that is audited can change until 0108 commits. On a
+  large installation, create those on `audit_event`, `role_grant`, `role_collection_grant` and `app_user` beforehand
+  ([upgrade guide](docs/guide/upgrade.md#lookup-indexes-and-audit-retention-migrations-0108-and-0109)).
 - **Migrations 0061 to 0064, 0068 and 0090** run at start or in the chart's Job. 0061 builds three indexes on
   `audit_event`, and nothing that is audited can change until it commits; 0062 builds one on `usage_event`, and usage
   reports wait for it. On a large audit log, create 0061's indexes beforehand with `CREATE INDEX CONCURRENTLY`
@@ -481,6 +484,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   are refused for the map or fail are in the organisation's audit log as `app.data.export_refused`.
 - `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
   the tables.
+
+- **Performance on large installations.** A person's export of their data, adding someone by address, sign-in through an
+  organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
+  look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
+  whole log.
+- **A page of an app's change feed may be short, or empty, before the feed's end**, with `has_more: true`: one page looks
+  at 50,000 events of all apps at most. The SDKs read on by themselves; a client of your own must go by `has_more` and
+  not by the number of items.
+- **Metrics:** queue sizes are read at most every 15 s; `matura_database_up` says whether the database answers, and the
+  new `matura_metrics_query_ok` whether the queue sizes could be read (alert `MaturaQueueMetricsMissing`).
+- The operator's search for organisations and people takes `%` and `_` as they are, not as wildcards.
+- A batch of usage events that crosses the 80% and 100% thresholds of several meters announces them by meter name and
+  time, not in the order of the batch, and two batches at once no longer end in a 500 for one of them.
 
 ### Security
 
