@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	matura "github.com/marunsct/Platform/sdk/go"
 	"github.com/marunsct/Platform/sdk/go/maturapg"
@@ -35,6 +36,7 @@ type fakeTenant struct {
 	id, mode, state, manager      string
 	database, user, owner, schema string
 	suspended                     bool
+	limit                         int // the connection limit its credentials say
 }
 
 // fakeMatura is maturad's placement API over a real Postgres: storage and roles are created the way the provisioner
@@ -275,7 +277,7 @@ func (f *fakeMatura) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(matura.Credentials{Host: f.admin.Hostname(), Port: port, SSLMode: "disable",
 			Database: t.database, User: user, Password: f.passwords[user], SearchPath: t.schema, Mode: t.mode,
-			ExpiresAt: time.Now().Add(time.Hour)})
+			ExpiresAt: time.Now().Add(time.Hour), ConnectionLimit: t.limit})
 	}
 }
 
@@ -684,6 +686,10 @@ func TestTenantPoolRefusals(t *testing.T) {
 		}
 		must(t, checkTenant(bg, p, f.app, b))
 		f.set(a, func(t *fakeTenant) { t.suspended = false })
+		if err := checkTenant(bg, p, f.app, a); !errors.Is(err, matura.ErrTenantSuspended) {
+			t.Fatalf("%s: the refusal was not remembered: %v", mode, err)
+		}
+		now.advance(6 * time.Second) // no event says that it is back
 		must(t, checkTenant(bg, p, f.app, a))
 
 		// without an event, within max age
@@ -715,6 +721,7 @@ func TestTenantPoolRefusals(t *testing.T) {
 		}
 	}
 	f.set(a, func(t *fakeTenant) { t.state = "ready" })
+	now.advance(6 * time.Second)
 	must(t, checkTenant(bg, p, f.app, a))
 	if err := p.WithTenant(bg, newUUID(), nil); !errors.Is(err, matura.ErrTenantNotReady) {
 		t.Errorf("no placement: %v", err)
@@ -783,6 +790,7 @@ func TestTenantPoolCacheRaces(t *testing.T) {
 		t.Fatalf("a stale answer was used: %v", err)
 	}
 	f.set(a, func(t *fakeTenant) { t.suspended = false })
+	p.Invalidate(a.id)
 
 	// a caller that gives up while fetching does not fail the one waiting behind it
 	gate, arrived := make(chan struct{}), make(chan struct{}, 10)
@@ -812,6 +820,7 @@ func TestTenantPoolCacheRaces(t *testing.T) {
 	f.mu.Lock()
 	f.otherAs = ""
 	f.mu.Unlock()
+	p.Invalidate(a.id)
 	must(t, checkTenant(bg, p, f.app, a))
 
 	// a new password gets a new pool
@@ -885,5 +894,176 @@ func TestTenantPoolFindsExtensions(t *testing.T) {
 		if score != 1 || (mode == "schema" && (schema != tn.schema || create)) {
 			t.Errorf("%s: similarity %v in %s, may create in public %v", mode, score, schema, create)
 		}
+	}
+}
+
+// TestTenantPoolRemembersRefusals: a tenant that is refused costs one question to maturad, however many requests come.
+func TestTenantPoolRemembersRefusals(t *testing.T) {
+	f := newFakeMatura(t)
+	suspended, unready := f.tenant("shared"), f.tenant("database")
+	f.set(suspended, func(t *fakeTenant) { t.suspended = true })
+	f.set(unready, func(t *fakeTenant) { t.state = "provisioned" })
+	p := f.pool(nil)
+	var now clock
+	p.SetClock(now.Now)
+	all := func(tn *fakeTenant, want error) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 100 {
+			wg.Go(func() {
+				if err := p.WithTenant(bg, tn.id, nil); !errors.Is(err, want) {
+					t.Errorf("%v, want %v", err, want)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	all(suspended, matura.ErrTenantSuspended)
+	all(unready, matura.ErrTenantNotReady)
+	if a, b := f.asked("credentials", suspended.id), f.asked("placement", unready.id); a != 1 || b != 1 {
+		t.Errorf("asked %d and %d times, want once each", a, b)
+	}
+	now.advance(6 * time.Second)
+	all(suspended, matura.ErrTenantSuspended)
+	if n := f.asked("credentials", suspended.id); n != 2 {
+		t.Errorf("asked %d times after the refusal was forgotten, want 2", n)
+	}
+	f.set(suspended, func(t *fakeTenant) { t.suspended = false })
+	p.Invalidate(suspended.id) // as its event does
+	must(t, checkTenant(bg, p, f.app, suspended))
+}
+
+// TestTenantPoolRefreshesBesideTheCaller: a transaction does not wait for a maturad that does not answer while the
+// credentials held may be used.
+func TestTenantPoolRefreshesBesideTheCaller(t *testing.T) {
+	f := newFakeMatura(t)
+	a := f.tenant("shared")
+	p := f.pool(nil)
+	var now clock
+	p.SetClock(now.Now)
+	must(t, checkTenant(bg, p, f.app, a))
+	hang := make(chan struct{})
+	f.mu.Lock()
+	f.before = func(string) { <-hang }
+	f.mu.Unlock()
+	within := func(limit time.Duration) {
+		t.Helper()
+		started := time.Now()
+		must(t, checkTenant(bg, p, f.app, a))
+		if took := time.Since(started); took > limit {
+			t.Fatalf("a transaction took %s, want at most %s", took, limit)
+		}
+	}
+	now.advance(50 * time.Second) // younger than MaxAge, and due for a refresh
+	for range 20 {
+		within(100 * time.Millisecond)
+	}
+	if n := f.asked("credentials", a.id); n != 2 {
+		t.Errorf("asked %d times, want the first and one refresh", n)
+	}
+	now.advance(20 * time.Second) // older than MaxAge: the first waits a moment, the others not at all
+	within(1500 * time.Millisecond)
+	within(100 * time.Millisecond)
+	// what the refresh brings then holds: a suspension is not outlived
+	f.set(a, func(t *fakeTenant) { t.suspended = true })
+	close(hang)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if err := checkTenant(bg, p, f.app, a); errors.Is(err, matura.ErrTenantSuspended) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("still served after the refresh said it is suspended")
+		}
+	}
+}
+
+// TestTenantPoolConnectionLimit: a tenant's pool stays within its role's connection limit, and a database that takes no
+// more connections is "not ready", not a fault.
+func TestTenantPoolConnectionLimit(t *testing.T) {
+	f := newFakeMatura(t)
+	a := f.tenant("database")
+	f.run("", "ALTER ROLE "+a.user+" CONNECTION LIMIT 2")
+	f.set(a, func(t *fakeTenant) { t.limit = 2 })
+	busy := func(p *maturapg.TenantPool, hold time.Duration) (failed []error) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				err := p.WithTenant(bg, a.id, func(tx pgx.Tx) error {
+					_, err := tx.Exec(bg, `SELECT pg_sleep($1)`, hold.Seconds())
+					return err
+				})
+				if err != nil {
+					mu.Lock()
+					defer mu.Unlock()
+					failed = append(failed, err)
+				}
+			})
+		}
+		wg.Wait()
+		return failed
+	}
+	p := f.pool(nil)
+	if failed := busy(p, 50*time.Millisecond); len(failed) != 0 {
+		t.Fatalf("within the limit: %v", failed)
+	}
+	refused := func(err error) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if !errors.Is(err, matura.ErrTenantNotReady) || !matura.WriteTenantError(w, err) || w.Code != 503 ||
+			w.Header().Get("Retry-After") != "5" {
+			t.Fatalf("%v answered %d", err, w.Code)
+		}
+	}
+	// another process that does not know of this one takes the third connection
+	other := f.pool(nil)
+	err := other.WithTenant(bg, a.id, func(pgx.Tx) error { return nil })
+	refused(err)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "53300" {
+		t.Fatalf("the server's reason is lost: %v", err)
+	}
+	p.Close()
+	// two processes share a limit of 4: each has 2
+	f.run("", "ALTER ROLE "+a.user+" CONNECTION LIMIT 4")
+	f.set(a, func(t *fakeTenant) { t.limit = 4 })
+	one, two := f.pool(&maturapg.TenantPoolOptions{Replicas: 2}), f.pool(&maturapg.TenantPoolOptions{Replicas: 2})
+	var wg sync.WaitGroup
+	for _, p := range []*maturapg.TenantPool{one, two} {
+		wg.Go(func() {
+			if failed := busy(p, 50*time.Millisecond); len(failed) != 0 {
+				t.Errorf("two processes: %v", failed)
+			}
+		})
+	}
+	wg.Wait()
+	one.Close()
+	two.Close()
+	// no connection comes free in time
+	short := f.pool(&maturapg.TenantPoolOptions{MaxConns: 1, AcquireTimeout: 50 * time.Millisecond})
+	must(t, short.WithTenant(bg, a.id, func(pgx.Tx) error {
+		refused(short.WithTenant(bg, a.id, func(pgx.Tx) error { return nil }))
+		return nil
+	}))
+}
+
+// TestTenantPoolIdleTime: a tenant's own pool goes after a minute without use, the shared tenants' after ten.
+func TestTenantPoolIdleTime(t *testing.T) {
+	f, by, all := suite(t)
+	p := f.pool(nil)
+	var now clock
+	p.SetClock(now.Now)
+	for _, tn := range all {
+		must(t, checkTenant(bg, p, f.app, tn))
+	}
+	now.advance(61 * time.Second)
+	must(t, checkTenant(bg, p, f.app, by["schema"][0]))
+	if n := p.Pools(); n != 2 {
+		t.Errorf("%d pools, want the shared one and the one just used", n)
+	}
+	now.advance(11 * time.Minute)
+	must(t, checkTenant(bg, p, f.app, by["schema"][0]))
+	if n := p.Pools(); n != 1 {
+		t.Errorf("%d pools, want the one just used", n)
 	}
 }
