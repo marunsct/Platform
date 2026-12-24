@@ -77,19 +77,30 @@ func (f *front) page(w http.ResponseWriter, r *http.Request, body []byte, all ht
 	}
 	_ = json.Unmarshal(body, &ask)
 	from, _ := strconv.Atoi(ask.From)
-	r.Body, r.ContentLength = io.NopCloser(strings.NewReader("{}")), 2
-	rec := httptest.NewRecorder()
-	all.ServeHTTP(rec, r)
+	type tuples []struct {
+		Key fga.TupleKey `json:"key"`
+	}
 	var got struct {
-		Tuples []struct {
-			Key fga.TupleKey `json:"key"`
-		} `json:"tuples"`
-		Next string `json:"continuation_token"`
+		Tuples tuples `json:"tuples"`
+		Next   string `json:"continuation_token"`
 	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		return
+	var every tuples
+	for next := "{}"; next != ""; { // a real server answers in pages of its own
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(next)), int64(len(next))
+		rec := httptest.NewRecorder()
+		all.ServeHTTP(rec, r)
+		got.Tuples, got.Next = nil, ""
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		every, next = append(every, got.Tuples...), ""
+		if got.Next != "" {
+			b, _ := json.Marshal(map[string]string{"continuation_token": got.Next})
+			next = string(b)
+		}
 	}
+	got.Tuples, got.Next = every, ""
 	slices.SortFunc(got.Tuples, func(a, b struct {
 		Key fga.TupleKey `json:"key"`
 	}) int {
