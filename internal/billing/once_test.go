@@ -430,7 +430,7 @@ func TestUsageOfAnEarlierMaturad(t *testing.T) {
 	}
 	// as that version leaves it: 100 events recorded, the batch after them under way
 	e.exec(`UPDATE usage_event SET billed_to = NULL, billed_at = NULL`)
-	e.exec(`UPDATE billing_export SET cursor = 100, marked_through = NULL`)
+	e.exec(`UPDATE billing_export SET cursor = (SELECT min(export_seq) + 99 FROM usage_event), marked_through = NULL`)
 	e.link("stripe", "cus_s")
 	stripe := &billing.Exporter{Store: e.st, Adapter: &system{name: "stripe", books: newBooks()}}
 	e.round(stripe, 0)
@@ -440,7 +440,7 @@ func TestUsageOfAnEarlierMaturad(t *testing.T) {
 	// the provider it was sent to gets the batch again, with the form of a long id it had then
 	e.link("lago", "cus_l")
 	items, cursor, err := e.st.PendingUsage(ctx, "lago", 1000)
-	if err != nil || cursor != 100 || !items[0].EarlierID || items[0].Elsewhere || !items[499].EarlierID ||
+	if err != nil || len(items) != 600 || !items[0].EarlierID || items[0].Elsewhere || !items[499].EarlierID ||
 		items[len(items)-1].EarlierID || !items[len(items)-1].Elsewhere {
 		t.Fatalf("%d items after %d, %v", len(items), cursor, err)
 	}

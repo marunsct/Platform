@@ -568,7 +568,8 @@ func (s *Store) skipUnlinked(ctx context.Context, provider string) error {
 			}
 			_, err := tx.Exec(ctx, `UPDATE billing_export SET cursor = $2, marked_through = $2, updated_at = now(),
 				skipped = skipped + (SELECT count(*) FROM usage_event WHERE export_seq > $3 AND export_seq <= $2)
-				WHERE provider = $1`, provider, end, cursor)
+				WHERE provider = $1 AND ($4 OR EXISTS (SELECT 1 FROM usage_event WHERE export_seq > $3 AND export_seq <= $2))`,
+				provider, end, cursor, next == nil)
 			return err
 		}); err != nil {
 			return err

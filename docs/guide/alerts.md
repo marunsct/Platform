@@ -37,7 +37,7 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_webhooks_failed` | gauge | endpoints in the `failed` state: stopped until an operator acts |
 | `matura_emails_pending` | gauge | emails waiting to be sent |
 | `matura_email_oldest_pending_seconds` | gauge | age of the oldest of them |
-| `matura_billing_dead_letters` | gauge | usage the billing provider refused, awaiting replay |
+| `matura_billing_dead_letters` | gauge | usage the billing provider refused, or may have counted without saying so; it waits for an operator |
 
 ### Work waiting or failed (from the database)
 
@@ -109,7 +109,7 @@ These start at zero when a replica starts, and a series with a label appears wit
 The loops are `relay`, `provisioner`, `role_changes`, `purger`, `audit_stream`, `privacy`, `directory_deletions`, `permission_sync`,
 `role_collections`, `mailer`, `billing_export`, `social_sign_in` and `jobs` (operators' imports and rewraps run as
 jobs; a round ends after each job, or after two seconds without one). A loop that is switched off reports nothing.
-`billing_export` and `social_sign_in` take their lock for one round at a time, `directory_deletions` runs under the
+`billing_export` takes its lock until no usage waits and `social_sign_in` for one round at a time, `directory_deletions` runs under the
 `privacy` leader and `role_changes` (organisations' logins) under the `provisioner` leader, so those four have no
 `matura_leader`.
 
@@ -328,12 +328,14 @@ Warning. The oldest unsent email has waited more than 30 minutes. Invitations an
 
 ## MaturaBillingDeadLetters
 
-Warning. The billing provider refused usage events for good. Other usage is still exported.
+Warning. The billing provider refused usage events for good, or it gave no clear answer and it is too late to ask again.
+These events are not billed. Other usage is still exported.
 
 ```sh
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters"     # status and error
 # fix the cause: a meter the provider does not know, a wrong customer id, MATURA_BILLING_METERS
 curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters:replay"
+# this leaves out those with "may_be_counted": true. Look each up at the provider, and replay by id what it does not have
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/exports"          # pending, last_error
 ```
 

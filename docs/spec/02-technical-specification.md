@@ -1699,8 +1699,8 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
   fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
   exponential backoff (1 s → 1 h, 24 h in all, `MATURA_WEBHOOK_GIVE_UP`; 1 h for an event the receiver refuses with 400,
   404, 410 or 422 twice in a row, since waiting does not change such an answer). Up to 16 endpoints are delivered to at once and each to one at a time,
-  so a slow endpoint delays neither the others nor sequencing; after 10 s an endpoint's turn ends and the rest waits
-  for the next one. Endpoints that were slow last time share at most half the workers. A signing secret that does not
+  so a slow endpoint delays neither the others nor sequencing. A turn is at most 100 events or 10 s; an endpoint with
+  more to receive is due again at once, behind those that have waited longer. Endpoints that were slow last time share at most half the workers. A signing secret that does not
   open marks that endpoint `failing` without dropping events.
 - An endpoint is `active`, `failing` (delivery meets errors but goes on: an attempt failed when nothing had gone through
   for 5 minutes, an event was skipped, or the secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
@@ -1732,7 +1732,7 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
   the older secret at once. The relay's hourly prune clears expired previous secrets; while one lives, key rotation
   rewraps and counts it. Audited as `app.webhook.secret_rotated` (the overlap and its end, never a secret).
 - Metrics `matura_webhooks_failing` and `matura_webhooks_failed` count both states; `matura_webhook_lag_events`
-  leaves out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
+  and `matura_webhook_oldest_undelivered_seconds` leave out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
   failing or failed.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
@@ -3493,8 +3493,9 @@ tenant with `PUT /admin/v1/tenants/{tid}/billing {provider, customer_id, subscri
 usage in `usage_event.export_seq` order from a cursor per provider (`billing_export`). `export_seq` is given to rows
 once they are committed (a sequencer under advisory lock 7351018, migration 0028), as the change feed numbers the
 outbox, so usage whose transaction commits late is still after the cursor. Usage of tenants not linked to that
-provider is counted as `skipped` and not sent; it is not sent later either. A failure keeps the cursor at the first
-unsent event, and the next round (every 30 s) resumes there. The exception is a refusal of the records themselves: a
+provider is counted as `skipped`; a run of it is passed in one statement. While full batches wait, rounds follow each
+other; otherwise one starts every 30 s. A failure keeps the cursor at the first
+unsent event, and the next round resumes there. The exception is a refusal of the records themselves: a
 4xx other than 401, 402, 403, 404, 405, 407, 408, 421, 423, 425 and 429 (those concern the API key, the URL or rate
 limits and are retried). A refused batch is halved until the refused event is alone; it is stored in
 `billing_dead_letter` in the transaction that moves the cursor past it, counted by the
@@ -3502,9 +3503,24 @@ limits and are retried). A refused batch is halved until the refused event is al
 `POST …/dead-letters/{id}:replay` or `…/dead-letters:replay` (the event gets a new `export_seq`). Every record carries a stable id,
 `<tenant>:<app>:<event id>`, so the provider counts a resent event once.
 
+Usage is never billed twice; where that cannot be told, it is not billed and an operator is told (migration 0116):
+
+- `usage_event.billed_to` and `billed_at` are set in the transaction that reads a batch, before it is sent, and cleared
+  only when the provider has certainly not counted the event (never sent, no connection, or a 4xx other than 408 and
+  409). No other provider is sent a marked event.
+- An event without a clear answer is sent again for 23 hours from `billed_at`, while the tenant's link is unchanged.
+  After that it becomes a dead letter with status 0 and `may_be_counted`, which `dead-letters:replay` leaves out.
+- A provider's first round puts its cursor at the end of the usage reported so far (logged, with the number of events no
+  provider had).
+- `POST /admin/v1/billing/exports/{provider}:rewind {from}` (an operator's own sign-in; audited as
+  `billing.export_rewound`) gives unmarked usage of linked tenants that the cursor has passed a new `export_seq`, 50,000
+  events a call. The cursor never goes back.
+- `billing_export.earlier_through` is how far a maturad without these marks may have sent usage: its cursor and the 500
+  events after it. Unmarked usage up to there goes to no other provider and is not rewound (`unknown` in the answer).
+
 | Provider | Call | Fields |
 |---|---|---|
-| Stripe Billing | `POST /v1/billing/meter_events` (form), one per event | `event_name` (from `MATURA_BILLING_METERS`, default the meter with `.` as `_`), `payload[stripe_customer_id]`, `payload[value]`, `identifier` (also `Idempotency-Key`), `timestamp`; "already exists" counts as sent |
+| Stripe Billing | `POST /v1/billing/meter_events` (form), one per event | `event_name` (from `MATURA_BILLING_METERS`, default the meter with `.` as `_`), `payload[stripe_customer_id]`, `payload[value]`, `identifier` (also `Idempotency-Key`; the last 100 characters of an id up to 124 long, the hex SHA-256 of a longer one), `timestamp`; "already exists" counts as sent |
 | Lago | `POST /api/v1/events/batch`, 100 per call | `transaction_id`, `external_subscription_id` (else the customer id), `external_customer_id`, `code`, `timestamp`, `properties.value` |
 | OpenMeter | `POST /api/v1/events` as `application/cloudevents-batch+json`, 500 per call | CloudEvents `id`, `source` (matura), `type` (the meter), `subject` (the customer), `time`, `data.value` |
 

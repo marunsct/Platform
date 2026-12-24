@@ -364,7 +364,7 @@ func TestBillingExportStore(t *testing.T) {
 		t.Fatalf("start of stripe: %+v %v", began, err)
 	}
 	m.record(m.acme, "linked to lago", "runs", 4, time.Now())
-	if other, cursor, err := m.st.PendingUsage(ctx, "stripe", 10); err != nil || len(other) != 0 || cursor != 4 {
+	if other, cursor, err := m.st.PendingUsage(ctx, "stripe", 10); err != nil || len(other) != 0 || cursor != items[1].Seq+2 {
 		t.Fatalf("stripe: %+v %d %v", other, cursor, err)
 	}
 	refusal := []store.RejectedUsage{{Seq: items[0].Seq, Status: 422, Error: "no"}}

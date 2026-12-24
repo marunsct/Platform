@@ -42,9 +42,9 @@ Behind a transaction-mode pooler, the background loops need a direct connection
 | SCIM request size | 1 MB, and 8 MB for a group (about 75,000 members) | fixed |
 | Access reviews | 500 grants a transaction, each due review in turn; items are answered inline up to 1,000 | fixed, one leader |
 | Database statements | 30 s a statement and 5 s a wait for a lock; background loops and the long calls above may run a statement for 10 minutes | `MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT` ([below](#database-time-limits)) |
-| Billing export | at most 500 usage events every 30 s for the whole installation (about 16 a second); more than that queues up | fixed: one batch per round, one leader |
+| Billing export | batches of 500 usage events, one after the other while more wait. Stripe takes one event a request, four requests at once: its answer time sets the rate (at 100 ms, about 40 events a second) | fixed, one leader |
 | Change feed sequencing | 5000 changes per round, a round every 500 ms | fixed, one leader |
-| Webhooks | 16 endpoints at once, each one event at a time | fixed |
+| Webhooks | 16 endpoints at once, each one event at a time; an endpoint with more to receive goes on without a pause, so its answer time sets the rate (at 50 ms, about 20 events a second) | fixed |
 | Audit streaming | 16 destinations at once, two per tenant, 100 events per request | fixed |
 | Email | one at a time, up to 50 per round, a round every 2 s | fixed, one leader |
 | Tenant export | 64 MiB per bundle | fixed |

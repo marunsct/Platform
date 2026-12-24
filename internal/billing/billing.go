@@ -215,14 +215,16 @@ func (s *Stripe) sendOne(ctx context.Context, r store.BillableUsage) error {
 	return err
 }
 
-// stripeIdentifier fits Stripe's 100-character identifier: a longer id is replaced by its SHA-256, in hex. One that an
-// earlier maturad may have sent keeps the form it had there, its last 100 characters, or Stripe would count it again.
+// stripeIdentifier fits Stripe's 100-character identifier. Of an id (<tenant>:<app>:<event id>) up to 124 characters
+// long the last 100 do: they hold the app, the event id and the last 12 digits of the tenant or more, which are random.
+// A longer one is replaced by its SHA-256, in hex. An earlier maturad used the last 100 characters whatever the length;
+// an event it may have sent keeps that form, or Stripe would count it again.
 func stripeIdentifier(r store.BillableUsage) string {
 	id := r.EventID
 	if len(id) <= 100 {
 		return id
 	}
-	if r.EarlierID {
+	if r.EarlierID || len(id) <= 124 {
 		return id[len(id)-100:]
 	}
 	sum := sha256.Sum256([]byte(id))
