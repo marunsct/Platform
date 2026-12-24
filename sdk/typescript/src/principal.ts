@@ -156,7 +156,7 @@ export class Principal {
     return this.actor !== null;
   }
 
-  /** True when the token grants `permission` (or `*`). With `permsRef` call {@link expand} first. */
+  /** True when the token grants `permission` (or `*`). While `permsRef` is set the permissions are not known: see {@link VerifierOptions.rolePermissions}, or call {@link expand} first. */
   has(permission: string): boolean {
     return this.permissions.includes("*") || this.permissions.includes(permission);
   }
@@ -169,9 +169,12 @@ export class Principal {
   /** Fill `permissions` from the app's role table when the token carried `perms_ref` (over 40 permissions). */
   expand(rolePermissions: Readonly<Record<string, readonly string[]>>): Principal {
     if (!this.permsRef) return this;
-    const perms = new Set<string>();
-    for (const r of this.roles) for (const p of rolePermissions[r] ?? []) perms.add(p);
-    const out = perms.has("*") ? ["*"] : [...perms].sort();
+    return this.withPermissions(this.roles.flatMap((r) => rolePermissions[r] ?? []));
+  }
+
+  /** The principal with these permissions in place of `perms_ref`: sorted, each once, or only `*`. */
+  withPermissions(permissions: readonly string[]): Principal {
+    const out = permissions.includes("*") ? ["*"] : [...new Set(permissions)].sort();
     return new Principal({ ...this, permissions: out, permsRef: null });
   }
 }

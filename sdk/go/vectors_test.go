@@ -139,6 +139,145 @@ func TestRevocationFeedVector(t *testing.T) {
 	}
 }
 
+// What a revocation set loaded from the list refuses: the skew, the window and tokens without iat (contract §2.2).
+func TestRevocationVectors(t *testing.T) {
+	v := loadVectors(t).Tokens
+	var r struct {
+		Cases []struct {
+			Name  string          `json:"name"`
+			Token string          `json:"token"`
+			List  json.RawMessage `json:"list"`
+			Valid bool            `json:"valid"`
+		} `json:"cases"`
+	}
+	section(t, "revocation", &r)
+	if len(r.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	now := func() time.Time { return time.Unix(v.Now, 0) }
+	for _, c := range r.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(c.List)
+			}))
+			defer srv.Close()
+			revs := matura.NewRevocations()
+			matura.SetRevocationsClock(revs, now)
+			if err := revs.Load(context.Background(), matura.NewClient(srv.URL, "notes", "s"), "notes"); err != nil {
+				t.Fatal(err)
+			}
+			verifier, err := matura.NewVerifier(matura.VerifierOptions{Issuer: v.Issuer, Audience: v.Audience,
+				JWKS: &v.JWKS, Now: now, Revocations: revs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = verifier.Verify(context.Background(), c.Token)
+			if (err == nil) != c.Valid || (err != nil && !errors.Is(err, matura.ErrInvalidToken)) {
+				t.Errorf("Verify: valid = %v, err = %v", c.Valid, err)
+			}
+			if _, err = verifier.VerifyClaims(context.Background(), c.Token); (err == nil) != c.Valid {
+				t.Errorf("VerifyClaims: valid = %v, err = %v", c.Valid, err)
+			}
+		})
+	}
+}
+
+// Tokens with perms_ref: what the principal and the permission guard make of them.
+func TestPermsRefVectors(t *testing.T) {
+	v := loadVectors(t).Tokens
+	var r struct {
+		RolePermissions map[string][]string `json:"role_permissions"`
+		Unconfigured    struct {
+			Status int    `json:"status"`
+			Detail string `json:"detail"`
+		} `json:"unconfigured"`
+		Cases []struct {
+			Name        string   `json:"name"`
+			Token       string   `json:"token"`
+			Permissions []string `json:"permissions"`
+		} `json:"cases"`
+	}
+	section(t, "perms_ref", &r)
+	if len(r.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	var source error
+	get := func(token string, perms matura.RolePermissions) *httptest.ResponseRecorder {
+		t.Helper()
+		verifier, err := matura.NewVerifier(matura.VerifierOptions{Issuer: v.Issuer, Audience: v.Audience, JWKS: &v.JWKS,
+			Now: func() time.Time { return time.Unix(v.Now, 0) }, RolePermissions: perms})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := matura.Middleware(verifier)(matura.RequirePermission("note.read")(http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				p, _ := matura.PrincipalFrom(r.Context())
+				_ = json.NewEncoder(w).Encode(map[string]any{"permissions": p.Permissions, "ref": p.PermsRef})
+			})))
+		req := httptest.NewRequest(http.MethodGet, "/notes", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	table := func(_ context.Context, roles []string) ([]string, error) {
+		var out []string
+		for _, role := range roles {
+			out = append(out, r.RolePermissions[role]...)
+		}
+		return out, source
+	}
+	for _, c := range r.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			w := get(c.Token, table)
+			if len(c.Permissions) == 0 {
+				if w.Code != http.StatusForbidden {
+					t.Fatalf("%d %s, want 403", w.Code, w.Body)
+				}
+				return
+			}
+			var got struct {
+				Permissions []string
+				Ref         string
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || got.Ref != "" ||
+				!reflect.DeepEqual(got.Permissions, c.Permissions) {
+				t.Fatalf("%d %s, want %v", w.Code, w.Body, c.Permissions)
+			}
+		})
+	}
+	w := get(r.Cases[0].Token, nil)
+	if w.Code != r.Unconfigured.Status || !strings.Contains(w.Body.String(), r.Unconfigured.Detail) {
+		t.Errorf("without RolePermissions: %d %s", w.Code, w.Body)
+	}
+	source = errors.New("db.internal: connection refused")
+	w = get(r.Cases[0].Token, table)
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "db.internal") {
+		t.Errorf("while the roles cannot be read: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+// Events refused before anything is written.
+func TestInvalidEventVectors(t *testing.T) {
+	var v struct {
+		Cases []struct {
+			Name  string        `json:"name"`
+			Event *matura.Event `json:"event"`
+		} `json:"cases"`
+	}
+	section(t, "invalid_events", &v)
+	if len(v.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, c := range v.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			if _, err := matura.EventStatements(c.Event); !errors.Is(err, matura.ErrInvalidEvent) {
+				t.Fatalf("err = %v, want matura.ErrInvalidEvent", err)
+			}
+		})
+	}
+}
+
 type fieldVectors struct {
 	App  string `json:"app"`
 	Keys []struct {

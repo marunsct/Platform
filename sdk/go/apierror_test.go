@@ -186,3 +186,28 @@ func TestFailedConnectionsAreRetriedAndTimeoutsAreNot(t *testing.T) {
 		t.Fatal(err, asked.Load())
 	}
 }
+
+// A Client written as a literal has the time limit its HTTPClient field promises.
+func TestClientLiteralHasATimeout(t *testing.T) {
+	if d := matura.DefaultClientTimeout(); d != 10*time.Second {
+		t.Fatalf("timeout = %s", d)
+	}
+	was := http.DefaultClient.Transport
+	defer func() { http.DefaultClient.Transport = was }()
+	http.DefaultClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Error("the call went through http.DefaultClient, which never times out")
+		return nil, http.ErrHandlerTimeout
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	c := &matura.Client{BaseURL: srv.URL, ClientID: "notes", ClientSecret: "s"}
+	if _, err := c.Changes(context.Background(), "notes", "", 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

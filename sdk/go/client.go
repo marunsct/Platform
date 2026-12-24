@@ -31,6 +31,9 @@ type Client struct {
 	MaxRetries int
 }
 
+// defaultHTTPClient serves clients made without an HTTPClient.
+var defaultHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // NewClient returns a client for maturad at baseURL.
 func NewClient(baseURL, clientID, clientSecret string) *Client {
 	return &Client{BaseURL: baseURL, ClientID: clientID, ClientSecret: clientSecret,
@@ -131,7 +134,7 @@ func (c *Client) attempt(ctx context.Context, authorize func(*http.Request), met
 	}
 	hc := c.HTTPClient
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTPClient
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

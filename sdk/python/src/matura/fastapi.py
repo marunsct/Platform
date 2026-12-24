@@ -12,12 +12,12 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from .contract import Contract
+from .contract import Contract, InvalidEvent
 from .errors import PROBLEM_TYPE_PREFIX
 from .placements import RoutingError, TenantError
 from .principal import Principal
-from .signatures import BadSignature, verify
-from .tokens import InvalidToken, KeysUnavailable, Verifier, bearer
+from .signatures import BadSignature, require_secret, verify
+from .tokens import InvalidToken, KeysUnavailable, PermissionsUnavailable, Verifier, bearer
 
 log = logging.getLogger("matura.fastapi")
 
@@ -48,6 +48,8 @@ def _tenant_session(matura: MaturaFastAPI, router: Any) -> Callable[..., Any]:
         def unconfigured() -> None:
             raise RuntimeError("tenant_session needs MaturaFastAPI(verifier, tenants=TenantRouter(...))")
         return unconfigured
+    if "scope" not in inspect.signature(Depends).parameters:
+        raise RuntimeError("tenant_session needs FastAPI 0.121 or later")
 
     if inspect.iscoroutinefunction(router.credentials):
         async def opened(p: Principal = Depends(matura.principal)):
@@ -64,10 +66,8 @@ def _tenant_session(matura: MaturaFastAPI, router: Any) -> Callable[..., Any]:
             except TenantError as exc:
                 raise TenantHTTPError(exc) from exc
 
-    # scope="function" (FastAPI 0.121+) commits before the response is sent, so a failed commit is not answered 2xx
-    scope = {"scope": "function"} if "scope" in inspect.signature(Depends).parameters else {}
-
-    async def tenant_session(session: Any = Depends(opened, **scope)) -> Any:
+    # scope="function" commits before the response is sent, so a failed commit is not answered 2xx
+    async def tenant_session(session: Any = Depends(opened, scope="function")) -> Any:
         return session
 
     return tenant_session
@@ -76,9 +76,11 @@ def _tenant_session(matura: MaturaFastAPI, router: Any) -> Callable[..., Any]:
 class MaturaFastAPI:
     """``principal`` is a FastAPI dependency; ``require_permission("workflow.write")`` another. A missing or bad token
     is answered 401; while no signing key can be loaded (:class:`matura.tokens.KeysUnavailable`) the answer is 503 with
-    ``Retry-After``.
+    ``Retry-After``, as it is while the permissions of a token with ``perms_ref`` cannot be read
+    (:class:`matura.tokens.PermissionsUnavailable`).
 
-    ``on_principal`` (optional) runs after verification, for example to write the just-in-time contract rows.
+    ``on_principal`` (optional) runs after verification, for example to write the just-in-time contract rows. When it
+    returns a :class:`matura.Principal`, that one is the request's from then on.
 
     With ``tenants`` (a :class:`matura.db.TenantRouter` or ``SyncTenantRouter``), ``Depends(matura.tenant_session)`` is
     a database session routed and scoped to the caller's tenant; call :meth:`install` to answer its refusals as
@@ -107,16 +109,24 @@ class MaturaFastAPI:
             log.warning("matura: %s", exc)  # the reason names the endpoint, so the caller is not told it
             raise HTTPException(503, "sign-in cannot be checked at the moment; try again",
                                 headers={"Retry-After": str(exc.retry_after)}) from None
+        except PermissionsUnavailable as exc:
+            log.warning("matura: %s", exc)
+            raise HTTPException(503, "your permissions cannot be read at the moment; try again",
+                                headers={"Retry-After": str(exc.retry_after)}) from None
         if self.on_principal is not None:
             r = self.on_principal(request, p)
             if hasattr(r, "__await__"):
-                await r
+                r = await r
+            if isinstance(r, Principal):
+                p = r
         request.state.matura_principal = p
         return p
 
     def require_permission(self, *perms: str) -> Callable[..., Any]:
         async def dep(request: Request) -> Principal:
             p = await self.principal(request)
+            if p.perms_ref and perms:  # the app's configuration lacks something, not the caller
+                raise HTTPException(500, "this token carries perms_ref: configure RolePermissions")
             missing = [x for x in perms if not p.has(x)]
             if missing:
                 raise HTTPException(403, f"you need the permission {', '.join(missing)}; ask a tenant admin for a "
@@ -143,7 +153,9 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
     ``after_commit`` gets each event that was new, in a background task once it is committed and answered: for slow
     work such as :meth:`matura.migrate.Migrator.handle_event`, or ``router.handle_event`` of a tenant router.
 
-    A body over ``max_bytes`` (1 MiB) is answered 413, without being read to its end."""
+    An event that lacks what the contract needs is answered 400, a body over ``max_bytes`` (1 MiB) 413, without being
+    read to its end. An empty ``secret`` raises :class:`ValueError`."""
+    require_secret(secret)
     router = APIRouter()
 
     @router.post(path, include_in_schema=False)
@@ -151,8 +163,11 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
         event = await _signed_event(secret, request, max_bytes)
         if revocations is not None:
             revocations.apply(event)
-        async with begin() as conn:
-            new = await contract.apply(conn, event)
+        try:
+            async with begin() as conn:
+                new = await contract.apply(conn, event)
+        except InvalidEvent as exc:
+            raise HTTPException(400, str(exc)) from None
         if new and after_commit is not None:
             background.add_task(after_commit, event)
         return Response(status_code=204)
@@ -173,7 +188,9 @@ def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/e
     ``after_response`` gets every accepted event in a background task (it may see one again): for
     ``router.handle_event`` of a tenant router or :meth:`matura.migrate.Migrator.handle_event`.
 
-    A body over ``max_bytes`` (1 MiB) is answered 413, without being read to its end."""
+    A body over ``max_bytes`` (1 MiB) is answered 413, without being read to its end. An empty ``secret`` raises
+    :class:`ValueError`."""
+    require_secret(secret)
     router = APIRouter()
 
     @router.post(path, include_in_schema=False)
@@ -181,7 +198,7 @@ def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/e
         event = await _signed_event(secret, request, max_bytes)
         try:
             report = await sync.apply(event)
-        except RoutingError as exc:
+        except (RoutingError, InvalidEvent) as exc:
             raise HTTPException(400, str(exc)) from None
         for tenant, why in {**report.waiting, **report.failed}.items():
             log.warning("matura: event %s left to the next catch-up for %s: %s", event.get("id"), tenant, why)

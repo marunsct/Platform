@@ -42,6 +42,17 @@ member who was given nothing gets a valid token with empty `p.roles` and `p.perm
 answers 403, so show such a person a "no access" page rather than an error
 ([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
 
+A token with over 40 permissions carries `perms_ref` instead of `perms`. Give the verifier a source for them, or
+`require_permission` answers 500 for such a token. `RolePermissions` reads `matura_app_role` and keeps it for 60 seconds;
+while it cannot be read the answer is 503:
+
+```python
+Verifier(..., role_permissions=RolePermissions(engine.begin))   # SyncRolePermissions for verify() and a sync engine;
+                                                                # or your own function from roles to permissions
+```
+
+`on_principal` of `MaturaFastAPI` may also return a principal of its own, which replaces the token's.
+
 To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
 per process and fail-open: contract §2.2):
 
@@ -49,7 +60,13 @@ per process and fail-open: contract §2.2):
 revs = Revocations()                                    # Verifier(..., revocations=revs)
 api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
 task = asyncio.create_task(revs.poll(api))              # loads now, then every 5 s; task.cancel() at shutdown
+
+# without an event loop (Flask, Django, Celery), in each worker process:
+stop = revs.poll_in_thread(SyncMaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET))   # stop.set() ends it
 ```
+
+A revocation covers tokens issued up to 5 seconds after it, and with a set a token without `iat` is refused. The set keeps
+revocations for 15 minutes, or longer when the loaded list says so.
 
 Resource permissions, with an authorization model in the manifest (contract §11; 501 without OpenFGA):
 
@@ -130,6 +147,28 @@ later), and `FieldError` a value that was changed or belongs elsewhere. Plaintex
 tenant's key for new values for an hour (`max_age`), keys that opened values for 5 minutes, at most 10,000
 (`max_keys`). Call `cipher.forget(tenant_id)` on `matura.tenant.deleted`.
 
+## The webhook receiver and the feed
+
+`webhook_router` answers 204, 401 (bad signature), 400 (not a Matura event, or one that lacks a needed field:
+`matura.InvalidEvent`) or 413, and 500 when the database or a hook fails, so Matura retries. An empty secret raises
+`ValueError` when the router is made.
+
+In `Sync`, an event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts
+with it. An invalid event is skipped. `catch_up` logs both; `catch_up_report` returns them (`applied`, `skipped`,
+`blocked`). What concerns every tenant is raised.
+
+## Two database roles in shared mode
+
+Shared mode needs two roles: the owner of the tables (migrations, webhooks, `Sync`) and a runtime role that owns nothing and
+has no `BYPASSRLS`. With one role for both, row-level security binds nobody and every query sees every tenant's rows.
+
+```python
+async with owner_engine.begin() as conn:
+    await contract.create(conn, rls=True)
+async with app_engine.connect() as conn:
+    await check_runtime_role(conn)        # at start-up: RuntimeRoleError if the policies do not bind this role
+```
+
 ## The inbox of applied events
 
 `contract.apply` records each event id in `matura_inbox`. `Sync.catch_up` and `TenantSync.catch_up` delete ids older
@@ -167,7 +206,8 @@ async with tenants.tenant_session(tenant_id) as db:        # a background job: t
 
 Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.tenant_session(p) as db:`.
 
-- The session commits when the block (or the handler, before the response is sent) ends, rolls back when it raises, and
+- The session commits when the block ends (in FastAPI: after the handler, before the response is sent, so a failed
+  commit is a 500), rolls back when it raises, and
   cannot be used afterwards. Every transaction, also one after your own `commit()`, starts with `matura.tenant_id`,
   `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions).
 - Shared mode relies on your row-level security policies; write them with

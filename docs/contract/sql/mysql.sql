@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS matura_sync_cursor (
 );
 CREATE TABLE IF NOT EXISTS matura_inbox (
     event_id varchar(128) NOT NULL PRIMARY KEY,
-    received_at datetime(6) NOT NULL
+    received_at datetime(6) NOT NULL,
+    KEY matura_inbox_received (received_at)
 );
 CREATE TABLE IF NOT EXISTS matura_contract (
     version varchar(32) NOT NULL PRIMARY KEY,

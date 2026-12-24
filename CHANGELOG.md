@@ -74,7 +74,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Access tokens that live longer than 10 minutes, or carry no `iat` claim, are refused** (401, naming the setting).
   The shipped realm issues 5-minute tokens: check your realm's access token lifespan and clients that override it, then
   shorten them or set `MATURA_MAX_TOKEN_LIFETIME` (chart `maturad.maxTokenLifetime`, 1 minute to 24 hours). Above 10
-  minutes apps are exposed, because their SDKs forget a revocation after 15
+  minutes an app must load or poll the revocation list: one fed by webhooks alone forgets a revocation after 15
   ([upgrade guide](docs/guide/upgrade.md#schema-compatibility-reconcile-and-token-lifetimes-migration-0097)).
 - **Problem types are URNs:** every error's `type` is `urn:matura:problem:<name>` (was
   `https://matura.dev/problems/<name>`; the names are the same). The SDKs and the portal of this release read both.
@@ -296,6 +296,22 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a
+  revocation set they also refuse a token without `iat`, let a revocation cover tokens issued up to 5 seconds after it, as
+  maturad does, and keep revocations as long as the loaded list says. Go `VerifyClaims` checks revocations too.
+- **SDKs, more than 40 permissions:** a permission check answers 500, not 403, for a token with `perms_ref` until the
+  verifier is given `RolePermissions` (Added, below).
+- **SDKs, webhooks:** a receiver with an empty signing secret is refused when it is made (Go panics; a handler literal
+  answers 500). Python answers an event that lacks a needed field 400 (`matura.InvalidEvent`), not 500.
+- **SDKs, change feed:** in `Sync`, an event of one tenant that cannot be applied holds back that tenant only, and an invalid
+  one is skipped. Catch-up logs both and no longer fails for them; `CatchUpReport` (`catch_up_report`, `catchUpReport`)
+  returns them.
+- **SDKs, shared mode:** an app that connects as the owner of its tables, a superuser or a role with `BYPASSRLS` gets an error
+  in its log: row-level security does not bind that role
+  ([two roles](docs/guide/designing-apps-for-matura.md#71-every-tenant-owned-table)).
+- **Python SDK:** the `fastapi` extra needs FastAPI 0.121, so that `tenant_session` commits before the answer is sent.
+- **Contract tables:** new index `matura_inbox_received`, for pruning. `Create` or the SQL file adds it (it blocks writes to
+  `matura_inbox` meanwhile); in MySQL [by hand](docs/contract/sql/README.md).
 - **`matura app apply` prints new client and webhook secrets in a terminal only.** Elsewhere it applies nothing and exits 2
   when a secret would be made, unless `--secrets-file PATH` (or `--show-secrets`) is given; `--json` leaves secrets out
   ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
@@ -768,6 +784,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 - Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
   back was refused with "state mismatch". One leaves for all.
+- **SDKs:** a Go `Client` written as a literal has the 10-second limit. The TypeScript client refuses `.` and `..` as a
+  tenant, app or service. Python answers 401, not 500, to a token whose `alg` does not fit its key.
 - SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
   a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
@@ -958,6 +976,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **SDKs:** `RolePermissions` gives the verifier the permissions of tokens with `perms_ref`; a ready source reads
+  `matura_app_role` and keeps it 60 seconds. `CheckRuntimeRole` tells whether row-level security binds the database role.
+  Python: `Revocations.load_sync` and `poll_in_thread` for apps without an event loop, and `on_principal` may return
+  another principal. Shared test vectors for revocations, `perms_ref` and invalid events.
 - **`matura login` and `matura logout`** ([guide](docs/guide/kubernetes.md#signing-in-from-the-command-line)): an operator
   signs in from the command line, in the browser and with the second factor, through the realm's new public client
   `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;

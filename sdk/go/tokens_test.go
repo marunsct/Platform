@@ -415,7 +415,10 @@ func TestPrincipalExpandAndService(t *testing.T) {
 	if all := p.Expand(map[string][]string{"reader": {"*"}}); !all.Has("anything") {
 		t.Fatal("* not expanded")
 	}
-	if err := p.RequirePermission("note.read"); !errors.Is(err, matura.ErrForbidden) {
+	if err := p.RequirePermission("note.read"); !errors.Is(err, matura.ErrPermissionsNotExpanded) {
+		t.Fatalf("RequirePermission before Expand: %v", err)
+	}
+	if err := e.RequirePermission("note.delete"); !errors.Is(err, matura.ErrForbidden) {
 		t.Fatalf("RequirePermission: %v", err)
 	}
 	if err := p.RequireRole("writer"); err != nil {

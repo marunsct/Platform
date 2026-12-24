@@ -16,3 +16,6 @@ func (f *FieldCipher) HeldKeys() (opened, current int) {
 	defer f.mu.Unlock()
 	return len(f.unwrapped), len(f.current)
 }
+
+// DefaultClientTimeout is the time limit of the HTTP client a Client made without one uses.
+func DefaultClientTimeout() time.Duration { return defaultHTTPClient.Timeout }

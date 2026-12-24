@@ -9,11 +9,13 @@ from pathlib import Path
 import httpx
 import jwt.api_jwt
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import create_engine, text
 
 from matura import (
     FieldCipher,
     FieldError,
+    InvalidEvent,
     MaturaAPI,
     MaturaAPIError,
     Revocations,
@@ -23,6 +25,7 @@ from matura import (
     Verifier,
 )
 from matura.contract import Contract, ddl
+from matura.fastapi import MaturaFastAPI
 from matura.tokens import InvalidToken
 
 VECTORS = json.loads((Path(__file__).parents[3] / "docs/contract/test-vectors.json").read_text())
@@ -88,6 +91,80 @@ async def test_revocation_feed_vector(db, frozen):
     await Sync(api, contract, engine.begin, revocations=revs).catch_up()
     with pytest.raises(InvalidToken, match="revoked"):
         v.verify(token)
+
+
+class _List:
+    """An API whose list of revocations is ``answer``."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def revocations(self):
+        return self.answer
+
+
+@pytest.mark.parametrize("case", VECTORS["revocation"]["cases"], ids=lambda c: c["name"])
+async def test_revocation_vectors(case, frozen):
+    """What a set loaded from the list refuses: the skew, the window and tokens without iat (contract §2.2)."""
+    t = VECTORS["tokens"]
+    revs = Revocations(now=lambda: t["now"])
+    await revs.load(_List(case["list"]))
+    v = Verifier(t["issuer"], t["audience"], jwks=t["jwks"], revocations=revs)
+    if case["valid"]:
+        v.verify(case["token"])
+        return
+    with pytest.raises(InvalidToken):
+        v.verify(case["token"])
+
+
+async def test_perms_ref_vectors(frozen):
+    """Tokens with perms_ref: what the principal and the permission check make of them."""
+    t, r = VECTORS["tokens"], VECTORS["perms_ref"]
+
+    def table(roles):
+        return [p for role in roles for p in r["role_permissions"].get(role, [])]
+
+    async def atable(roles):
+        return table(roles)
+
+    async def get(token, source):
+        m = MaturaFastAPI(Verifier(t["issuer"], t["audience"], jwks=t["jwks"], role_permissions=source))
+        app = FastAPI()
+
+        @app.get("/notes")
+        async def notes(p=m.require_permission("note.read")):
+            return {"permissions": p.permissions, "ref": p.perms_ref}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
+            return await client.get("/notes", headers={"Authorization": "Bearer " + token})
+
+    for case in r["cases"]:
+        p = Verifier(t["issuer"], t["audience"], jwks=t["jwks"], role_permissions=table).verify(case["token"])
+        assert (list(p.permissions), p.perms_ref) == (case["permissions"], None), case["name"]
+        for source in (table, atable):
+            answer = await get(case["token"], source)
+            if case["permissions"]:
+                assert answer.json() == {"permissions": case["permissions"], "ref": None}, case["name"]
+            else:
+                assert answer.status_code == 403, case["name"]
+
+    token = r["cases"][0]["token"]
+    answer = await get(token, None)
+    assert (answer.status_code, answer.json()["detail"]) == (r["unconfigured"]["status"], r["unconfigured"]["detail"])
+
+    def down(_roles):
+        raise OSError("db.internal: connection refused")
+
+    answer = await get(token, down)
+    assert answer.status_code == 503 and answer.headers["retry-after"] and "db.internal" not in answer.text
+    with pytest.raises(TypeError, match="averify"):
+        Verifier(t["issuer"], t["audience"], jwks=t["jwks"], role_permissions=atable).verify(token)
+
+
+@pytest.mark.parametrize("case", VECTORS["invalid_events"]["cases"], ids=lambda c: c["name"])
+def test_invalid_event_vectors(case):
+    with pytest.raises(InvalidEvent):
+        Contract("postgresql").statements(case["event"])
 
 
 async def test_apply_vectors():

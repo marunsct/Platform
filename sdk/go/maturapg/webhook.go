@@ -22,14 +22,14 @@ func ApplyInTx(contract *Contract, db TxBeginner) func(context.Context, *matura.
 }
 
 // NewWebhookHandler returns the receiver of Matura's signed events (matura.WebhookHandler) for one signing secret and
-// the contract tables of one database.
+// the contract tables of one database. It panics when the secret is empty.
 func NewWebhookHandler(secret string, contract *Contract, db TxBeginner) *matura.WebhookHandler {
 	return matura.NewWebhookHandler(secret, ApplyInTx(contract, db))
 }
 
 // NewTenantWebhookHandler returns a receiver for contract tables in every tenant's storage: each event goes to the
 // storage of the tenant it is about (TenantSync.Apply). A storage that cannot be written is still answered 204, and
-// logged: TenantSync.CatchUp brings it up to date.
+// logged: TenantSync.CatchUp brings it up to date. It panics when the secret is empty.
 func NewTenantWebhookHandler(secret string, tenants *TenantSync) *matura.WebhookHandler {
 	return matura.NewWebhookHandler(secret, func(ctx context.Context, e *matura.Event) error {
 		report, err := tenants.Apply(ctx, e)

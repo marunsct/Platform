@@ -379,7 +379,7 @@ listeners you added are kept, and users and sessions are left alone. Reach the a
 | Setting | Chart | Meaning |
 |---|---|---|
 | `MATURA_EVENT_SOURCE` | `maturad.eventSource` | the `source` of the CloudEvents maturad sends to apps; default `matura://installation/main` (the chart: `matura://installation/<release>`) |
-| `MATURA_MAX_TOKEN_LIFETIME` | `maturad.maxTokenLifetime` | the longest an access token may live (`exp` minus `iat`), 1m to 24h, default 10m; longer ones answer 401. Revocations are kept to match. Apps' SDKs keep them 15 minutes, so stay at 10m or below |
+| `MATURA_MAX_TOKEN_LIFETIME` | `maturad.maxTokenLifetime` | the longest an access token may live (`exp` minus `iat`), 1m to 24h, default 10m; longer ones answer 401. Revocations are kept to match. Apps' SDKs do so once they have loaded the list; one fed by webhooks alone keeps them 15 minutes, so stay at 10m or below |
 
 ### Changed Secrets
 

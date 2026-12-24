@@ -243,3 +243,119 @@ func TestPlacementCalls(t *testing.T) {
 		t.Fatalf("bad secret: %v", err)
 	}
 }
+
+// feed serves events as a change feed: a cursor is the number of events before it, two events make a page.
+type feed struct {
+	events []any
+	floor  int // cursors below it have expired
+}
+
+func (f *feed) read(cursor string) (int, any) {
+	var from int
+	_, _ = fmt.Sscan(cursor, &from)
+	if from < f.floor {
+		return 410, map[string]any{"detail": "cursor expired"}
+	}
+	from = min(from, len(f.events))
+	to := min(from+2, len(f.events))
+	return 200, map[string]any{"items": f.events[from:to], "next_cursor": fmt.Sprint(to), "has_more": to < len(f.events)}
+}
+
+func tenantEvent(n int, tenant, name string) map[string]any {
+	return map[string]any{"id": fmt.Sprint("evt_", n), "type": "matura.tenant.updated", "tenantid": tenant,
+		"data": map[string]any{"object": "tenant", "version": 100 + n, "tenant": map[string]any{"id": tenant,
+			"slug": "t" + tenant[len(tenant)-1:], "name": name, "status": "active"}}}
+}
+
+// A tenant whose hook fails waits alone, in order, and gets its events at the next run; an invalid event is skipped.
+func TestCatchUpHoldsBackOneTenantOnly(t *testing.T) {
+	pool, _ := contractDB(t)
+	ctx := context.Background()
+	invalid := tenantEvent(3, T2, "x")
+	delete(invalid["data"].(map[string]any)["tenant"].(map[string]any), "slug")
+	feed := &feed{events: []any{tenantEvent(1, T1, "one"), tenantEvent(2, T1, "bad"), invalid,
+		tenantEvent(4, T2, "two"), tenantEvent(5, T1, "three")}}
+	srv := httptest.NewServer(&fakeMaturad{changes: feed.read})
+	defer srv.Close()
+	contract := maturapg.NewContract()
+	broken := true
+	var seen []string
+	contract.On("tenant", func(ctx context.Context, db maturapg.Executor, e *matura.Event) error {
+		var p struct{ Name string }
+		_ = e.Decode(&p)
+		if broken && p.Name == "bad" {
+			_, err := db.Exec(ctx, `SELECT 1/0`) // leaves the transaction aborted, but for the savepoint
+			return err
+		}
+		seen = append(seen, p.Name)
+		return nil
+	})
+	s := &maturapg.Sync{Client: matura.NewClient(srv.URL, "notes", "secret"), App: "notes", Contract: contract, DB: pool}
+	if err := contract.SaveCursor(ctx, pool, "0", ""); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		t.Helper()
+		return fmt.Sprint(rowsJSON(t, pool, `SELECT stream, cursor FROM matura_sync_cursor ORDER BY 1`),
+			rowsJSON(t, pool, `SELECT name FROM matura_tenant ORDER BY id`))
+	}
+	for run := range 2 {
+		r, err := s.CatchUpReport(ctx, 0)
+		if err != nil || r.OK() || r.Blocked[T1] == "" || len(r.Blocked) != 1 {
+			t.Fatalf("run %d: %+v, %v", run, r, err)
+		}
+		if run == 0 && (r.Applied != 2 || r.Skipped["evt_3"] == "") {
+			t.Fatalf("%+v", r)
+		}
+		if got, want := state(), "[map[cursor:0 stream:blocked:"+T1+"] map[cursor:5 stream:changes]] [map[name:one] map[name:two]]"; got != want {
+			t.Fatalf("run %d: %s\nwant %s", run, got, want)
+		}
+	}
+	broken = false
+	feed.events = append(feed.events, tenantEvent(6, T1, "four"))
+	r, err := s.CatchUpReport(ctx, 0)
+	if err != nil || !r.OK() || r.Applied != 3 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if got, want := state(), "[map[cursor:6 stream:changes]] [map[name:four] map[name:two]]"; got != want {
+		t.Fatalf("%s\nwant %s", got, want)
+	}
+	if want := "[one two bad three four]"; fmt.Sprint(seen) != want {
+		t.Fatalf("hooks ran for %v, want %s", seen, want)
+	}
+
+	// what a tenant waits for has left the feed: a snapshot takes its place
+	if err := contract.SaveCursor(ctx, pool, "0", "blocked:"+T1); err != nil {
+		t.Fatal(err)
+	}
+	feed.floor = 5
+	if r, err := s.CatchUpReport(ctx, 0); err != nil || !r.OK() {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if got := rowsJSON(t, pool, `SELECT stream FROM matura_sync_cursor`); fmt.Sprint(got) != "[map[stream:changes]]" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// An event of no tenant concerns them all: its failure stops the feed where it was.
+func TestCatchUpStopsAtAFailureOfEveryone(t *testing.T) {
+	pool, _ := contractDB(t)
+	ctx := context.Background()
+	feed := &feed{events: []any{map[string]any{"id": "evt_1", "type": "matura.app.role.updated", "data": map[string]any{
+		"object": "app_role", "version": 1, "app_role": map[string]any{"name": "editor"}}}}}
+	srv := httptest.NewServer(&fakeMaturad{changes: feed.read})
+	defer srv.Close()
+	contract := maturapg.NewContract()
+	down := errors.New("no")
+	contract.On("app_role", func(context.Context, maturapg.Executor, *matura.Event) error { return down })
+	s := &maturapg.Sync{Client: matura.NewClient(srv.URL, "notes", "secret"), App: "notes", Contract: contract, DB: pool}
+	if err := contract.SaveCursor(ctx, pool, "0", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CatchUp(ctx, 0); !errors.Is(err, down) || n != 0 {
+		t.Fatalf("%d, %v", n, err)
+	}
+	if cur, err := contract.Cursor(ctx, pool, ""); err != nil || cur != "0" {
+		t.Fatalf("cursor %q, %v", cur, err)
+	}
+}

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Revocation stops tokens issued at or before NotBefore (technical specification §21): those whose sub, or act.sub,
+// Revocation stops tokens issued up to RevocationSkew after NotBefore (technical specification §21): those whose sub, or act.sub,
 // is UserID (when ActorID is set: whose sub is UserID and act.sub is ActorID); for TenantID only when it is set; for
 // SessionID only when it is set.
 type Revocation struct {
@@ -22,9 +22,9 @@ type Revocation struct {
 	Reason    string    `json:"reason"`
 }
 
-// Covers says whether the revocation stops a token with these claims.
+// Covers says whether the revocation stops a token with these claims. One without iat counts as issued before it.
 func (r Revocation) Covers(c *Claims) bool {
-	if c == nil || c.IssuedAt == 0 {
+	if c == nil {
 		return false
 	}
 	if r.ActorID != "" {
@@ -40,32 +40,43 @@ func (r Revocation) Covers(c *Claims) bool {
 	if r.SessionID != "" && r.SessionID != c.SessionID {
 		return false
 	}
-	return !time.Unix(c.IssuedAt, 0).After(r.NotBefore)
+	return !time.Unix(c.IssuedAt, 0).After(r.NotBefore.Add(RevocationSkew))
 }
 
-// RevocationWindow is how long a revocation matters (the longest token lifetime plus skew, with margin).
+// RevocationWindow is how long a revocation matters at least (the longest token lifetime plus skew, with margin). An
+// installation that accepts longer tokens says so when the set is loaded, and the set then keeps them longer.
 const RevocationWindow = 15 * time.Minute
+
+// RevocationSkew is how far the clock that sets a token's iat may be ahead of the one that sets a revocation's
+// NotBefore; maturad allows the same.
+const RevocationSkew = 5 * time.Second
 
 // Revocations is the set of recent revocations a Verifier consults, so a revoked token stops being accepted as soon
 // as the app hears of it instead of when it expires. Fill it at start with Load, and keep it current with Apply
 // (WebhookHandler and Sync call it when their Revocations field is set) or by calling Load every few seconds. Safe
 // for concurrent use.
 type Revocations struct {
-	mu   sync.RWMutex
-	byID map[string]Revocation
-	now  func() time.Time
+	mu     sync.RWMutex
+	byID   map[string]Revocation
+	window time.Duration
+	now    func() time.Time
 }
 
 // NewRevocations returns an empty set.
 func NewRevocations() *Revocations {
-	return &Revocations{byID: map[string]Revocation{}, now: time.Now}
+	return &Revocations{byID: map[string]Revocation{}, window: RevocationWindow, now: time.Now}
 }
 
-// Add records a revocation (again: no change) and forgets ones past RevocationWindow.
+// Add records a revocation (again: no change) and forgets ones past the window: RevocationWindow, or the
+// longer one maturad named in the last Load.
 func (s *Revocations) Add(rs ...Revocation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := s.now().Add(-RevocationWindow)
+	s.addLocked(rs)
+}
+
+func (s *Revocations) addLocked(rs []Revocation) {
+	cutoff := s.now().Add(-s.window)
 	for id, r := range s.byID {
 		if r.NotBefore.Before(cutoff) {
 			delete(s.byID, id)
@@ -111,15 +122,20 @@ func (s *Revocations) Len() int {
 	return len(s.byID)
 }
 
-// Load fetches the app's recent revocations (GET /v1/apps/{app}/revocations) and adds them.
+// Load fetches the app's recent revocations (GET /v1/apps/{app}/revocations) and adds them. The set keeps revocations as
+// long as the answer's window_seconds says, never less than RevocationWindow.
 func (s *Revocations) Load(ctx context.Context, c *Client, app string) error {
 	var out struct {
-		Items []Revocation `json:"items"`
+		Items         []Revocation `json:"items"`
+		WindowSeconds int64        `json:"window_seconds"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/revocations", nil, nil, &out, false); err != nil {
 		return err
 	}
-	s.Add(out.Items...)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.window = max(RevocationWindow, time.Duration(out.WindowSeconds)*time.Second)
+	s.addLocked(out.Items)
 	return nil
 }
 

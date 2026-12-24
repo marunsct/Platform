@@ -43,11 +43,11 @@ func TestDDLMatchesDocs(t *testing.T) {
 	if matura.PostgresSharedRLSSQL != string(repoFile(t, "docs/contract/sql/postgres-shared-rls.sql")) {
 		t.Error("sql/postgres-shared-rls.sql differs from docs/contract/sql/postgres-shared-rls.sql; copy it")
 	}
-	if n := len(matura.DDL(false)); n != 12 {
+	if n := len(matura.DDL(false)); n != 13 {
 		t.Errorf("DDL statements = %d", n)
 	}
 	rls := matura.DDL(true)
-	if len(rls) != 34 || !strings.HasPrefix(rls[33], "CREATE POLICY tenant_isolation ON matura_user") {
+	if len(rls) != 35 || !strings.HasPrefix(rls[34], "CREATE POLICY tenant_isolation ON matura_user") {
 		t.Errorf("RLS statements = %d", len(rls))
 	}
 	for _, s := range rls {

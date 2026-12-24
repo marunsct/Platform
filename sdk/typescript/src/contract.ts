@@ -96,11 +96,14 @@ function compile(pg: boolean, sql: string, named: Params): Statement {
   return { sql: out, params };
 }
 
+const UUID = /^[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}$/i;
+
 class DialectValues {
   constructor(readonly pg: boolean) {}
 
   id(v: unknown): string | null {
     if (v === undefined || v === null || v === "") return null;
+    if (this.pg && !UUID.test(String(v))) throw new InvalidEvent(`not a UUID: ${String(v)}`);
     return String(v);
   }
 
