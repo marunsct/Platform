@@ -121,14 +121,17 @@ function render() {
   $("who").textContent = (a.kind === "agent" ? "AI agent" : "Service account") + " in " + request.tenant_name +
     (a.owner ? ", run by " + a.owner : "") + ".";
   const list = $("perms"); list.textContent = "";
-  const current = request.current && request.current.permissions;
+  const current = request.current; // its apps, when set, say what was allowed in each; else one list for all
   let any = false;
   for (const app of request.apps) {
+    const entry = current && current.apps && current.apps.find((a) => a.app === app.slug);
+    const allowed = !current ? null : current.apps ? (entry ? entry.permissions : []) : current.permissions;
     for (const p of app.permissions) {
       any = true;
       const li = document.createElement("li");
       const box = document.createElement("input");
-      box.type = "checkbox"; box.value = p; box.id = "p-" + app.app + "-" + p; box.checked = !current || current.includes(p);
+      box.type = "checkbox"; box.value = p; box.id = "p-" + app.app + "-" + p; box.checked = !allowed || allowed.includes(p);
+      box.dataset.app = app.slug;
       const label = document.createElement("label"); label.htmlFor = box.id;
       const code = document.createElement("code"); code.textContent = p === "*" ? "everything you can do" : p;
       label.append(code, document.createTextNode(" in " + app.name));
@@ -151,10 +154,13 @@ async function load(clientId) {
 }
 async function allow() {
   const boxes = [...document.querySelectorAll("#perms input[type=checkbox]")];
-  const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
+  const chosen = boxes.filter((b) => b.checked);
   if (boxes.length && !chosen.length) return show("Choose at least one thing", "Or press Don't allow.");
   const body = { client_id: request.agent.client_id };
-  if (boxes.length && chosen.length < boxes.length) body.permissions = chosen;
+  if (chosen.length < boxes.length) { // what is ticked, app by app; an app left out gets nothing
+    body.apps = [...new Set(chosen.map((b) => b.dataset.app))].map((app) =>
+      ({ app, permissions: chosen.filter((b) => b.dataset.app === app).map((b) => b.value) }));
+  }
   const days = $("expiry").value;
   if (days) body.expires_at = new Date(Date.now() + Number(days) * 86400000).toISOString();
   const res = await api("POST", "/v1/me/consents", body);

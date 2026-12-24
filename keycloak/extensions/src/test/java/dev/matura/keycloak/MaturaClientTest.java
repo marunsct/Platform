@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -233,6 +234,34 @@ class MaturaClientTest {
         status = 500;
         answer = "{}";
         assertThrows(IOException.class, () -> client().tokenContext(req("acme")));
+    }
+
+    /** Why maturad could not be asked is logged, at most once a minute, and never with the internal token. */
+    @Test
+    void aFailureIsLoggedWithoutTheToken() {
+        List<String> lines = new ArrayList<>();
+        AtomicLong now = new AtomicLong();
+        RateLimitedLog log = new RateLimitedLog(lines::add, now::get);
+        status = 500;
+        answer = "{}";
+        for (int i = 0; i < 3; i++) {
+            log.failure("no token", assertThrows(IOException.class, () -> client().tokenContext(req("acme"))));
+        }
+        now.set(60_000);
+        log.failure("no token", new IllegalArgumentException("invalid header value: \"Bearer secret-token\n\""));
+        assertEquals(List.of(
+                "Matura: no token: java.io.IOException: maturad answered 500 for /internal/v1/token-context",
+                "Matura: no token: java.lang.IllegalArgumentException: invalid header value: \"Bearer *** (and 2 more "
+                        + "failures since the last message)"), lines);
+        assertEquals("java.net.ConnectException", RateLimitedLog.describe(new java.net.ConnectException()));
+    }
+
+    @Test
+    void aTokenThatNoRequestCanCarryIsNamedNotQuoted() {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> new MaturaClient("http://127.0.0.1:1", "secret-token\n", Duration.ZERO, Clock.systemUTC()));
+        assertTrue(e.getMessage().contains("MATURA_INTERNAL_TOKEN"), e.getMessage());
+        assertFalse(e.getMessage().contains("secret"), e.getMessage());
     }
 
     @Test

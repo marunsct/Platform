@@ -136,3 +136,11 @@ func (s *Store) RecordSignIn(ctx context.Context, e SignInEvent, targets []uuid.
 	}
 	return written, nil
 }
+
+// RecordSignInLoss writes to the installation log that count sign-in events Keycloak saw never reached maturad, so
+// that a gap in the organisations' logs can be told from quiet.
+func (s *Store) RecordSignInLoss(ctx context.Context, count int64) error {
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return audit(ctx, tx, uuid.Nil, "signin.events_lost", "installation/sign-in-events", map[string]any{"count": count})
+	})
+}

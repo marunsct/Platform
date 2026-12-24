@@ -2,6 +2,7 @@
 package dev.matura.keycloak;
 
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.jboss.logging.Logger;
 import org.keycloak.Config;
 import org.keycloak.authentication.FormAction;
 import org.keycloak.authentication.FormActionFactory;
@@ -27,6 +28,8 @@ public class MaturaSsoRegistration implements FormAction, FormActionFactory {
 
     public static final String ID = "matura-sso-registration";
 
+    private static final RateLimitedLog FAILURES = new RateLimitedLog(Logger.getLogger(MaturaSsoRegistration.class));
+
     @Override
     public void validate(ValidationContext context) {
         MultivaluedMap<String, String> form = context.getHttpRequest().getDecodedFormParameters();
@@ -42,6 +45,7 @@ public class MaturaSsoRegistration implements FormAction, FormActionFactory {
                 refusal = answer.detail();
             }
         } catch (Exception e) {
+            FAILURES.failure("a sign-up was refused, because maturad could not be asked about it", e);
             refusal = "Sign-up is unavailable right now. Try again in a minute.";
         }
         if (refusal == null) {

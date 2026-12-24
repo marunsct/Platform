@@ -26,6 +26,10 @@ const (
 	DefaultPause      = 50 * time.Millisecond
 	DefaultRetries    = 5
 	DefaultRetryPause = time.Second
+
+	// turnBatches is how many batches of one table a turn that goes on with a deletion deletes at most, and so how
+	// far it counts the table (countTurn). With DefaultPause between them, no turn of maturad gets there.
+	turnBatches = 1000
 )
 
 // Deleting is the caller's statement that the organisation is being deleted: in maturad, that the organisation is
@@ -41,8 +45,9 @@ func ConfirmDeleting(tenant uuid.UUID) Deleting { return Deleting{tenant: tenant
 var (
 	ErrNotConfirmed = errors.New("datamap: no confirmation that this organisation is being deleted")
 	ErrBusy         = errors.New("datamap: another deletion of this organisation in this database is running")
-	// ErrUnfinished is a deletion whose time budget (Options.Budget) ended between two batches: result running.
-	ErrUnfinished = errors.New("datamap: the time budget ended between two batches; run the deletion again to go on")
+	// ErrUnfinished is a deletion whose time budget (Options.Budget) ended between two batches, or whose turn deleted
+	// as many rows of a table as it counted (countTurn): result running.
+	ErrUnfinished = errors.New("datamap: the turn ended between two batches; run the deletion again to go on")
 	// ErrRowsRemain is a deletion after which the organisation's rows are still counted.
 	ErrRowsRemain = errors.New("datamap: rows remain after the deletion")
 	// ErrUnproven is a deletion after which nothing showed that the login sees the rows it counted as zero.
@@ -171,7 +176,13 @@ func (p *Plan) deleteRun(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o O
 
 	// the count before: the dry run's answer, the count guard's measure, and the proof afterwards
 	before := fresh.newReport(KindPlan, tenant, o)
-	if err := fresh.count(ctx, c, tenant, limits, budget{}, &before); err != nil {
+	part := map[string]int64{} // tables counted only in part
+	if dry {
+		err = fresh.count(ctx, c, tenant, limits, budget{}, &before)
+	} else {
+		part, err = fresh.countTurn(ctx, c, tenant, limits, o, size, &before)
+	}
+	if err != nil {
 		r.Tables, r.Shared, r.Contract = before.Tables, before.Shared, before.Contract
 		e := before.Error
 		if e == nil {
@@ -200,8 +211,14 @@ func (p *Plan) deleteRun(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o O
 	for i := range fresh.Tables {
 		tr := &r.Tables[i]
 		start := time.Now()
-		// the guard's measure is what the count before found to delete: the kept rows are not part of it
-		err := d.drain(ctx, fresh.Tables[i].del, false, tr.Counted-tr.Kept, &tr.Deleted, nil, &tr.Batches)
+		// the guard's measure is what the count before found to delete: the kept rows are not part of it. Of a table
+		// counted in part it is the rows that count saw, and the turn ends when they are deleted
+		counted := tr.Counted - tr.Kept
+		if n, ok := part[tr.Table]; ok {
+			counted, d.most = n, n
+		}
+		err := d.drain(ctx, fresh.Tables[i].del, false, counted, &tr.Deleted, nil, &tr.Batches)
+		d.most = 0
 		tr.MS = time.Since(start).Milliseconds()
 		if err != nil {
 			return d.stopped(ctx, tr.Table, err)
@@ -293,6 +310,45 @@ func (p *Plan) deleteRun(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o O
 	return r, fmt.Errorf("datamap: the count after the deletion says %s", chk.Result)
 }
 
+// countTurn is the count before of a deletion. A run with a time budget that goes on with a deletion (Options.Before
+// holds an earlier count of a table's rows, under the same policies) counts such a table only as far as one turn
+// deletes, turnBatches batches, so that a large organisation is not counted in full in every turn. Where the count
+// got to the end it is exact. Where it did not, the table is in the answer with the rows the count saw, which is all
+// that this run may delete of it: the count guard never relies on the earlier count, which only says, in the report,
+// about how many rows are left. A table with a keep rule is counted in full.
+func (p *Plan) countTurn(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, limits, o Options, size int,
+	r *Report) (map[string]int64, error) {
+	turn := *p
+	turn.Tables = slices.Clone(p.Tables)
+	most := int64(size) * turnBatches
+	short := map[string]bool{}
+	for i := range turn.Tables {
+		t := &turn.Tables[i]
+		b, ok := o.Before[t.Name]
+		if !ok || o.Budget <= 0 || b.Counted <= 0 || b.NotCounted || t.entry.Keep != nil ||
+			(t.RLSSubject && b.Policies != t.policies) || (!t.RLSSubject && b.Policies != "") {
+			continue
+		}
+		t.count = countToStmt(t.chain, p.m.Tenant.Type, most+1)
+		short[t.Name] = true
+	}
+	if err := turn.count(ctx, c, tenant, limits, budget{}, r); err != nil {
+		return nil, err
+	}
+	part := map[string]int64{}
+	for i := range r.Tables {
+		tr := &r.Tables[i]
+		if !short[tr.Table] || tr.Counted <= most {
+			continue
+		}
+		part[tr.Table] = most
+		b := o.Before[tr.Table]
+		tr.Counted = max(tr.Counted, b.Counted-b.Kept-b.Deleted)
+		tr.Remaining = tr.Counted
+	}
+	return part, nil
+}
+
 // remainingTables names the tables with rows left and their counts.
 func remainingTables(r Report) string {
 	var out []string
@@ -369,6 +425,10 @@ type drainer struct {
 	b    budget
 	r    *Report
 
+	// most, when not zero, is how many rows of the table the run may delete: it ends as unfinished before a batch
+	// that could pass it
+	most int64
+
 	// person is the person an erasure names (W11); empty for a deletion, whose statements name nobody
 	person string
 }
@@ -384,7 +444,7 @@ func (d *drainer) drain(ctx context.Context, s stmt, two bool, counted int64, de
 		pause = DefaultPause
 	}
 	for {
-		if d.b.over() {
+		if d.b.over() || (d.most > 0 && *deleted+int64(d.size) > d.most) {
 			return ErrUnfinished
 		}
 		if err := ctx.Err(); err != nil {

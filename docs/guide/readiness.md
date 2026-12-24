@@ -187,7 +187,7 @@ maturad, which only a database superuser or the owner role can do.
 
 Passes when no app webhook endpoint is in the `failing` or `failed` state; not applicable without endpoints
 ([runbooks](alerts.md#maturawebhooksfailed)). The evidence also
-counts events dropped after 24 hours (apps catch up from the change feed). Not mapped: it is operational.
+counts events dropped after their retry time (apps catch up from the change feed). Not mapped: it is operational.
 
 ### install-restore-test
 

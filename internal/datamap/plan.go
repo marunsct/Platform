@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -55,12 +56,21 @@ const (
 	// FindCascade is a foreign key that cascades, or sets null or a default, from a table that is not the
 	// organisation's by the declared link: deleting a row could change a row of another organisation (W5).
 	FindCascade = "cascade"
+	// FindKeepBlocksParent is a foreign key without an action on delete from a table whose map entry has keep, to a
+	// table the deletion removes rows of: the kept rows would stop the deletion of the rows they point at.
+	FindKeepBlocksParent = "keep-blocks-parent"
+	// FindPartsDiffer is a table that inherits from a mapped one and that the map gives another rule (another keep rule,
+	// or shared), or does not see: a statement on the mapped table reaches its rows too.
+	FindPartsDiffer = "parts-differ"
 	// Erasing a person (W11): what stops it, and the rows that name a person and that the map does not mark.
 	FindPeopleNotUnique = "people-not-unique"
 	FindClearNotNull    = "clear-not-null"
 	FindClearKey        = "clear-key"
 	FindEraseCascade    = "erase-cascade"
-	FindPersonUnmarked  = "person-unmarked"
+	// FindEraseBlocked is a foreign key without an action on delete into a table erased by deleting, from rows the
+	// same erasure does not delete first: they would stop it.
+	FindEraseBlocked   = "erase-blocked"
+	FindPersonUnmarked = "person-unmarked"
 	// FindPersonUnknown is a finding of an erase report, not of a plan: the app's table of people holds no row for the
 	// person, so nothing could be looked for by the app's id of them (noted).
 	FindPersonUnknown = "person-unknown"
@@ -176,6 +186,7 @@ type link struct {
 	column            string
 	parentColumn      string // FormParent: the parent's column that column names
 	before, separator string // FormPrefix
+	parts             bool   // the table's rows lie in several relations (relation.spread)
 }
 
 // Map is the normalised map the plan was compiled from.
@@ -405,6 +416,7 @@ func (p *Plan) compile() {
 			Statement: st.SQL, count: st, exists: sharedProveStmt(schema, table, s.Column, m.Tenant.Type)})
 	}
 	p.cascades(entries)
+	p.parts(entries)
 	if m.HasPerson() {
 		p.compileErase(entries)
 	}
@@ -602,6 +614,9 @@ func (p *Plan) chain(t Table, entries map[string]Table, bad map[string]bool) ([]
 		l := link{schema: schema, table: table, form: cur.Form(), column: cur.Column, parentColumn: cur.ParentColumn}
 		if cur.StartsWith != nil {
 			l.before, l.separator = cur.StartsWith.Before, cur.StartsWith.Separator
+		}
+		if p.cat != nil && p.cat.relations[cur.Name] != nil { // RLS writes its statements without a database
+			l.parts = p.cat.relations[cur.Name].spread()
 		}
 		out = append(out, l)
 		if cur.Parent == "" {
@@ -828,6 +843,64 @@ func (p *Plan) deletePrivileges(entries map[string]Table) {
 	}
 }
 
+// parts finds what a statement on a mapped table, or on a marked shared one, reaches in its partitions and in the
+// tables that inherit from it beyond what the map says of that table: a foreign key with an action on delete that
+// points at one part alone, which the catalogue shows for the part and not for the table; and a part that the map gives
+// a rule of its own (another entry, or shared), or an inheriting table in a schema the map does not name. They stop
+// deleting, and erasing a person where the table is marked.
+func (p *Plan) parts(entries map[string]Table) {
+	shared := map[string]Shared{}
+	for _, s := range p.m.Shared {
+		shared[s.Name] = s
+	}
+	actions := map[string]string{"c": "cascades", "n": "sets null", "d": "sets a default"}
+	find := func(code, table, detail string, deleting, erasing bool) {
+		f := Finding{Code: code, Table: table, Detail: detail, Counting: EffectNoted, Deleting: EffectNoted}
+		if deleting {
+			f.Deleting = EffectFails
+		}
+		if erasing {
+			f.Erasing = EffectFails
+		}
+		if deleting || erasing {
+			p.find(f)
+		}
+	}
+	for name, r := range p.cat.relations {
+		t, mapped := entries[name]
+		person := t.Person
+		if !mapped {
+			person = shared[name].Person // nil for a table the map does not mark, or does not list
+		}
+		if !r.isTable() || (!mapped && person == nil) {
+			continue
+		}
+		for _, fk := range r.partKeys {
+			find(FindCascade, joinTable(fk.fromSchema, fk.fromTable), fmt.Sprintf("constraint %s to a part of %s %s on "+
+				"delete: it could change rows the map does not tie to the organisation", fk.name, name,
+				actions[fk.onDelete]), mapped, person != nil)
+		}
+		for _, pt := range r.parts {
+			partName := joinTable(pt.schema, pt.name)
+			own, isMapped := entries[partName]
+			_, isShared := shared[partName]
+			detail := fmt.Sprintf("its rows are rows of %s too, and the map does not give both the same rule", name)
+			switch {
+			case isMapped && mapped:
+				same := own.Column == t.Column && own.Parent == t.Parent && own.ParentColumn == t.ParentColumn &&
+					reflect.DeepEqual(own.StartsWith, t.StartsWith) && reflect.DeepEqual(own.Keep, t.Keep)
+				find(FindPartsDiffer, partName, detail, !same,
+					person != nil && (!same || !reflect.DeepEqual(own.Person, person)))
+			case isMapped || isShared:
+				find(FindPartsDiffer, partName, detail, mapped, person != nil)
+			case !pt.partition && p.cat.relations[partName] == nil:
+				find(FindPartsDiffer, partName, fmt.Sprintf("it inherits from %s, in a schema the map does not name", name),
+					mapped, person != nil)
+			}
+		}
+	}
+}
+
 // deletedContract are the contract tables a deletion removes rows of.
 func (p *Plan) deletedContract() map[string]bool {
 	out := map[string]bool{}
@@ -843,8 +916,10 @@ func (p *Plan) deletedContract() map[string]bool {
 // the organisation (W5): between two mapped tables other than the declared link of the referencing one, or from any
 // other table into a contract table the deletion removes rows of, whose action cascades or sets null or a default.
 // Postgres runs those actions as the referencing table's owner, outside row-level security, and the deletion's counts
-// do not see them. Between two mapped tables a guard is kept, which a deletion runs before it deletes anything; where
-// row-level security hides the referencing table's rows from the login, no guard could see them and deleting fails.
+// do not see them. A key of any action from a table whose entry has keep stops deleting: the kept rows would stop the
+// deletion, or be deleted or changed by it. Between two mapped tables a guard is kept, which a deletion runs before it
+// deletes anything; where row-level security hides the referencing table's rows from the login, no guard could see them
+// and deleting fails.
 func (p *Plan) cascades(entries map[string]Table) {
 	chains := map[string][]link{}
 	for _, t := range p.Tables {
@@ -855,15 +930,20 @@ func (p *Plan) cascades(entries map[string]Table) {
 	contract := p.deletedContract()
 	actions := map[string]string{"c": "cascades", "n": "sets null", "d": "sets a default"}
 	for _, fk := range p.cat.foreignKeys {
-		action, ok := actions[fk.onDelete]
-		if !ok {
-			continue
-		}
 		from, to := p.cat.byOID[fk.from], p.cat.byOID[fk.to]
 		if to == nil {
 			continue
 		}
 		toName, fromName := joinTable(to.schema, to.name), joinTable(fk.fromSchema, fk.fromTable)
+		action, ok := actions[fk.onDelete]
+		if !ok {
+			if _, mappedTo := entries[toName]; mappedTo && entries[fromName].Keep != nil {
+				p.find(Finding{Code: FindKeepBlocksParent, Table: fromName, Detail: fmt.Sprintf("constraint %s to %s has "+
+					"no action on delete: the rows keep leaves in this table would stop the deletion of the rows they "+
+					"point at", fk.name, toName), Counting: EffectNoted, Deleting: EffectFails})
+			}
+			continue
+		}
 		detail := fmt.Sprintf("constraint %s to %s %s on delete", fk.name, toName, action)
 		if contract[toName] {
 			fromContract := from != nil && from.schema == p.m.Schema && slices.Contains(contractTables, from.name)
@@ -886,11 +966,15 @@ func (p *Plan) cascades(entries map[string]Table) {
 		if _, mappedTo := entries[toName]; !mappedTo || !mappedFrom || from == nil {
 			continue // a key from outside the map is foreign-key-from-outside
 		}
-		if child.Keep != nil && fk.onDelete == "c" {
-			// whatever the link: the rows keep leaves would be deleted by the database with the rows they point at,
-			// and the count after would call that deleted (W5 review)
+		if child.Keep != nil {
+			// whatever the link: the rows keep leaves would be deleted by the database with the rows they point at, or
+			// changed, and the count after would call that deleted (W5 review)
+			what := "changed when the rows they point at are deleted"
+			if fk.onDelete == "c" {
+				what = "deleted with the rows they point at"
+			}
 			p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + ": the rows keep leaves in this table " +
-				"would be deleted with the rows they point at", Counting: EffectNoted, Deleting: EffectFails})
+				"would be " + what, Counting: EffectNoted, Deleting: EffectFails})
 			continue
 		}
 		if child.Parent == toName {

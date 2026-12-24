@@ -394,7 +394,9 @@ used, so no string can carry a second statement.
 | `foreign-key-from-outside` | A table that is not in `tables` has a foreign key to one that is | noted | fails: deleting would be refused by the database, or would cascade into a table the map does not name |
 | `cycle` | The order (4.3) has a cycle | noted | fails, naming the tables. Such an app uses `delete.by: app` |
 | `no-index` | The `column` of an entry starts no index | warning | warning: each batch reads the whole table |
-| `no-primary-key` | A table of `tables` has neither a primary key nor a unique index on columns that are not null | noted | the table is batched by `ctid`, and the delete login needs `SELECT` on the whole table (4.6) |
+| `no-primary-key` | A table of `tables` has neither a primary key nor a unique index on columns that are not null | noted | the table is batched by `ctid` (with `tableoid` when it is partitioned or inherited from), and the delete login needs `SELECT` on the whole table (4.6) |
+| `keep-blocks-parent` | A table with a `keep` rule has a foreign key without an action on delete to a table of `tables` | noted | fails: the kept rows would stop the deletion of the rows they point at |
+| `parts-differ` | A table that inherits from a mapped one, or a partition named by itself, has another rule in the map, is `shared`, or lies in a schema the map does not name | noted | fails: a statement on the one reaches the rows of the other |
 
 A plan is compiled at the start of every run and never stored: the catalogue is the truth of that moment.
 

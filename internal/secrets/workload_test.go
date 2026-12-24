@@ -44,9 +44,8 @@ func env(m map[string]string) func(string) string { return func(k string) string
 
 // quickRetries shortens the pauses between attempts.
 func quickRetries(t *testing.T) {
-	was := retryDelays
-	retryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { retryDelays = was })
+	t.Cleanup(func() { testDelays.Store(nil) })
+	testDelays.Store(&[]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond})
 }
 
 // kmsStub answers AWS KMS Encrypt after failing with the statuses given, and records each attempt.
@@ -157,7 +156,7 @@ func TestKeyServiceNoAnswer(t *testing.T) {
 	if _, err := k.Wrap(context.Background(), []byte("k"), nil); err != nil || n != 2 {
 		t.Fatalf("%d attempts, %v", n, err)
 	}
-	retryDelays = []time.Duration{time.Hour}
+	testDelays.Store(&[]time.Duration{time.Hour})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	stub := &kmsStub{fail: []int{503, 503}}
@@ -223,7 +222,12 @@ func TestAWSWebIdentity(t *testing.T) {
 	write(t, file, "jwt-two")
 	c.add(54 * time.Minute)
 	wrap("AKID1", "session1") // still kept
-	c.add(2 * time.Minute)    // within five minutes of the expiry
+	c.add(2 * time.Minute)    // within five minutes of the expiry: still used, and the next ones are fetched meanwhile
+	wrap("AKID1", "session1")
+	eventually(t, "the next credentials", func() bool {
+		got, err := src.Credentials(context.Background())
+		return err == nil && got.AccessKeyID == "AKID2"
+	})
 	wrap("AKID2", "session2")
 	if len(tokens) != 2 || tokens[0] != "jwt-one" || tokens[1] != "jwt-two" {
 		t.Fatalf("tokens sent: %q", tokens)
@@ -266,7 +270,11 @@ func TestAWSContainerCredentials(t *testing.T) {
 	get("AKID1")
 	write(t, file, "pod-two")
 	c.add(56 * time.Minute)
-	get("AKID2")
+	get("AKID1") // still valid, and the next ones are fetched meanwhile
+	eventually(t, "the next credentials", func() bool {
+		got, err := src.Credentials(context.Background())
+		return err == nil && got.AccessKeyID == "AKID2"
+	})
 	if want := []string{"GET /v1/credentials pod-one", "GET /v1/credentials pod-two"}; fmt.Sprint(sent) != fmt.Sprint(want) {
 		t.Fatalf("requests: %q", sent)
 	}
@@ -326,7 +334,11 @@ func TestAzureWorkloadIdentity(t *testing.T) {
 	c.add(58 * time.Minute)
 	get("aad1")
 	c.add(90 * time.Second)
-	get("aad2")
+	get("aad1") // still valid, and the next one is fetched meanwhile
+	eventually(t, "the next token", func() bool {
+		got, err := ts.Token(context.Background())
+		return err == nil && got == "aad2"
+	})
 	if fmt.Sprint(assertions) != "[sa-one sa-two]" {
 		t.Fatalf("assertions: %q", assertions)
 	}
@@ -444,6 +456,13 @@ func TestTransitKubernetesAuth(t *testing.T) {
 	c.add(8 * time.Minute)
 	wrap(1)
 	c.add(90 * time.Second)
+	if tok, err := k.token(context.Background()); err != nil || tok != "hvs.1" { // the lease has 30 s left
+		t.Fatalf("in the lease's last minute: %q %v", tok, err)
+	}
+	eventually(t, "the next login", func() bool {
+		tok, err := k.token(context.Background())
+		return err == nil && tok == "hvs.2"
+	})
 	wrap(2)
 	if fmt.Sprint(v.logins) != "[sa-one sa-two]" {
 		t.Fatalf("logins: %q", v.logins)

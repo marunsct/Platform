@@ -17,6 +17,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
+  and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
+  ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
 - **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
   after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
   their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
@@ -275,6 +278,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
+  that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
+  `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
+  `GET /v1/me/consent-request` names each app's `slug`. The flat `permissions` list still means the same names in every
+  app, and consents given before keep exactly that meaning; people who want to tell apps apart allow the agent again.
+- **Deleting an organisation removes more.** When its deletion finishes, its agents and service accounts become deleted
+  and their clients, with their secrets, are removed from Keycloak; its sign-up links and audit destinations are
+  deleted. Organisations deleted earlier are cleaned up the same way within an hour of the upgrade.
+- **A webhook endpoint counts as failing after five minutes without a delivery**, in the portal, the readiness report and
+  `matura_webhooks_failing`; before, only after an event was dropped, a day later. An event answered with 400, 404, 410
+  or 422 is skipped after one hour instead of 24; `MATURA_WEBHOOK_GIVE_UP` sets the time for other failures.
+- **The webhook test call follows `MATURA_OUTBOUND_ALLOW`** and tells operator tokens the class of an error (`status`,
+  `refused`, `timeout`, `tls`, `unreachable`) instead of its text.
 - **Invitations have limits per organisation:** 200 a day made or resent, 50 until the organisation has verified an
   email domain, and 500 open at once. Past one, the answer is 402 `plan-limit` (`limit` `invitations_per_day` or
   `pending_invitations`; an error per row in a bulk upload) and says what the admin can do. Settings
@@ -509,6 +525,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   are refused for the map or fail are in the organisation's audit log as `app.data.export_refused`.
 - `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
   the tables.
+- **Matura's Keycloak image checks its settings at start** and may refuse one it started with before: see
+  [the upgrade guide](docs/guide/upgrade.md#the-keycloak-image-checks-its-settings-no-migration) first.
 
 - **Performance on large installations.** A person's export of their data, adding someone by address, sign-in through an
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
@@ -522,6 +540,17 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The operator's search for organisations and people takes `%` and `_` as they are, not as wildcards.
 - A batch of usage events that crosses the 80% and 100% thresholds of several meters announces them by meter name and
   time, not in the order of the batch, and two batches at once no longer end in a 500 for one of them.
+- **Data maps: more findings refuse a run before it writes.** A `keep` rule on a table that points, by a foreign
+  key, at rows a deletion removes stops the deletion's plan (`keep-blocks-parent`, or `cascade` when the key sets null or
+  a default); a key without an action into a table erased by deleting, from rows the erasure does not delete first,
+  stops the erasure's plan (`erase-blocked`). A foreign key that cascades, or sets null or a default, into one partition
+  of a table (`cascade`), and a table that inherits from a mapped one under another rule (`parts-differ`), stop both. Run `matura data delete --dry-run` for maps with `keep`
+  ([guide](docs/guide/data-map.md#7-findings)).
+- **The test of a registered database login** also looks at the tables the map lists as `shared` and at Matura's
+  contract tables: a check or export login that can write there, and any login that owns them or can insert or truncate
+  there, is refused at its next test or job.
+- A deletion by Matura or the agent that goes on over several turns counts large tables in full only in its first and
+  last turn.
 
 ### Security
 
@@ -637,6 +666,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
 - An app data export now needs the approved data map, as deletion does, and is refused when Matura cannot show that the
   export login reads the organisation's rows.
+- Matura's Keycloak image starts only with an internal token of 32 characters or more, and imports a realm only with a
+  `MATURA_PUBLIC_URL` that is `https://` and a host, and with TLS for mail. The realm file asks for STARTTLS unless
+  `MATURA_KEYCLOAK_SMTP_STARTTLS` says otherwise. Plain http and mail without TLS stay possible in development.
+- No client of the shipped realm takes a password at the token endpoint, Keycloak's `admin-cli` in that realm included;
+  `keycloak/update_realm.py --apply` sets the same in an existing realm.
+- Errors of key services quote at most 512 bytes of the answer, on one line, and tokens from a cloud's metadata service
+  are asked for without the process's HTTP proxy.
 
 ### Fixed
 
@@ -765,6 +801,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
 - The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
   as a login's purpose, and says what Matura does with the delete login.
+- **Sign-in events reach the audit log after an outage of maturad.** Keycloak's listener keeps them for ten minutes and
+  sends them again, in batches, with sign-ins and sign-outs ahead of failed sign-ins. What is lost all the same is
+  recorded as `signin.events_lost` in the installation log and counted in `matura_signin_events_lost_total`.
+- **Keycloak's log says why sign-ins fail** when the Matura extension cannot ask maturad (once a minute, at `ERROR`), and
+  maturad warns at start when it runs without `MATURA_INTERNAL_TOKEN` outside development.
+- Sealing and opening secrets no longer waits for new credentials of the key service while those held are still valid.
+- Deletions and erasures by a data map work on partitioned tables, and tables others inherit from, that have no key.
 
 ### Added
 

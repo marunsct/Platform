@@ -845,6 +845,58 @@ a large installation.
 `matura_database_up` now says only whether the database answers. If you use alert rules of your own, add one on
 `matura_metrics_query_ok` == 0, as the chart's `MaturaQueueMetricsMissing` does.
 
+## The Keycloak image checks its settings (no migration)
+
+Matura's Keycloak image of this release refuses to start where it would have started before. The chart outside
+`env=development` meets every rule unless its `publicURL` has a path; look at your own manifests, and at a chart with
+`env=development`:
+
+| Rule | What to do |
+|---|---|
+| `start` and `start-dev` need `MATURA_INTERNAL_TOKEN` of at least 32 characters | Set the token maturad has |
+| With `--import-realm`, `MATURA_PUBLIC_URL` is `https://` and a host, with a port if need be. Slashes at the end are dropped; a path, a query or `http://` is refused | Correct it. `http://` is allowed in a development installation |
+| With `--import-realm`, mail to a server that is not on a loopback address needs `MATURA_KEYCLOAK_SMTP_STARTTLS` or `MATURA_KEYCLOAK_SMTP_SSL`. STARTTLS is the default now | Set one of them. Mail without TLS is allowed in a development installation |
+
+A development installation is one that runs `start-dev`, has `MATURA_ENV=development` in Keycloak's environment, or
+whose `KC_HOSTNAME` starts with `http://`. The chart passes its `env` to Keycloak.
+
+Upgrade maturad first, then the Keycloak image. In the other order nothing is lost: the new listener sends an older
+maturad one sign-in event at a time.
+
+Keycloak imports a realm once, so an existing realm changes in two steps of yours:
+
+1. **`admin-cli`.** Run `keycloak/update_realm.py --apply` ([how](kubernetes.md#updating-an-existing-realm)); it switches
+   off the password grant of that client in Matura's realm. A script of yours that signs in to this realm with
+   `admin-cli` needs [a client of its own](kubernetes.md#scripts-and-ci) first. The master realm, and so Keycloak's own
+   administration, is not touched.
+2. **Mail.** Look at Realm settings → Email in the admin console: a realm imported without the chart has STARTTLS off
+   unless you set it. Turn it on there, or run [the command](kubernetes.md#mail-settings-of-an-existing-realm).
+
+**Rolling back** needs no restore.
+
+## Consent per app, a complete clean-up and webhook health: migration 0110
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0110 | A nullable column on `agent_consent` (`app_permissions`) and an index on deleted agents whose client is still in Keycloak | A brief lock on both tables; no table is rewritten |
+
+- **Consents given before** keep applying as they were given: one list, the same in every app. Nobody has to approve an
+  agent again; people who want to allow something in one app only open the consent screen once more.
+- **During a rolling upgrade** an older maturad reads a consent given app by app as one that allows nothing, so the
+  agent's tokens for that person carry no permissions there until the upgrade is complete. After **rolling back** the
+  same holds until the person approves the agent again.
+- **Organisations deleted earlier are cleaned up** by the purger within an hour: their agents become deleted and the
+  agents' clients are removed from Keycloak, 100 a minute; their sign-up links and audit destinations are deleted. This
+  cannot be undone by rolling back.
+- **Webhook endpoints show as failing after five minutes** without a delivery, not after a day: expect
+  `MaturaWebhooksFailing` and the readiness control `install-webhooks` to report broken receivers sooner. An event that
+  a receiver answers with 400, 404, 410 or 422 is skipped after one hour; it stays in the change feed.
+  `MATURA_WEBHOOK_GIVE_UP` (default `24h`) sets the time for every other failure.
+- **The test call of a webhook** now reaches public addresses only. For receivers at private addresses add them to
+  `MATURA_OUTBOUND_ALLOW` if you use the test; deliveries do not need it.
+- Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
+  agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

@@ -24,7 +24,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/outbound"
@@ -69,22 +72,56 @@ func (e *ProviderError) transient() bool {
 // retryDelays are the pauses before each further attempt at a call that got no answer or was asked to come back.
 var retryDelays = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond, 1600 * time.Millisecond}
 
+// testDelays replaces retryDelays in tests; a refresh in the background may read it while a test sets it.
+var testDelays atomic.Pointer[[]time.Duration]
+
 // retried makes attempt, and makes it again while it fails transiently, up to len(retryDelays) more times with a
 // jittered pause before each, within ctx. attempt builds its request anew every time.
 func retried(ctx context.Context, attempt func() error) error {
+	delays := retryDelays
+	if d := testDelays.Load(); d != nil {
+		delays = *d
+	}
 	for i := 0; ; i++ {
 		err := attempt()
 		var pe *ProviderError
-		if err == nil || i >= len(retryDelays) || ctx.Err() != nil || !errors.As(err, &pe) || !pe.transient() {
+		if err == nil || i >= len(delays) || ctx.Err() != nil || !errors.As(err, &pe) || !pe.transient() {
 			return err
 		}
-		pause := retryDelays[i]/2 + rand.N(retryDelays[i]) // half to one and a half times, so that replicas spread
+		pause := delays[i]/2 + rand.N(delays[i]) // half to one and a half times, so that replicas spread
 		select {
 		case <-ctx.Done():
 			return err
 		case <-time.After(pause):
 		}
 	}
+}
+
+// maxErrorText is how much of a failed answer an error quotes, in bytes: the server may be an organisation's own, and
+// the error goes into the installation's log.
+const maxErrorText = 512
+
+// brief is text of a key service's as an error quotes it: its start, on one line, and how much was left out.
+func brief(text []byte) string {
+	text = bytes.TrimSpace(text)
+	cut := 0
+	if len(text) > maxErrorText {
+		end := maxErrorText
+		for end > maxErrorText-utf8.UTFMax && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		cut, text = len(text)-end, text[:end]
+	}
+	s := strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, string(text))
+	if cut > 0 {
+		s = fmt.Sprintf("%s… (%d bytes cut)", s, cut)
+	}
+	return s
 }
 
 // send makes one request and returns the body of a successful answer.
@@ -99,7 +136,7 @@ func send(ctx context.Context, c *http.Client, provider string, req *http.Reques
 			stats.Outbound(stats.KMS, "error", time.Since(start))
 			stats.KeyServiceError(provider)
 		}
-		return nil, 0, &ProviderError{Provider: provider, Body: err.Error(), unanswered: true}
+		return nil, 0, &ProviderError{Provider: provider, Body: brief([]byte(err.Error())), unanswered: true}
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -109,7 +146,7 @@ func send(ctx context.Context, c *http.Client, provider string, req *http.Reques
 	}
 	if res.StatusCode/100 != 2 {
 		return nil, res.StatusCode, &ProviderError{Provider: provider, Status: res.StatusCode,
-			Body: strings.TrimSpace(string(body))}
+			Body: brief(body)}
 	}
 	if err != nil {
 		return nil, res.StatusCode, &ProviderError{Provider: provider, Body: err.Error(), unanswered: true}
@@ -128,6 +165,17 @@ func callJSON(ctx context.Context, c *http.Client, provider string, req *http.Re
 	return nil
 }
 
+// nodeClient fetches credentials from an address of this machine or its node: never through a proxy, which would ask
+// for another machine's.
+func nodeClient(c *http.Client) *http.Client {
+	if c != nil {
+		return c
+	}
+	c = credentialClient(nil)
+	c.Transport = &http.Transport{DialContext: (&net.Dialer{}).DialContext, DisableKeepAlives: true}
+	return c
+}
+
 // credentialClient fetches credentials. It follows no redirect: the request carries a token that is an identity.
 func credentialClient(c *http.Client) *http.Client {
 	if c != nil {
@@ -136,38 +184,75 @@ func credentialClient(c *http.Client) *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, CheckRedirect: outbound.NoRedirect}
 }
 
-// tokenCache keeps one short-lived token and fetches the next shortly before it expires.
+// tokenCache keeps one short-lived token and fetches the next shortly before it expires. One fetch runs at a time, in
+// a goroutine of its own, so that no caller's lock or context holds up another.
 type tokenCache[T any] struct {
 	mu      sync.Mutex
 	value   T
 	held    bool
-	expires time.Time // zero: it does not expire
-	again   time.Time // after a failed fetch, the token still held is used until then without asking again
+	expires time.Time      // zero: it does not expire
+	again   time.Time      // after a failed fetch, the token still held is used until then without asking again
+	pending *tokenFetch[T] // the fetch under way, if any
 }
 
-// refreshPause is how long a token that is still valid is used after fetching the next one failed.
-const refreshPause = 10 * time.Second
+// tokenFetch is one fetch; value and err are set when done is closed.
+type tokenFetch[T any] struct {
+	done  chan struct{}
+	value T
+	err   error
+}
 
-// get returns the token held while more than margin of its life is left, else fetches one. A failed fetch is not an
-// error while the token held has not expired.
-func (c *tokenCache[T]) get(now time.Time, margin time.Duration, fetch func() (T, time.Time, error)) (T, error) {
+const (
+	// refreshPause is how long a token that is still valid is used after fetching the next one failed.
+	refreshPause = 10 * time.Second
+	// fetchLimit bounds one fetch, its further attempts included.
+	fetchLimit = 15 * time.Second
+)
+
+// get returns the token held while it is valid; with margin or less of its life left it also has the next one fetched
+// meanwhile. With none valid it waits for the fetch, as long as ctx allows. A failed fetch is not an error while the
+// token held has not expired.
+func (c *tokenCache[T]) get(ctx context.Context, now func() time.Time, margin time.Duration,
+	fetch func(context.Context) (T, time.Time, error)) (T, error) {
+	c.mu.Lock()
+	at := now()
+	valid := c.held && (c.expires.IsZero() || at.Before(c.expires))
+	value, f := c.value, c.pending
+	if f == nil && !(valid && (c.expires.IsZero() || c.expires.Sub(at) > margin || at.Before(c.again))) {
+		f = &tokenFetch[T]{done: make(chan struct{})}
+		c.pending = f
+		go c.run(context.WithoutCancel(ctx), f, now, fetch)
+	}
+	c.mu.Unlock()
+	if valid {
+		return value, nil
+	}
+	select {
+	case <-f.done:
+		return f.value, f.err
+	case <-ctx.Done():
+		var none T
+		return none, fmt.Errorf("waiting for a token: %w", ctx.Err())
+	}
+}
+
+// run makes one fetch and keeps what it gives.
+func (c *tokenCache[T]) run(ctx context.Context, f *tokenFetch[T], now func() time.Time,
+	fetch func(context.Context) (T, time.Time, error)) {
+	ctx, cancel := context.WithTimeout(ctx, fetchLimit)
+	defer cancel()
+	v, expires, err := fetch(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	valid := c.held && (c.expires.IsZero() || now.Before(c.expires))
-	if valid && (c.expires.IsZero() || c.expires.Sub(now) > margin || now.Before(c.again)) {
-		return c.value, nil
+	if err == nil {
+		f.value = v
+		c.value, c.held, c.expires, c.again = v, true, expires, time.Time{}
+	} else {
+		f.err = err
+		c.again = now().Add(refreshPause)
 	}
-	v, expires, err := fetch()
-	if err != nil {
-		if valid {
-			c.again = now.Add(refreshPause)
-			return c.value, nil
-		}
-		var none T
-		return none, err
-	}
-	c.value, c.held, c.expires, c.again = v, true, expires, time.Time{}
-	return v, nil
+	c.pending = nil
+	close(f.done)
 }
 
 // drop forgets the token held.
@@ -274,7 +359,7 @@ func (t *Transit) token(ctx context.Context) (string, error) {
 		defer t.mu.Unlock()
 		return orDefault(t.current, t.Token), nil
 	}
-	return t.login.get(t.now(), time.Minute, func() (string, time.Time, error) { return t.kubernetesLogin(ctx) })
+	return t.login.get(ctx, t.now, time.Minute, t.kubernetesLogin)
 }
 
 func (t *Transit) kubernetesLogin(ctx context.Context) (string, time.Time, error) {
@@ -463,7 +548,7 @@ func (s *AWSCredentialSource) Credentials(ctx context.Context) (AWSCredentials, 
 	if s.Now != nil {
 		now = s.Now
 	}
-	return s.cache.get(now(), credentialsMargin, func() (c AWSCredentials, expires time.Time, err error) {
+	return s.cache.get(ctx, now, credentialsMargin, func(ctx context.Context) (c AWSCredentials, expires time.Time, err error) {
 		err = retried(ctx, func() error {
 			c, expires, err = fetch(ctx, env)
 			return err
@@ -565,8 +650,8 @@ func (s *AWSCredentialSource) container(ctx context.Context,
 		req.Header.Set("Authorization", token)
 	}
 	client := credentialClient(s.Client)
-	if s.Client == nil && local { // never through a proxy: the address is this node's
-		client.Transport = &http.Transport{DialContext: (&net.Dialer{}).DialContext, DisableKeepAlives: true}
+	if local {
+		client = nodeClient(s.Client)
 	}
 	var out struct {
 		AccessKeyID     string `json:"AccessKeyId"`
@@ -725,11 +810,10 @@ func (t StaticToken) Token(context.Context) (string, error) { return string(t), 
 type MetadataToken struct {
 	URL    string
 	Header [2]string
-	Client *http.Client
+	Client *http.Client // nil: one that uses no proxy and follows no redirect
+	Now    func() time.Time
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	cache tokenCache[string]
 }
 
 // GoogleMetadataToken is the token of the VM's or pod's Google service account.
@@ -745,24 +829,28 @@ func AzureMetadataToken() *MetadataToken {
 }
 
 func (m *MetadataToken) Token(ctx context.Context) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.token != "" && time.Until(m.expires) > time.Minute {
-		return m.token, nil
+	now := time.Now
+	if m.Now != nil {
+		now = m.Now
 	}
-	var out oauthToken
-	if err := retried(ctx, func() error {
-		req, err := http.NewRequest(http.MethodGet, m.URL, nil)
-		if err != nil {
-			return err
+	return m.cache.get(ctx, now, time.Minute, func(ctx context.Context) (string, time.Time, error) {
+		var out oauthToken
+		asked := now()
+		if err := retried(ctx, func() error {
+			req, err := http.NewRequest(http.MethodGet, m.URL, nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set(m.Header[0], m.Header[1])
+			return callJSON(ctx, nodeClient(m.Client), "metadata", req, &out)
+		}); err != nil {
+			return "", time.Time{}, err
 		}
-		req.Header.Set(m.Header[0], m.Header[1])
-		return callJSON(ctx, m.Client, "metadata", req, &out)
-	}); err != nil {
-		return "", err
-	}
-	m.token, m.expires = out.AccessToken, time.Now().Add(out.lifetime())
-	return m.token, nil
+		if out.AccessToken == "" {
+			return "", time.Time{}, errors.New("metadata: no access token in the answer")
+		}
+		return out.AccessToken, asked.Add(out.lifetime()), nil
+	})
 }
 
 // oauthToken is a token endpoint's answer.
@@ -800,7 +888,7 @@ func (a *AzureWorkloadToken) Token(ctx context.Context) (string, error) {
 	if a.Now != nil {
 		now = a.Now
 	}
-	return a.cache.get(now(), time.Minute, func() (string, time.Time, error) {
+	return a.cache.get(ctx, now, time.Minute, func(ctx context.Context) (string, time.Time, error) {
 		assertion, err := readTokenFile("AZURE_FEDERATED_TOKEN_FILE", a.TokenFile)
 		if err != nil {
 			return "", time.Time{}, err

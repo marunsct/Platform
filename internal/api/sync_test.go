@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/events"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
@@ -181,7 +182,7 @@ func (rc *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // TestWebhooksDeliverInOrderAndCatchUp: events arrive signed and in order; a receiver that was down gets the
 // missed events once it is back.
 func TestWebhooksDeliverInOrderAndCatchUp(t *testing.T) {
-	srv, st, keys := setupFull(t)
+	srv, st, keys, _ := setupPool(t, func(s *api.Server) { s.SetOutbound(allowing(t, "127.0.0.1")) })
 	store.AllowHTTPWebhooks = true
 	t.Cleanup(func() { store.AllowHTTPWebhooks = false })
 	op := client{t: t, srv: srv, user: ids.New(), op: true}

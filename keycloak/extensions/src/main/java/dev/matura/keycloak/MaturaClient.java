@@ -95,6 +95,11 @@ public final class MaturaClient {
     }
 
     MaturaClient(String baseUrl, String token, Duration ttl, Clock clock, int sweepAbove) {
+        if (!token.chars().allMatch(c -> c >= ' ' && c < 0x7f)) {
+            // said here, because Java's HTTP client would quote the token in its exception
+            throw new IllegalStateException(
+                    "MATURA_INTERNAL_TOKEN holds a line break or another character that no request can carry");
+        }
         this.sweepAbove = sweepAbove;
         this.base = baseUrl.replaceAll("/+$", "");
         this.endpoint = URI.create(base + "/internal/v1/token-context");

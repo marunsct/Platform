@@ -40,6 +40,7 @@ public class MaturaSsoAuthenticator implements Authenticator {
     static final String DEFAULT_OPERATOR_ROLE = "matura-operator";
 
     private static final Logger LOG = Logger.getLogger(MaturaSsoAuthenticator.class);
+    private static final RateLimitedLog FAILURES = new RateLimitedLog(LOG);
 
     private final Supplier<MaturaClient> maturad;
 
@@ -85,6 +86,7 @@ public class MaturaSsoAuthenticator implements Authenticator {
             answer = maturad.get().ssoLogin(ctx.getIdentityProviderId(), email,
                     user == null ? null : user.getId(), name);
         } catch (Exception e) {
+            FAILURES.failure("a single sign-on was refused, because maturad could not be asked about it", e);
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
                     .setError("Sign-in is unavailable right now. Try again in a minute.")
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));

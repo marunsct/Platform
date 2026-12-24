@@ -30,6 +30,9 @@ What it does:
            whether events are kept at all is not changed.
   listener adds Matura's event listener "matura-events", which reports sign-ins, failed sign-ins and sign-outs to
            maturad's audit log, to the realm's event listeners. The listeners already there are kept.
+  cli      switches the password grant off for Keycloak's own client "admin-cli" of this realm (not the master realm's,
+           which administrators and this script use), so that no client of the realm takes a password at the token
+           endpoint unless you made one that does.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -60,6 +63,7 @@ HOME = "/portal/account"
 ADDED_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
                 "REMOVE_FEDERATED_IDENTITY_ERROR", "CODE_TO_TOKEN_ERROR"]
 LISTENER = "matura-events"
+CLI = "admin-cli"
 
 
 def q(alias):
@@ -183,9 +187,18 @@ def themes_offered(kc, url):
     return {t["name"] for t in info.get("themes", {}).get("login", [])}
 
 
-def console_client(kc):
-    found = kc.call("GET", "/clients?clientId=" + q(CONSOLE)) or []
+def client(kc, client_id):
+    found = kc.call("GET", "/clients?clientId=" + q(client_id)) or []
     return found[0] if found else None
+
+
+def console_client(kc):
+    return client(kc, CONSOLE)
+
+
+def cli_takes_passwords(kc):
+    """Whether the realm's admin-cli allows the password grant."""
+    return bool((client(kc, CLI) or {}).get("directAccessGrantsEnabled"))
 
 
 def consent_uris_missing(client):
@@ -318,6 +331,9 @@ def main():
     listener = listener_missing(kc)
     if listener:
         plan.todo(f'the realm\'s event listeners gain "{LISTENER}", which records sign-ins in maturad\'s audit log')
+    cli = cli_takes_passwords(kc)
+    if cli:
+        plan.todo(f'switching off the password grant of "{CLI}" in this realm (not in the master realm)')
 
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
@@ -364,6 +380,11 @@ def main():
         if LISTENER not in listeners:
             kc.call("PUT", "", {"realm": args.realm, "eventsListeners": listeners + [LISTENER]})
         print(f'done: the event listener "{LISTENER}"', flush=True)
+    if cli:
+        found = client(kc, CLI)  # read again just before writing: the whole client is sent back
+        found["directAccessGrantsEnabled"] = False
+        kc.call("PUT", f"/clients/{found['id']}", found)
+        print(f'done: the password grant of "{CLI}"', flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

@@ -2,6 +2,7 @@
 package dev.matura.keycloak;
 
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.AuthenticationFlowError;
 import org.keycloak.authentication.Authenticator;
@@ -19,6 +20,9 @@ import org.keycloak.models.UserModel;
  * fails ({@link SecondFactors#require}). If maturad cannot be reached, sign-in fails (closed).
  */
 public class MaturaMfaPolicyAuthenticator implements Authenticator {
+
+    private static final RateLimitedLog FAILURES =
+            new RateLimitedLog(Logger.getLogger(MaturaMfaPolicyAuthenticator.class));
 
     private final String enrolAction;
 
@@ -49,6 +53,8 @@ public class MaturaMfaPolicyAuthenticator implements Authenticator {
         try {
             required = policy.requiresSecondFactor(user.getId());
         } catch (Exception e) {
+            FAILURES.failure("a sign-in was refused, because maturad could not be asked whether it needs a second factor",
+                    e);
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
                     .setError("Sign-in is unavailable right now. Try again in a minute.")
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));

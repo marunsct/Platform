@@ -94,8 +94,12 @@ curl -s "$TOKEN_ENDPOINT" -d grant_type=urn:ietf:params:oauth:grant-type:token-e
 - **Consent.** Create the agent with `"consent": "required"` (or `PATCH` it later) and it gets a delegated token
   for Ana only after she approves it. Until then token requests fail with `consent_required`, whose description
   names the consent screen: send Ana to `<maturad>/agents/consent?client_id=<agent client id>`. There she sees what
-  the agent could do for her, can untick permissions and pick an expiry, and allows or refuses it. A narrowed
-  consent gives tokens with only those `perms` and no `roles`. She lists and withdraws her consents with
+  the agent could do for her in each app, can untick permissions and pick an expiry, and allows or refuses it. What
+  she unticks in one app stays allowed in another only if it is ticked there. A narrowed consent gives tokens with
+  only the `perms` she allowed in the token's app and no `roles`; an app with nothing ticked gets a token without
+  permissions. A page of your own sends the same as `POST /v1/me/consents`
+  `{"client_id": …, "apps": [{"app": "agentcanvas", "permissions": ["workflow.read"]}]}`, with the `slug` of each app
+  in `GET /v1/me/consent-request`; `permissions` in place of `apps` allows the same names in every app. She lists and withdraws her consents with
   `GET /v1/me/consents` and `DELETE /v1/me/consents/{id}`; admins see and withdraw them under
   `/v1/tenants/{tid}/agents/{id}/consents`. Withdrawing stops new tokens and revokes the ones the agent holds for
   her at once (technical specification §21). With `"consent": "implicit"` (the default) the admin who created the

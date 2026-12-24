@@ -44,7 +44,7 @@ jobs:
       - name: go.mod and go.sum are tidy
         run: go mod tidy -diff && (cd sdk/go && go mod tidy -diff)
       - run: go vet ./...
-      - run: go test -count=1 -race ./...
+      - run: go test -count=1 -race -timeout 25m ./...
 
   # what Matura does on the database servers operators register, on the Postgres versions it supports there, over
   # connections that need the password
@@ -79,7 +79,7 @@ jobs:
           connect postgres
           if connect wrong; then echo "the server accepts any password" >&2; exit 1; fi
       - name: Provisioner, placements and database servers
-        run: go test -count=1 -race ./internal/placement ./internal/api ./internal/store
+        run: go test -count=1 -race -timeout 25m ./internal/placement ./internal/api ./internal/store
 
   # the Valkey driver against the engines it supports (scripts/test-valkey.sh starts a server, a replicated pair and a
   # cluster of each on the runner's network)
@@ -114,7 +114,7 @@ jobs:
         env:
           MATURA_TEST_VALKEY_IMAGE: ${{ matrix.image }}
       - name: The Valkey driver and its API
-        run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api ./internal/conformance
+        run: go test -count=1 -race -timeout 25m -run Valkey ./internal/placement ./internal/api ./internal/conformance
 
   # the Go SDK, a module of its own, on every Go release it supports: the one its go.mod names, the oldest, and the
   # newest
@@ -139,7 +139,7 @@ jobs:
         run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
       - run: go vet ./...
         working-directory: sdk/go
-      - run: go test -count=1 -race ./...
+      - run: go test -count=1 -race -timeout 25m ./...
         working-directory: sdk/go
 
   portal:

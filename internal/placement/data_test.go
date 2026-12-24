@@ -733,6 +733,36 @@ func TestLoginTest(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// it can write to a table the map only lists as shared, or to one of Matura's contract tables: refused too
+	contract, err := os.ReadFile("../../docs/contract/sql/postgres.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.appDB.Exec(ctx, string(contract)); err != nil {
+		t.Fatal(err)
+	}
+	role := pgx.Identifier{e.role}.Sanitize()
+	if _, err := e.appDB.Exec(ctx, `GRANT SELECT ON ALL TABLES IN SCHEMA public TO `+role); err != nil {
+		t.Fatal(err)
+	}
+	if _, res, err = tester.Test(ctx, operator, e.app.Slug, "main", store.DataLoginCheck); err != nil || !res.OK {
+		t.Fatalf("a login that reads every table: %v %+v", err, res)
+	}
+	for _, g := range []struct{ priv, table, code string }{
+		{"UPDATE", "settings", "can-write"}, {"DELETE", "matura_user", "can-write"},
+		{"INSERT", "matura_membership", "can-insert"}, {"TRUNCATE", "settings", "can-truncate"}} {
+		if _, err := e.appDB.Exec(ctx, `GRANT `+g.priv+` ON `+g.table+` TO `+role); err != nil {
+			t.Fatal(err)
+		}
+		_, res, err = tester.Test(ctx, operator, e.app.Slug, "main", store.DataLoginCheck)
+		if err != nil || res.OK || !contains(res.Codes, g.code) {
+			t.Errorf("a login with %s on %s: %v %+v", g.priv, g.table, err, res)
+		}
+		if _, err := e.appDB.Exec(ctx, `REVOKE `+g.priv+` ON `+g.table+` FROM `+role); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// a wrong password
 	if _, err := e.st.PutDataLogin(ctx, operator, e.keys, e.app.Slug, "main", store.DataLoginCheck, e.owner,
 		store.NewDataLogin{Host: e.host, Port: e.port, Database: e.dbName, Username: e.role, Password: "wrong",

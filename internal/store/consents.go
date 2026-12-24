@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -14,35 +15,71 @@ import (
 )
 
 // Consent is a person's approval for an agent to act on their behalf (technical specification §20.5). Permissions
-// nil means everything both of them may do; otherwise the delegated token carries only these (and no roles).
+// nil means everything both of them may do; otherwise the delegated token carries only these (and no roles). With
+// Apps the person chose app by app: a token carries what the entry of its app says, nothing without one, and
+// Permissions only sums the entries up.
 type Consent struct {
-	ID          uuid.UUID  `json:"id"`
-	TenantID    uuid.UUID  `json:"tenant_id"`
-	AgentID     uuid.UUID  `json:"agent_id"`
-	UserID      uuid.UUID  `json:"user_id"`
-	Permissions []string   `json:"permissions"`
-	Status      string     `json:"status"` // active or withdrawn
-	GrantedAt   time.Time  `json:"granted_at"`
-	ExpiresAt   *time.Time `json:"expires_at"`
-	WithdrawnAt *time.Time `json:"withdrawn_at"`
-	WithdrawnBy *uuid.UUID `json:"withdrawn_by"`
-	Version     int64      `json:"version"`
+	ID          uuid.UUID    `json:"id"`
+	TenantID    uuid.UUID    `json:"tenant_id"`
+	AgentID     uuid.UUID    `json:"agent_id"`
+	UserID      uuid.UUID    `json:"user_id"`
+	Permissions []string     `json:"permissions"`
+	Apps        []ConsentApp `json:"apps,omitempty"` // by app; nil: Permissions applies in every app
+	Status      string       `json:"status"`         // active or withdrawn
+	GrantedAt   time.Time    `json:"granted_at"`
+	ExpiresAt   *time.Time   `json:"expires_at"`
+	WithdrawnAt *time.Time   `json:"withdrawn_at"`
+	WithdrawnBy *uuid.UUID   `json:"withdrawn_by"`
+	Version     int64        `json:"version"`
 	// for listings
 	AgentName   string `json:"agent_name,omitempty"`
 	AgentClient string `json:"agent_client_id,omitempty"`
 	TenantName  string `json:"tenant_name,omitempty"`
 }
 
-const consentCols = `c.id, c.tenant_id, c.agent_id, c.user_id, c.permissions, c.status, c.granted_at, c.expires_at,
+// ConsentApp is what a person allows an agent in one app, named by its slug.
+type ConsentApp struct {
+	App         string   `json:"app"`
+	Permissions []string `json:"permissions"`
+}
+
+// allowed is what the consent leaves of a token for the app; nil: everything both may do.
+func (c Consent) allowed(appSlug string) []string {
+	if c.Apps == nil {
+		return c.Permissions
+	}
+	for _, a := range c.Apps {
+		if a.App == appSlug {
+			return a.Permissions
+		}
+	}
+	return []string{}
+}
+
+const consentCols = `c.id, c.tenant_id, c.agent_id, c.user_id, c.permissions, c.app_permissions, c.status, c.granted_at, c.expires_at,
 	c.withdrawn_at, c.withdrawn_by, c.version, a.name, a.client_id, t.name`
 
 const consentFrom = ` FROM agent_consent c JOIN agent a ON a.id = c.agent_id JOIN tenant t ON t.id = c.tenant_id`
 
 func scanConsent(row pgx.Row) (Consent, error) {
 	var c Consent
-	err := row.Scan(&c.ID, &c.TenantID, &c.AgentID, &c.UserID, &c.Permissions, &c.Status, &c.GrantedAt,
+	var byApp map[string][]string
+	err := row.Scan(&c.ID, &c.TenantID, &c.AgentID, &c.UserID, &c.Permissions, &byApp, &c.Status, &c.GrantedAt,
 		&c.ExpiresAt, &c.WithdrawnAt, &c.WithdrawnBy, &c.Version, &c.AgentName, &c.AgentClient, &c.TenantName)
+	if byApp != nil {
+		c.Apps, c.Permissions = []ConsentApp{}, []string{}
+		for _, slug := range slices.Sorted(maps.Keys(byApp)) {
+			c.Apps = append(c.Apps, ConsentApp{App: slug, Permissions: sortedSet(byApp[slug])})
+			c.Permissions = append(c.Permissions, byApp[slug]...)
+		}
+		c.Permissions = sortedSet(c.Permissions)
+	}
 	return c, err
+}
+
+// sortedSet is the list sorted, each entry once; never nil.
+func sortedSet(l []string) []string {
+	return append([]string{}, slices.Compact(slices.Sorted(slices.Values(l)))...)
 }
 
 func collectConsents(rows pgx.Rows, err error) ([]Consent, error) {
@@ -76,7 +113,8 @@ type ConsentRequest struct {
 
 // ConsentAppRequest is one app the agent holds roles in, and what it could do there for the person.
 type ConsentAppRequest struct {
-	App         string   `json:"app"`
+	App         string   `json:"app"`  // the app's client id
+	Slug        string   `json:"slug"` // what a consent names it by
 	Name        string   `json:"name"`
 	Permissions []string `json:"permissions"`
 }
@@ -161,7 +199,8 @@ func (s *Store) ConsentRequestFor(ctx context.Context, clientID string, userID u
 			if err != nil {
 				return err
 			}
-			out.Apps = append(out.Apps, ConsentAppRequest{App: app.ClientID, Name: app.Name, Permissions: IntersectPerms(ap, up)})
+			out.Apps = append(out.Apps, ConsentAppRequest{App: app.ClientID, Slug: app.Slug, Name: app.Name,
+				Permissions: IntersectPerms(ap, up)})
 		}
 		cur, err := activeConsent(ctx, tx, ag.ID, userID, time.Now())
 		if err == nil {
@@ -182,17 +221,28 @@ func activeConsent(ctx context.Context, tx pgx.Tx, agentID, userID uuid.UUID, no
 	return c, mapErr(err)
 }
 
-// GrantConsent records (or replaces) the person's consent for the agent with this client id. permissions nil
-// allows everything both may do; a list narrows it (each must be something the agent could do for them).
-func (s *Store) GrantConsent(ctx context.Context, clientID string, userID uuid.UUID, permissions []string, expiresAt *time.Time) (Consent, error) {
+// GrantConsent records (or replaces) the person's consent for the agent with this client id. permissions and apps nil
+// allow everything both may do; permissions narrows it to these names in every app, apps to each app's own names and
+// to the apps it lists (each name must be something the agent could do for them, with apps: in that app).
+func (s *Store) GrantConsent(ctx context.Context, clientID string, userID uuid.UUID, permissions []string,
+	apps []ConsentApp, expiresAt *time.Time) (Consent, error) {
 	if expiresAt != nil && !expiresAt.After(time.Now()) {
 		return Consent{}, invalid("expires_at must be in the future")
+	}
+	if permissions != nil && apps != nil {
+		return Consent{}, invalid("give apps or permissions, not both")
 	}
 	req, err := s.ConsentRequestFor(ctx, clientID, userID)
 	if err != nil {
 		return Consent{}, err
 	}
-	if permissions != nil {
+	var byApp map[string][]string
+	if apps != nil {
+		if byApp, err = consentByApp(req, apps); err != nil {
+			return Consent{}, err
+		}
+		permissions = []string{} // not read beside app_permissions (migration 0110)
+	} else if permissions != nil {
 		possible := []string{}
 		for _, a := range req.Apps {
 			possible = append(possible, a.Permissions...)
@@ -219,8 +269,8 @@ func (s *Store) GrantConsent(ctx context.Context, clientID string, userID uuid.U
 		}
 		id := ids.New()
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_consent (id, tenant_id, agent_id, user_id, permissions, status,
-			expires_at, version) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)`,
-			id, req.TenantID, req.Agent.ID, userID, permissions, expiresAt, v); err != nil {
+			expires_at, version, app_permissions) VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8)`,
+			id, req.TenantID, req.Agent.ID, userID, permissions, expiresAt, v, byApp); err != nil {
 			return mapErr(err)
 		}
 		if out, err = scanConsent(tx.QueryRow(ctx, `SELECT `+consentCols+consentFrom+` WHERE c.id = $1`, id)); err != nil {
@@ -235,6 +285,36 @@ func (s *Store) GrantConsent(ctx context.Context, clientID string, userID uuid.U
 		return audit(ctx, tx, req.TenantID, "agent.consent_granted", consentSubject(out), out)
 	})
 	return out, err
+}
+
+// consentByApp checks what a person allows app by app against what the agent could do for them there. Apps with
+// nothing allowed are left out.
+func consentByApp(req ConsentRequest, apps []ConsentApp) (map[string][]string, error) {
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, a := range apps {
+		i := slices.IndexFunc(req.Apps, func(r ConsentAppRequest) bool { return r.Slug == a.App })
+		if i < 0 {
+			return nil, invalid("the agent has no role in an app %q, so it cannot be consented to", a.App)
+		}
+		if seen[a.App] {
+			return nil, invalid("the app %q is named twice", a.App)
+		}
+		seen[a.App] = true
+		possible := req.Apps[i].Permissions
+		for _, p := range a.Permissions {
+			if !slices.Contains(possible, p) && !slices.Contains(possible, "*") {
+				return nil, invalid("the agent cannot do %q for you in %s, so it cannot be consented to", p, a.App)
+			}
+		}
+		if len(a.Permissions) > 0 {
+			out[a.App] = sortedSet(a.Permissions)
+		}
+	}
+	if len(out) == 0 {
+		return nil, invalid("consent to at least one permission, or omit apps to allow all")
+	}
+	return out, nil
 }
 
 func consentSubject(c Consent) string {

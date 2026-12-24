@@ -233,7 +233,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	background := store.LongWork(loops)
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)
-	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
+	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource, GiveUp: cfg.WebhookGiveUp}
 	go relay.Run(background)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
 		StatementTimeout: cfg.ProvisionerStatementTimeout, IsolationEvery: cfg.IsolationCheckEvery,
@@ -284,6 +284,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	server.SetTrustedProxies(cfg.TrustedProxies)
 	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
 	server.EnableInternal(cfg.InternalToken, cfg.InternalTokenPrevious...)
+	if cfg.InternalToken == "" && cfg.Auth == "oidc" && cfg.Env != "development" {
+		log.Warn("MATURA_INTERNAL_TOKEN is not set: Keycloak's Matura extension cannot ask maturad, so it issues no " +
+			"tokens for apps and lets nobody sign in; set the same token here and for Keycloak (openssl rand -hex 32)")
+	}
 	if len(cfg.InternalTokenPrevious) > 0 {
 		log.Warn("MATURA_INTERNAL_TOKEN_PREVIOUS is set: earlier internal tokens are still accepted; remove it once "+
 			"every Keycloak sends the current one (docs/guide/key-rotation.md)", "tokens", len(cfg.InternalTokenPrevious))
@@ -298,6 +302,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		server.SetUserDirectory(kc) // erasure deletes the Keycloak account too
 		purger.IdentityProviders, privacyWorker.Directory = kc, kc
 		purger.PortalClients = kc // organisations' own portals (internal/lifecycle/portals.go)
+		purger.AgentClients = kc
 	} else {
 		log.Warn("MATURA_KEYCLOAK_CLIENT_SECRET is not set: session, MFA and SSO endpoints answer 503")
 	}

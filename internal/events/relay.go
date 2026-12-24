@@ -32,7 +32,9 @@ type Relay struct {
 	Client   *http.Client // 10 s timeout by default
 	Log      *slog.Logger
 	Interval time.Duration // between rounds; default 500 ms
-	GiveUp   time.Duration // retry one event this long, then skip it; default 24 h
+	// GiveUp is how long one event is retried before it is skipped (MATURA_WEBHOOK_GIVE_UP); default 24 h. One the
+	// receiver refuses for good (400, 404, 410, 422) is skipped after an hour.
+	GiveUp time.Duration
 	// Keep is the outbox retention (feed horizon), default 30 days. An endpoint the feed has pruned past, or to which
 	// nothing could be delivered for this long, is marked failed.
 	Keep    time.Duration

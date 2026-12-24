@@ -544,9 +544,11 @@ paths:
       summary: Let an agent act for me
       description: |
         People only (not agents or delegated calls). Replaces an earlier consent for the same agent; tokens got under
-        the earlier one are revoked. `permissions` narrows delegated tokens to those (each must be something the agent
-        could do for the caller, 422 otherwise) and leaves `roles` empty in them; omit it to allow everything both
-        may do. Audited as `agent.consent_granted`.
+        the earlier one are revoked. `apps` narrows delegated tokens app by app: a token for an app carries only what
+        its entry lists, and nothing for an app without one. `permissions` narrows them to the same names in every
+        app. Give one or the other (422 for both); each name must be something the agent could do for the caller (with
+        `apps`: in that app), 422 otherwise. Either leaves `roles` empty in the tokens; omit both to allow everything
+        both may do. Audited as `agent.consent_granted`.
       tags: [agents]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -561,6 +563,11 @@ paths:
               properties:
                 client_id:
                   type: string
+                apps:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/ConsentApp'
                 permissions:
                   type: array
                   items:
@@ -3523,7 +3530,9 @@ paths:
       operationId: testWebhook
       x-stability: stable
       summary: Send a test event
-      description: Operators. Sends a signed `matura.ping` event now and reports what the receiver answered.
+      description: |
+        Operators. Sends a signed `matura.ping` event now and reports what the receiver answered. The test reaches
+        public addresses, and private ones that `MATURA_OUTBOUND_ALLOW` names; deliveries are not limited by it.
       tags: [operator, apps]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -9906,6 +9915,12 @@ paths:
         the client's app enabled or whose own portal the client is (every one of theirs for the installation's portal
         client); else, and for unknown users, in the installation log. Failures are rate limited per user, and for
         unknown users per address and in all (429).
+
+        The body is one event, or an array of up to 100, which are recorded in order. An array is answered 200: `taken`
+        is how many of its first elements were dealt with, `refused` how many of those were failed sign-ins above the
+        limit. The listener sends the elements after `taken` again, and a whole post that got no answer or a 5xx, for
+        ten minutes; an event can therefore be recorded twice. An element may instead be `{"dropped": n}`: n events were
+        lost in Keycloak. It is recorded as `signin.events_lost` with the count in the installation log.
       tags: [internal]
       security:
         - internalToken: []
@@ -9914,36 +9929,30 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [type]
-              properties:
-                type:
-                  type: string
-                  enum: [LOGIN, LOGIN_ERROR, CODE_TO_TOKEN_ERROR, LOGOUT]
-                time:
-                  type: string
-                  format: date-time
-                user_id:
-                  type: string
-                  format: uuid
-                  description: Absent when Keycloak knows no such user.
-                client_id:
-                  type: string
-                tenant:
-                  type: string
-                  description: The organisation the sign-in's token is for, when there is one.
-                ip:
-                  type: string
-                error:
-                  type: string
-                  description: Keycloak's error code, for `LOGIN_ERROR`.
-                idp_alias:
-                  type: string
-                  description: The identity provider signed in through, if any.
+              oneOf:
+                - $ref: '#/components/schemas/SignInReport'
+                - type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    $ref: '#/components/schemas/SignInReport'
       responses:
+        '200':
+          description: The answer to an array.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taken, refused]
+                properties:
+                  taken:
+                    type: integer
+                    description: How many of the first elements were recorded or refused; send the others again.
+                  refused:
+                    type: integer
+                    description: How many of those were failed sign-ins above the limit, which are not recorded.
         '204':
-          description: Taken.
+          description: One event was taken.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12011,6 +12020,39 @@ components:
             $ref: '#/components/schemas/Problem'
 
   schemas:
+    SignInReport:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [LOGIN, LOGIN_ERROR, CODE_TO_TOKEN_ERROR, LOGOUT]
+          description: Required for an event; absent with `dropped`.
+        time:
+          type: string
+          format: date-time
+        user_id:
+          type: string
+          format: uuid
+          description: Absent when Keycloak knows no such user.
+        client_id:
+          type: string
+        tenant:
+          type: string
+          description: The organisation the sign-in's token is for, when there is one.
+        ip:
+          type: string
+        error:
+          type: string
+          description: Keycloak's error code, for `LOGIN_ERROR`.
+        idp_alias:
+          type: string
+          description: The identity provider signed in through, if any.
+        dropped:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Instead of an event, how many events were lost in Keycloak since the last such count.
     Job:
       type: object
       description: 'Operators'' long work, run in the background: an import or a rewrap sent with `Prefer: respond-async`.'
@@ -16313,6 +16355,9 @@ components:
           description: HTTP status the receiver answered; 0 when it could not be reached.
         error:
           type: string
+          description: |
+            What went wrong. An operator token gets its class only: `status` (the receiver answered, not 2xx),
+            `refused` (the test may not reach that address), `timeout`, `tls` or `unreachable`.
 
     Change:
       type: object
@@ -17331,7 +17376,14 @@ components:
           type: [array, 'null']
           items:
             type: string
-          description: Null allows everything both may do.
+          description: |
+            Null allows everything both may do. Without `apps` the names apply in every app; with it, this is every
+            name in them together, and `apps` says what applies where.
+        apps:
+          type: array
+          description: Set when the person chose app by app. An app that is not listed is allowed nothing.
+          items:
+            $ref: '#/components/schemas/ConsentApp'
         status:
           type: string
           enum: [active, withdrawn]
@@ -17356,6 +17408,18 @@ components:
           type: string
         tenant_name:
           type: string
+    ConsentApp:
+      type: object
+      additionalProperties: false
+      required: [app, permissions]
+      properties:
+        app:
+          type: string
+          description: The app's slug.
+        permissions:
+          type: array
+          items:
+            type: string
     ConsentRequest:
       type: object
       required: [agent, tenant_id, tenant_name, apps, current]
@@ -17390,10 +17454,14 @@ components:
           type: array
           items:
             type: object
-            required: [app, name, permissions]
+            required: [app, slug, name, permissions]
             properties:
               app:
                 type: string
+                description: The app's client id.
+              slug:
+                type: string
+                description: The app's slug, by which a consent names it.
               name:
                 type: string
               permissions:

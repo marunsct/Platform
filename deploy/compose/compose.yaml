@@ -41,7 +41,7 @@ services:
       MATURA_KEYCLOAK_SMTP_HOST: &smtp-host ${MATURA_COMPOSE_SMTP_HOST:-mailpit}
       MATURA_KEYCLOAK_SMTP_PORT: &smtp-port "${MATURA_COMPOSE_SMTP_PORT:-1025}"
       MATURA_KEYCLOAK_SMTP_FROM: &smtp-from ${MATURA_COMPOSE_SMTP_FROM:-no-reply@matura.local}
-      MATURA_KEYCLOAK_SMTP_STARTTLS: &smtp-secure "${MATURA_COMPOSE_SMTP_USER:+true}"  # a login goes over TLS only
+      MATURA_KEYCLOAK_SMTP_STARTTLS: &smtp-secure "${MATURA_COMPOSE_SMTP_USER:+true}"  # a login goes over TLS only; empty: off, for Mailpit
       MATURA_KEYCLOAK_SMTP_AUTH: *smtp-secure
       MATURA_KEYCLOAK_SMTP_USER: &smtp-user ${MATURA_COMPOSE_SMTP_USER:-}
       MATURA_KEYCLOAK_SMTP_PASSWORD: &smtp-password ${MATURA_COMPOSE_SMTP_PASSWORD:-}

@@ -9,7 +9,8 @@ made, and the one it changed, with the same flows of the fresh realm, execution 
 requirement, settings), and the sign-in theme and the portal client's redirect URIs (the agent consent page among
 them) and home address with the fresh realm's. The old realm is first given the list of event types an earlier version's realm file kept
 (the realm file beside the script, without the linking events and CODE_TO_TOKEN_ERROR) and Keycloak's own event
-listener only; afterwards it must keep the realm file's list and listeners, Matura's "matura-events" among them. Exit
+listener only; afterwards it must keep the realm file's list and listeners, Matura's "matura-events" among them, and
+its client admin-cli must take no passwords. Exit
 status 0 when all of that holds.
 """
 import json
@@ -71,6 +72,10 @@ def listeners(realm):
     return sorted(get(realm, "").get("eventsListeners") or [])  # Keycloak keeps them as a set
 
 
+def cli(realm):
+    return next(c for c in get(realm, "/clients?clientId=admin-cli"))
+
+
 def shape(realm, flow):
     """The flow as a list of what decides a sign-in: depth, order, kind, requirement and the settings of each step."""
     out = []
@@ -92,14 +97,15 @@ code, out = run()
 check(code == 3, f"without --apply, the old realm has changes pending (exit {code})")
 check("Nothing was changed" in out and "matura social first login" in out and "matura sso operator" in out
       and "sign-in theme" in out and "/agents/consent" in out and "FEDERATED_IDENTITY_LINK" in out
-      and "CODE_TO_TOKEN_ERROR" in out and "/portal/account" in out and "matura-events" in out,
+      and "CODE_TO_TOKEN_ERROR" in out and "/portal/account" in out and "matura-events" in out
+      and "admin-cli" in out,
       "and it says which: " + out.strip().replace("\n", " | ")[:300])
 check(all(f["alias"] != "matura social first login" for f in get(old, "/authentication/flows"))
       and not get(old, "").get("loginTheme") and not set(ADDED) & set(events(old))
-      and listeners(old) == ["jboss-logging"], "and changes nothing")
+      and listeners(old) == ["jboss-logging"] and cli(old)["directAccessGrantsEnabled"], "and changes nothing")
 
 code, out = run("--apply")
-check(code == 0 and out.count("done:") == 7, f"--apply makes all seven changes (exit {code}): " + out.strip()[-400:])
+check(code == 0 and out.count("done:") == 8, f"--apply makes all eight changes (exit {code}): " + out.strip()[-400:])
 
 for args in ([], ["--apply"]):
     code, out = run(*args)
@@ -124,6 +130,8 @@ check(home_old == home_fresh and str(home_old).endswith("/portal/account"),
 check(events(old) == EVENTS, f"the realm keeps the realm file's event types: {events(old)}")
 check(listeners(old) == LISTENERS == listeners(fresh),
       f"the realm has the realm file's event listeners, as a fresh import: {listeners(old)}")
+check(cli(old)["directAccessGrantsEnabled"] is False and cli(fresh)["directAccessGrantsEnabled"] is False,
+      "admin-cli takes no passwords, in the updated realm and in a fresh import")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
 sys.exit(1 if failed else 0)

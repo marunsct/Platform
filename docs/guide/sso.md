@@ -204,6 +204,8 @@ Check that the required action "Recovery Authentication Codes" is enabled, and r
 new flows only when all are complete, and test a sign-in with an administrator session left open. The current flows
 also ask [operators for a second factor](kubernetes.md#a-second-factor-for-operators); a realm whose flows are current
 but older than that rule gets it from `keycloak/require_operator_second_factor.py`.
+`keycloak/update_realm.py --apply` ([what it does](kubernetes.md#updating-an-existing-realm)) also switches off the
+password grant of the realm's client `admin-cli`, so that people sign in through the browser flows only.
 
 ## 7. Change the connection
 

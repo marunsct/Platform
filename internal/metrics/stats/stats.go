@@ -95,6 +95,8 @@ var (
 		"Requests refused for lack of permission, whether or not the audit log recorded the refusal.", "reason")
 	untrusted = define(counter, "matura_untrusted_forwarded_requests_total",
 		"Requests with X-Forwarded-For from an address that is not in MATURA_TRUSTED_PROXIES.")
+	signInLost = define(counter, "matura_signin_events_lost_total",
+		"Sign-in events that Keycloak reported as lost before they reached maturad.")
 )
 
 // The kinds of the labelled counters that are served as 0 from the start, so that an increase from nothing is seen.
@@ -118,6 +120,7 @@ func init() {
 		tokenCtx.add(0, k)
 	}
 	untrusted.add(0)
+	signInLost.add(0)
 }
 
 func (f *family) key(values []string) string {
@@ -265,6 +268,9 @@ func Denied(reason string) { denied.add(1, reason) }
 
 // UntrustedForwarded records a request whose X-Forwarded-For was not believed.
 func UntrustedForwarded() { untrusted.add(1) }
+
+// SignInEventsLost records sign-in events Keycloak could not deliver.
+func SignInEventsLost(n int64) { signInLost.add(float64(n)) }
 
 // UntrustedForwardedCount is how many requests this process counted with UntrustedForwarded.
 func UntrustedForwardedCount() int64 {

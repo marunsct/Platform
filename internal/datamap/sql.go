@@ -57,6 +57,20 @@ const (
 		WHERE con.conparentid = 0 AND ((con.contype IN ('p', 'u') AND con.conrelid = ANY($1::oid[]))
 			OR (con.contype = 'f' AND (con.conrelid = ANY($1::oid[]) OR con.confrelid = ANY($1::oid[]))))`
 
+	// the tables whose rows a statement on one of the relations reaches too, at any depth: its partitions, and the
+	// tables that inherit from it, in whatever schema
+	sqlParts = `WITH RECURSIVE parts(root, part) AS (
+			SELECT i.inhparent, i.inhrelid FROM pg_inherits i WHERE i.inhparent = ANY($1::oid[])
+			UNION SELECT p.root, i.inhrelid FROM parts p JOIN pg_inherits i ON i.inhparent = p.part)
+		SELECT p.root, p.part, n.nspname::text, c.relname::text, c.relispartition
+		FROM parts p JOIN pg_class c ON c.oid = p.part JOIN pg_namespace n ON n.oid = c.relnamespace`
+
+	// foreign keys with an action on delete that point at one of those parts itself, not through a key to the whole
+	sqlPartKeys = `SELECT con.confrelid, con.conname::text, con.confdeltype::text, n.nspname::text, c.relname::text
+		FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE con.contype = 'f' AND con.conparentid = 0 AND con.confdeltype IN ('c', 'n', 'd')
+			AND con.confrelid = ANY($1::oid[])`
+
 	sqlIndexes = `SELECT i.indrelid, i.indisunique, i.indisprimary, i.indpred IS NOT NULL OR i.indexprs IS NOT NULL,
 			(i.indkey::int2[])[0:i.indnkeyatts - 1]
 		FROM pg_index i WHERE i.indrelid = ANY($1::oid[]) AND i.indisvalid`
@@ -112,6 +126,7 @@ type argSpec struct {
 	before    string
 	separator string
 	keep      []string
+	limit     int64 // argLimit: the statement's own limit; zero takes the size of a batch
 }
 
 // values are the statement's parameters for an organisation.
@@ -138,6 +153,9 @@ func (s stmt) bindAll(tenant, person string, limit int64) []any {
 			out[i] = likeEscape(a.before) + "%"
 		case argLimit:
 			out[i] = limit
+			if a.limit > 0 {
+				out[i] = a.limit
+			}
 		case argPerson:
 			out[i] = person
 		}
@@ -221,6 +239,14 @@ func countStmt(chain []link, family string, keep *Keep) stmt {
 		alias(0) + " WHERE " + where, args: b.args}
 }
 
+// countToStmt is countStmt for a table without a keep rule that stops at a number of rows.
+func countToStmt(chain []link, family string, limit int64) stmt {
+	var b builder
+	where := b.pred(chain, family, 0)
+	return stmt{SQL: "SELECT count(*), 0::bigint FROM (SELECT 1 FROM " + quote(chain[0].schema, chain[0].table) +
+		" AS " + alias(0) + " WHERE " + where + " LIMIT " + b.param(argSpec{kind: argLimit, limit: limit}) + ") AS s", args: b.args}
+}
+
 // folderStmt lists the distinct values of a column in the organisation's rows that a deletion removes (the rows its keep
 // rule keeps are left out), for the agent, which removes the folders and files named by them before the rows go.
 func folderStmt(chain []link, family string, keep *Keep, column string) stmt {
@@ -301,18 +327,24 @@ func (b *builder) keepOut(keep *Keep) string {
 
 // deleteStmt deletes one batch of the organisation's rows of a mapped table, leaving what its keep rule keeps. The
 // batch is picked by the table's key (its primary key, or a unique key on NOT NULL columns), or by ctid when it has
-// none; the condition is written once and appears in the sub-select and in the outer WHERE with the same parameters.
+// none (pickBatch); the condition is written once and appears in the sub-select and in the outer WHERE with the same parameters.
 func deleteStmt(chain []link, family string, keep *Keep, key []string) stmt {
 	var b builder
 	cond := "(" + b.pred(chain, family, 0) + b.keepOut(keep) + ")"
 	limit := b.param(argSpec{kind: argLimit})
 	t := quote(chain[0].schema, chain[0].table)
-	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, key, cond, limit) + " AND " + cond,
-		args: b.args, cond: cond}
+	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, chain[0].parts, key, cond, limit) + " AND " +
+		cond, args: b.args, cond: cond}
 }
 
-// pickBatch is the part of a DELETE that picks at most limit rows that satisfy cond, by key or by ctid.
-func pickBatch(table string, key []string, cond, limit string) string {
+// pickBatch is the part of a DELETE or UPDATE that picks at most limit rows that satisfy cond, by key or by ctid. A
+// ctid names a row of one relation only: for a table that keeps rows in several (parts), a row is named by its
+// relation and its ctid.
+func pickBatch(table string, parts bool, key []string, cond, limit string) string {
+	if len(key) == 0 && parts {
+		return "(t0.tableoid, t0.ctid) IN (SELECT t0.tableoid, t0.ctid FROM " + table + " AS t0 WHERE " + cond +
+			" LIMIT " + limit + ")"
+	}
 	if len(key) == 0 {
 		return "t0.ctid = ANY (ARRAY(SELECT t0.ctid FROM " + table + " AS t0 WHERE " + cond + " LIMIT " + limit + "))"
 	}
@@ -334,8 +366,8 @@ func contractDeleteStmt(schema, table string) stmt {
 	cond := "(t0.\"tenant_id\" = " + b.tenantParam(TypeUUID) + ")"
 	limit := b.param(argSpec{kind: argLimit})
 	t := quote(schema, table)
-	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, []string{"id"}, cond, limit) + " AND " + cond,
-		args: b.args, cond: cond}
+	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, false, []string{"id"}, cond, limit) + " AND " +
+		cond, args: b.args, cond: cond}
 }
 
 // contractMembersDeleteStmt deletes one batch of the organisation's memberships and, in the same statement, the people
@@ -349,8 +381,8 @@ func contractMembersDeleteStmt(schema string, users bool) stmt {
 	cond := "(t0.\"tenant_id\" = " + id + ")"
 	limit := b.param(argSpec{kind: argLimit})
 	m := quote(schema, "matura_membership")
-	gone := "DELETE FROM " + m + " AS t0 WHERE " + pickBatch(m, []string{"tenant_id", "user_id"}, cond, limit) +
-		" AND " + cond + " RETURNING t0.\"user_id\""
+	gone := "DELETE FROM " + m + " AS t0 WHERE " + pickBatch(m, false, []string{"tenant_id", "user_id"}, cond,
+		limit) + " AND " + cond + " RETURNING t0.\"user_id\""
 	if !users {
 		return stmt{SQL: "WITH gone AS (" + gone + ") SELECT (SELECT count(*) FROM gone), 0::bigint", args: b.args,
 			cond: cond}
@@ -475,8 +507,8 @@ func eraseDeleteStmt(chain []link, family string, ref personRef, keep *Keep, key
 	cond := b.eraseCond(chain, family, ref, keep, nil)
 	limit := b.param(argSpec{kind: argLimit})
 	t := quote(chain[0].schema, chain[0].table)
-	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, key, cond, limit) + " AND " + cond,
-		args: b.args, cond: cond}
+	return stmt{SQL: "DELETE FROM " + t + " AS t0 WHERE " + pickBatch(t, chain[0].parts, key, cond, limit) + " AND " +
+		cond, args: b.args, cond: cond}
 }
 
 // eraseClearStmt sets the columns to clear to null in one batch of the person's rows that still hold a value in one of
@@ -491,8 +523,8 @@ func eraseClearStmt(table link, chain []link, family string, ref personRef, clea
 	for i, c := range clear {
 		sets[i] = quote(c) + " = NULL"
 	}
-	return stmt{SQL: "UPDATE " + t + " AS t0 SET " + strings.Join(sets, ", ") + " WHERE " + pickBatch(t, key, cond,
-		limit) + " AND " + cond, args: b.args, cond: cond}
+	return stmt{SQL: "UPDATE " + t + " AS t0 SET " + strings.Join(sets, ", ") + " WHERE " + pickBatch(t, table.parts,
+		key, cond, limit) + " AND " + cond, args: b.args, cond: cond}
 }
 
 func grantUpdateSQL(schema, table string, columns []string, role string) string {

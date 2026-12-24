@@ -143,7 +143,9 @@ count reads the whole table (`no-index`).
 | `no-privilege` | fails | The login lacks `SELECT` on a column a count reads, or a policy reads: run the grants again with `--from-database` |
 | `unmapped-table` | incomplete | Add the table to `tables` or `shared` |
 | `foreign-key-from-outside`, `cycle` | noted | A deletion refuses the map (section 14); checking is not affected |
-| `cascade` | noted | A foreign key that cascades, or sets null or a default, from rows the map does not tie to the organisation. A deletion first checks that no such row points at the organisation's rows; where row-level security hides that table from the login, it refuses the map |
+| `cascade` | noted | A foreign key that cascades, or sets null or a default, from rows the map does not tie to the organisation. A deletion first checks that no such row points at the organisation's rows; where row-level security hides that table from the login, it refuses the map. From a table with a `keep` rule it refuses the map whatever the link: the kept rows would be deleted or changed |
+| `keep-blocks-parent` | noted | A table with a `keep` rule has a foreign key without an action on delete to a table whose rows a deletion removes. A deletion refuses the map: the kept rows would stop it. Drop the key, or keep nothing in that table |
+| `parts-differ` | noted | A table that inherits from a mapped one (or a partition the map names by itself) has another rule in the map than that table, is `shared`, or lies in a schema the map does not name: deleting from the one reaches the rows of the other. A deletion refuses the map: give both the same rule |
 | `no-primary-key`, `policy-function`, `wide-grant` | noted | See the detail; `wide-grant` means the login can read more than it needs |
 | `no-index` | warning | Counting this table reads all of it |
 
@@ -181,8 +183,9 @@ sealed under the installation's key, shown only by its fingerprint, and covered 
 
 **The test** says, by codes and never by what the server wrote: `unreachable`, `login-refused`; `superuser`,
 `bypassrls`, `owns-table`, `can-truncate`, `can-insert`, `can-create` (and for a check login `can-write`): Matura will
-not hold more than it needs; `plan`: the map does not fit the database (the findings of section 7 are listed); and
-whether row-level security applies to the login, and whether the test **saw a row** among at most 20 live organisations
+not hold more than it needs; `plan`: the map does not fit the database (the findings of section 7 are listed).
+The write and ownership codes look at the mapped tables, the tables the map lists as `shared` and Matura's contract
+tables. The test also says whether row-level security applies to the login, and whether the test **saw a row** among at most 20 live organisations
 of the app (`not-proven` means none was seen yet; the login is accepted). That the login works is all the test shows: a
 check shows again, in each run and table by table, that the login sees the rows it counts (section 10).
 
@@ -367,7 +370,8 @@ matura data delete --manifest manifest.json --tenant 6b1f… --confirm-org 6b1f�
 **The delete login.** `grants --purpose delete --from-database` adds to the check login's columns the key columns a
 deletion picks its batches by, `DELETE` on every mapped table, and `DELETE` on Matura's contract tables
 (`matura_role_grant`, `matura_membership`, `matura_user`, `matura_workspace`) when they are there. A table without a key
-needs `SELECT` on the whole table (a deletion goes by `ctid`). The login cannot insert, truncate or drop
+needs `SELECT` on the whole table (a deletion goes by `ctid`; in a partitioned table, or one that others inherit from, by
+the partition and the `ctid`). The login cannot insert, truncate or drop
 anything; it can update, and read, only the columns a `person.clear` list names (section 18.4). Keep row-level security on: the map's `session` settings are set in every transaction of a deletion, so the
 database itself refuses another organisation's rows, even if the map names a wrong column.
 
@@ -381,7 +385,7 @@ deleted, nor whether the map is approved: check both on the operator pages first
 2. Compiles the map against the database as this login sees it. A finding that stops deleting refuses the run:
    `missing-table`, `missing-column`, `wrong-type`, `missing-foreign-key`, `parent-not-unique`, `unmapped-table`,
    `foreign-key-from-outside`, `cycle`, a `cascade` the login cannot see, a `cascade` from Matura's own tables to
-   `matura_user`, a `cascade` that would delete rows a `keep` rule leaves, `no-privilege` (no `DELETE`, no `SELECT` on a key column, or row-level security on
+   `matura_user`, a `cascade` that would delete or change rows a `keep` rule leaves, `keep-blocks-parent`, `parts-differ`, a key that cascades, or sets null or a default, into one partition of a table, `no-privilege` (no `DELETE`, no `SELECT` on a key column, or row-level security on
    `matura_membership` that applies to the login: it could then not tell which people another organisation shares).
 3. Runs the cascade guards: a row the map does not tie to the organisation that points, by a key that cascades, at one
    of its rows refuses the run (`cross-reference`).
@@ -441,7 +445,10 @@ the app manages (`manager: app`) and for shared storage Matura manages (`shared`
 **What happens.** At most one turn a provisioner round: the turn connects (one connection of its own, closed afterwards),
 compiles the map, refuses if the plan is not the approved map, counts, deletes for at most 30 seconds, counts again. A
 deletion that is not done goes on at the next round, also after a restart of maturad: the engine needs nothing but the
-database's state. The binding says `waiting_for: matura` while it deletes. Each turn is a run of kind `delete` (runner
+database's state. A turn that goes on counts a table an earlier turn already counted only up to 1,000 batches, the most
+one turn deletes of a table, so the time a turn takes does not grow with the organisation. Until the last turn the
+rows its report gives for a larger table are worked out from the earlier count; the first count, the last turn's count
+and the count after it are exact. Tables with a `keep` rule are counted in full in every turn. The binding says `waiting_for: matura` while it deletes. Each turn is a run of kind `delete` (runner
 `matura`) with its report; the turns of one deletion add up. The deletion that ends with a zero count, proven as for a
 check (section 10: this deletion's own counts, or another live organisation's rows, show that the login sees each
 table), is `final`; the organisation's audit log gets `binding.data_deleted` with the totals, the rows deleted, the map's
@@ -458,7 +465,8 @@ register or fix the login, stop the app writing for the organisation) and the ne
 purpose as for any binding (`…:data-deleted`). While Matura's latest turn did not end `deleted`, the word needs
 `override_hold` and a reason, as it does while a count disagrees, and both are recorded.
 
-**A database too slow for a turn.** A turn counts every table before and after it deletes; one statement may take as
+**A database too slow for a turn.** The first turn counts every table in full, and so does the last one after it
+deleted; one statement may take as
 long as `MATURA_DATA_CHECK_BUDGET` (default one minute), and the whole turn 30 seconds more than twice that. Where
 counting takes longer, a turn deletes nothing and the line says so ("takes longer than a turn of the deletion
 allows"); Matura then tries again only after an hour, doubling to a day. Give the tables an index on the
@@ -688,6 +696,8 @@ found before any statement writes.
 | `clear-not-null` | A column to clear is `NOT NULL` |
 | `clear-key` | A column to clear is part of a key, or other rows point at it |
 | `erase-cascade` | A foreign key with `ON DELETE CASCADE`, `SET NULL` or `SET DEFAULT` points at a table erased by deleting: it would change rows the map does not tie to the person |
+| `erase-blocked` | A foreign key without an action on delete points at a table erased by deleting, from rows the erasure does not delete first (no person mark, `erase: clear`, or a `keep` rule): they would stop it |
+| `parts-differ`, `cascade` | A table that inherits from a marked one has another rule in the map; or a foreign key that cascades, or sets null or a default, points at one partition of a marked table |
 | `no-privilege` | The login lacks `DELETE`, `UPDATE` or `SELECT` the erasure needs; or row-level security applies to it on a shared table of people, where nothing could prove a zero |
 | `person-unmarked` (noted) | A mapped table refers to a person without a mark: those rows stay |
 | `person-unknown` (noted, in a report) | Your table of people (`people.table`) holds no row with the person's Matura id, and nothing was counted. Either they never used your app, or your code removed the row: rows that name them by your own id could then not be found |

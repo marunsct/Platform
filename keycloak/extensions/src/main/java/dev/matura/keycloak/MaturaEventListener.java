@@ -6,6 +6,7 @@ import org.keycloak.events.Event;
 import org.keycloak.events.EventListenerProvider;
 import org.keycloak.events.EventType;
 import org.keycloak.events.admin.AdminEvent;
+import org.keycloak.models.AbstractKeycloakTransaction;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
@@ -20,8 +21,9 @@ import java.util.UUID;
  * Reports sign-ins, failed sign-ins and sign-outs to maturad ({@code POST /internal/v1/sign-in-events}), which records
  * them in the audit log of the organisations they concern (docs/review/2026-11-29-backend.md B6). A refused code
  * exchange (a token Matura's rules refused after the sign-in) is reported as a failed sign-in. The event is handed to
- * {@link MaturaEventSender}, which posts it from a thread of its own: a sign-in never waits for maturad, and an event
- * maturad does not take is dropped and counted. What the person typed as a user name is never sent.
+ * {@link MaturaEventSender}, which posts it from a thread of its own: a sign-in never waits for maturad. A sign-in or
+ * sign-out is handed over once Keycloak has committed it, so that none is reported that did not happen; a failure at
+ * once, because Keycloak rolls back what a failed request did. What the person typed as a user name is never sent.
  */
 final class MaturaEventListener implements EventListenerProvider {
 
@@ -42,7 +44,15 @@ final class MaturaEventListener implements EventListenerProvider {
         if (sender == null || event == null || !REPORTED.contains(event.getType())) {
             return;
         }
-        sender.offer(body(event, tenantOf(session)));
+        Map<String, Object> body = body(event, tenantOf(session)); // read now: the request is over at the commit
+        if (session == null || !MaturaEventSender.isSignIn(body)) {
+            sender.offer(body);
+            return;
+        }
+        session.getTransactionManager().enlistAfterCompletion(new AbstractKeycloakTransaction() {
+            @Override protected void commitImpl() { sender.offer(body); }
+            @Override protected void rollbackImpl() {}
+        });
     }
 
     @Override

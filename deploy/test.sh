@@ -508,6 +508,61 @@ refuses "E8 unencrypted backups are asked for by name" "allowUnencrypted" --set 
 refuses "E8 a restore test of encrypted backups needs the identity" "identitySecret" "${bk[@]}" \
   --set backup.encryption.identitySecret=
 
+echo "# Keycloak's entry script"
+# kcstart <NAME=value…> -- <arguments>: runs keycloak/matura-kc.sh as far as kc.sh, which only prints what it was given
+kcstart() {
+  local set=(); while [ "$1" != -- ]; do set+=("$1"); shift; done; shift
+  env -i PATH="$PATH" "${set[@]}" bash -c 'exec() { echo "started: $*"; env; }; script=$1; shift; . "$script"' bash \
+    keycloak/matura-kc.sh "$@" 2>&1
+}
+kcruns() { local what=$1 want=$2 out; shift 2    # it must start, with this line in what kc.sh gets
+  if ! out=$(kcstart "$@"); then fail "$what: $(tail -n1 <<<"$out")"
+  elif grep -qxF -- "$want" <<<"$out"; then pass "$what"; else fail "$what: not given $want"; fi; }
+kcrefuses() { local what=$1 want=$2 out; shift 2
+  if out=$(kcstart "$@"); then fail "$what: started"
+  elif grep -qF -- "$want" <<<"$out" && ! grep -qF "started:" <<<"$out"; then pass "$what"
+  else fail "$what: $(tail -n1 <<<"$out")"; fi; }
+kcenv=(MATURA_INTERNAL_TOKEN=$long MATURA_KEYCLOAK_CLIENT_SECRET=$long)
+kcimport=("${kcenv[@]}" MATURA_PUBLIC_URL=https://id.example.com)
+kcrefuses "KC2 no start without the internal token" "MATURA_INTERNAL_TOKEN must be" -- start --optimized
+kcrefuses "KC2 nor with a short one" "MATURA_INTERNAL_TOKEN must be" MATURA_INTERNAL_TOKEN=short -- start-dev
+kcrefuses "KC2 nor with a line break in it" "line break" MATURA_INTERNAL_TOKEN=$long$'\n' -- start --optimized
+kcruns "KC2 other commands need none" "started: /opt/keycloak/bin/kc.sh show-config" -- show-config
+kcruns "KC2 a start with the token" "started: /opt/keycloak/bin/kc.sh start --optimized" MATURA_INTERNAL_TOKEN=$long -- \
+  start --optimized
+kcruns "KC2 slashes after the public URL are dropped" "MATURA_PUBLIC_URL=https://id.example.com:8443" "${kcenv[@]}" \
+  MATURA_PUBLIC_URL=https://id.example.com:8443// -- start --optimized --import-realm
+for url in https://id.example.com/matura 'https://id.example.com?a=b' 'https://id.example.com"' 'https://${HOST}' \
+  'https://id.example.com#x' https://user@id.example.com id.example.com 'https://a b' https:// ''; do
+  kcrefuses "KC2 the public URL '$url' is refused" "MATURA_PUBLIC_URL" "${kcenv[@]}" "MATURA_PUBLIC_URL=$url" -- \
+    start-dev --import-realm
+done
+kcrefuses "KC2 a public URL over http is refused" "must start with https://" "${kcenv[@]}" \
+  MATURA_PUBLIC_URL=http://id.example.com -- start --optimized --import-realm
+for dev in MATURA_ENV=development KC_HOSTNAME=http://localhost:6002; do
+  kcruns "KC2 but not in a development installation ($dev)" "MATURA_PUBLIC_URL=http://localhost:6001" "${kcenv[@]}" \
+    MATURA_PUBLIC_URL=http://localhost:6001 "$dev" -- start --optimized --import-realm
+done
+kcruns "KC2 nor in Keycloak's development mode" "MATURA_PUBLIC_URL=http://localhost:6001" "${kcenv[@]}" \
+  MATURA_PUBLIC_URL=http://localhost:6001 -- start-dev --import-realm
+smtp=MATURA_KEYCLOAK_SMTP
+kcruns "KC2 mail goes over STARTTLS unless told otherwise" "${smtp}_STARTTLS=true" "${kcimport[@]}" \
+  ${smtp}_HOST=mail.example.com -- start --import-realm
+kcruns "KC2 or over TLS from the first byte" "${smtp}_STARTTLS=false" "${kcimport[@]}" ${smtp}_HOST=mail.example.com \
+  ${smtp}_SSL=true -- start --import-realm
+for off in false ''; do
+  kcrefuses "KC2 mail in clear is refused (STARTTLS '$off')" "in clear" "${kcimport[@]}" ${smtp}_HOST=mail.example.com \
+    "${smtp}_STARTTLS=$off" -- start --import-realm
+done
+kcrefuses "KC2 also to a name that only starts like this machine" "in clear" "${kcimport[@]}" \
+  ${smtp}_HOST=127.0.0.1.example.com ${smtp}_STARTTLS=false -- start --import-realm
+for host in localhost 127.0.0.1 ::1; do
+  kcruns "KC2 but not to $host" "${smtp}_STARTTLS=false" "${kcimport[@]}" ${smtp}_HOST=$host ${smtp}_STARTTLS=false -- \
+    start --import-realm
+done
+kcruns "KC2 the Compose stack's test mail server gets no STARTTLS" "${smtp}_STARTTLS=false" "${kcimport[@]}" \
+  ${smtp}_HOST=mailpit ${smtp}_STARTTLS= -- start-dev --import-realm
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
@@ -678,6 +733,7 @@ if [ "${1:-}" = --live ]; then
     elif grep -qF -- "$want" <<<"$out"; then pass "$what"; else fail "$what: $(tail -n1 <<<"$out")"; fi
     docker rm -f $name >/dev/null 2>&1
   }
+  refused "KC2 a start without the internal token is refused" MATURA_INTERNAL_TOKEN -e MATURA_INTERNAL_TOKEN= $img start-dev
   refused "S11 import without the secret is refused" MATURA_KEYCLOAK_CLIENT_SECRET $img start-dev --import-realm
   refused "S11 import with an empty secret is refused" MATURA_KEYCLOAK_CLIENT_SECRET \
     -e MATURA_KEYCLOAK_CLIENT_SECRET= $img start-dev --import-realm
@@ -722,6 +778,9 @@ import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}; assert c[
 import json,sys; s=json.load(sys.stdin)[\"smtpServer\"]; assert s[\"host\"]==\"\" and s[\"user\"]==\"\", s'"
   live "SMTP without a mail server the chart's realm has none" "
 import json,sys; assert not json.loads(sys.argv[2]).get('smtpServer')"
+  live "KC2 no client of the realm takes a password, Keycloak's admin-cli included" "
+import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
+assert 'admin-cli' in c and not [n for n,x in c.items() if x.get('directAccessGrantsEnabled') and not x.get('bearerOnly')], c"
   live "S13 the portal's redirect URIs follow the public URL" "
 import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
 assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/agents/consent','https://id.example.com/invitations/accept','https://id.example.com/portal/*']

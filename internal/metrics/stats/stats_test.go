@@ -31,7 +31,8 @@ func has(t *testing.T, want ...string) {
 
 func TestFixedSeriesAreServedFromTheStart(t *testing.T) {
 	has(t, `matura_rate_limited_total{kind="public"} 0`, `matura_auth_failures_total{kind="token"} 0`,
-		`matura_token_context_total{result="issued"} 0`, `matura_untrusted_forwarded_requests_total 0`)
+		`matura_token_context_total{result="issued"} 0`, `matura_untrusted_forwarded_requests_total 0`,
+		`matura_signin_events_lost_total 0`)
 }
 
 // A loop reports its leader, its rounds and how many failed in a row; a replica that stops leading forgets them.

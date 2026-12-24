@@ -368,7 +368,8 @@ adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`; give
 account another account uses) offer a way back; adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY`, their
 `_ERROR` forms and `CODE_TO_TOKEN_ERROR` to the event types the realm keeps, when it keeps a list; and adds Matura's
 event listener `matura-events` to the realm's listeners, so that sign-ins reach maturad's audit log
-([sign-in events](#sign-in-events)). Flows that exist are not edited, a theme or home address chosen by hand is kept,
+([sign-in events](#sign-in-events)); and switches off the password grant of Keycloak's client `admin-cli` in this realm
+(not in the master realm, where administrators use it). Flows that exist are not edited, a theme or home address chosen by hand is kept,
 listeners you added are kept, and users and sessions are left alone. Reach the admin address as in
 [Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
 (the service `keycloak-realm-update`).
@@ -459,6 +460,9 @@ Settings for `maturad.extraEnv`:
   character. Create the Secret with `--from-literal`, or from a file without a trailing line break, and choose a
   password without those. If the realm already exists and you must keep such a password, set
   `keycloak.importRealm=false` and enter it in the admin console.
+- **Without the chart:** the realm asks for STARTTLS unless `MATURA_KEYCLOAK_SMTP_STARTTLS=false`, or
+  `MATURA_KEYCLOAK_SMTP_SSL=true` for a server that speaks TLS from the first byte. With neither, the Keycloak image
+  starts with `--import-realm` only for a server on a loopback address, or in a development installation.
 
 ### Mail settings of an existing realm
 
@@ -853,10 +857,13 @@ the person, the client and the address Keycloak saw:
 So organisations' owners and admins read their members' sign-ins in their own audit log and its export and stream,
 kept as long as the rest of their log. Failed sign-ins are recorded about ten a minute per account (bursts of 20), and
 for unknown accounts per address and in all, so that guessing at the sign-in page cannot fill the log; Keycloak's own
-store still has every one. The listener never makes a sign-in wait for maturad: it sends from a queue in the
-background, and what maturad does not take (it is down, or above that limit) is dropped and counted in Keycloak's log
-once a minute. It uses `MATURA_URL` and `MATURA_INTERNAL_TOKEN`, which Keycloak has already for the token mapper;
-without the token it sends nothing.
+store still has every one. The listener never makes a sign-in wait for maturad: it sends from queues in the
+background, sign-ins and sign-outs before failures. While maturad is away it keeps the events (10,000 of each sort in
+each Keycloak pod) and sends them again until they are ten minutes old; an event whose answer was lost can then be
+recorded twice. What does not fit, grows too old or is refused is dropped, and Keycloak's log says how many and why, at
+most once a minute. maturad records how many never reached it as `signin.events_lost` in the installation log and in the
+metric `matura_signin_events_lost_total`. Events still waiting when a Keycloak pod stops are lost without a count. The
+listener uses `MATURA_URL` and `MATURA_INTERNAL_TOKEN`, which Keycloak has already for the token mapper.
 
 ### Sign-in events in an existing realm
 
@@ -935,6 +942,11 @@ Never point an ingress or a public load balancer at port 6007. With `networkPoli
 that does not enforce policies, any pod in the cluster can reach it and only the token protects it.
 `internalAPI.onPublicPort=true` serves it on the public port too; it is for
 [upgrades](upgrade.md#the-internal-api-moves-to-its-own-port) only.
+
+Matura's Keycloak image does not start without `MATURA_INTERNAL_TOKEN` of at least 32 characters: its extension could
+ask maturad nothing, and every sign-in would fail. When it cannot ask for another reason (a wrong `MATURA_URL`, a token
+that is not maturad's, a network policy), sign-ins fail with "unavailable" and Keycloak's log names the reason once a
+minute, in a line with `Matura:` at `ERROR`.
 
 A new Keycloak pod starts only once a maturad answers on port 6007 (init container `wait-for-maturad`), so while no
 maturad runs, restarted Keycloak pods wait.
