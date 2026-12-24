@@ -825,8 +825,9 @@ func agentEraseRefusal(ctx context.Context, tx pgx.Tx, appID uuid.UUID, service,
 }
 
 // AppErasureClaim records an app's own counts for the erasure of a person it was told about (delete.by: app): every
-// such run of the app for the person becomes claimed, with the counts as the app's words. ErrNotFound when the app has
-// no erase run for the person.
+// such run of the app for the person becomes claimed, with the counts as the app's words. A run claimed less than a
+// minute ago stays as it is, without another audit entry, as a repeated :deleted (claimBinding); it is counted in the
+// answer all the same. ErrNotFound when the app has no erase run for the person.
 func (s *Store) AppErasureClaim(ctx context.Context, app App, userID uuid.UUID, report *AppDataReport) (int, error) {
 	n := 0
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
@@ -837,10 +838,26 @@ func (s *Store) AppErasureClaim(ctx context.Context, app App, userID uuid.UUID, 
 				counted += v
 			}
 		}
-		rows, err := tx.Query(ctx, `UPDATE data_run SET result = $3, report = coalesce(report, '{}'::jsonb) || $4::jsonb,
-				counted = $5
-			WHERE app_id = $1 AND subject_id = $2 AND kind = 'erase' AND runner = 'app'
-			RETURNING id, tenant_id, service`, app.ID, userID, ResultClaimed, extra, counted)
+		// locked first, so that of two calls at once the second sees the first one's claim
+		rows, err := tx.Query(ctx, `SELECT id FROM data_run WHERE app_id = $1 AND subject_id = $2 AND kind = 'erase'
+			AND runner = 'app' ORDER BY id FOR UPDATE`, app.ID, userID)
+		if err != nil {
+			return err
+		}
+		runs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		if n = len(runs); n == 0 {
+			return ErrNotFound
+		}
+		// heartbeat_at, which nothing else sets on a run of the app's, is when it was claimed. clock_timestamp: a call
+		// that waited for the lock began before the claim it waited for
+		rows, err = tx.Query(ctx, `UPDATE data_run SET result = $2, report = coalesce(report, '{}'::jsonb) || $3::jsonb,
+				counted = $4, heartbeat_at = clock_timestamp()
+			WHERE id = ANY ($1) AND (result IS DISTINCT FROM $2 OR heartbeat_at IS NULL
+				OR heartbeat_at < clock_timestamp() - interval '1 minute')
+			RETURNING id, tenant_id, service`, runs, ResultClaimed, extra, counted)
 		// tenant_id is NULL for a run of the shared rows only: the installation's log
 		if err != nil {
 			return err
@@ -858,10 +875,6 @@ func (s *Store) AppErasureClaim(ctx context.Context, app App, userID uuid.UUID, 
 		}); err != nil {
 			return err
 		}
-		if len(done) == 0 {
-			return ErrNotFound
-		}
-		n = len(done)
 		for _, c := range done {
 			logTenant, subject := uuid.Nil, sharedSubject(app.Slug, c.service)
 			if c.tenant != nil {
@@ -895,7 +908,8 @@ func (s *Store) UserDataErasures(ctx context.Context, userID uuid.UUID) ([]DataR
 }
 
 // VouchErasure is an operator's word for a held erase run (one that has not ended): it ends vouched, with the reason
-// and what the last turn left in both audit logs.
+// and what the last turn left in both audit logs. It stands in for an erasure that was tried and did not finish, or
+// that nobody took for a day (eraseStale); ErrConflict for one that still has its turn to come.
 func (s *Store) VouchErasure(ctx context.Context, sc Scope, runID uuid.UUID, reason string) (DataRun, error) {
 	reason = strings.TrimSpace(reason)
 	if n := len([]rune(reason)); n < 10 || n > 500 {
@@ -907,14 +921,21 @@ func (s *Store) VouchErasure(ctx context.Context, sc Scope, runID uuid.UUID, rea
 		var subject uuid.UUID
 		var slug, service, runner, state string
 		var remaining int64
-		err := tx.QueryRow(ctx, `SELECT r.tenant_id, r.subject_id, a.slug, r.service, r.runner, r.state, r.remaining
-			FROM data_run r JOIN app a ON a.id = r.app_id WHERE r.id = $1 AND r.kind = 'erase' FOR UPDATE OF r`, runID).
-			Scan(&tenant, &subject, &slug, &service, &runner, &state, &remaining)
+		var tried bool
+		err := tx.QueryRow(ctx, `SELECT r.tenant_id, r.subject_id, a.slug, r.service, r.runner, r.state, r.remaining,
+				coalesce(r.result, 'running') <> 'running' OR r.created_at < now() - make_interval(secs => $2)
+			FROM data_run r JOIN app a ON a.id = r.app_id WHERE r.id = $1 AND r.kind = 'erase' FOR UPDATE OF r`, runID,
+			eraseStale.Seconds()).
+			Scan(&tenant, &subject, &slug, &service, &runner, &state, &remaining, &tried)
 		if err != nil {
 			return mapErr(err)
 		}
 		if state != "queued" {
 			return fmt.Errorf("%w: the erasure has ended or is running; try again when it is not running", ErrConflict)
+		}
+		if !tried {
+			return fmt.Errorf("%w: the erasure is under way or waits for its first turn; it can be vouched for once a turn "+
+				"has stopped, or after a day", ErrConflict)
 		}
 		extra, _ := json.Marshal(map[string]any{"result": ResultVouched, "vouched": true})
 		if _, err := tx.Exec(ctx, `UPDATE data_run SET state = 'succeeded', result = $2, final = true,

@@ -385,3 +385,38 @@ func TestAFailingKindDoesNotStopTheOthers(t *testing.T) {
 		t.Fatal("the deletion had no turn in the round in which a count failed")
 	}
 }
+
+// TestBindingsAreReconciledWhenThereIsAReason: the leader looks for missing bindings, which reads every organisation's
+// apps, at once when an app changed, and otherwise on a slower clock than its rounds.
+func TestBindingsAreReconciledWhenThereIsAReason(t *testing.T) {
+	e, _ := gatedEnv(t)
+	tid := e.fakeTenant("one")
+	e.prov.ReconcileEvery = time.Hour
+	extra := func(name string) store.Service {
+		return store.Service{Name: name, Kind: "valkey", Modes: []string{"tenant"}, Default: "tenant", Manager: "platform"}
+	}
+	services := func() (n int) {
+		t.Helper()
+		if err := e.su.QueryRow(ctx, `SELECT count(*) FROM binding WHERE tenant_id = $1 AND service <> 'main'`, tid).
+			Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	running(t, e.prov)
+	eventually(t, "the leader works", func() bool { return e.placement(tid).State == "provisioned" })
+	if err := e.apply(func(m *store.Manifest) { m.Services = []store.Service{extra("cache")} }); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the new service gets its binding", func() bool { return services() == 1 })
+	eventually(t, "and its storage", func() bool { return len(e.unmade(tid)) == 0 })
+	time.Sleep(100 * time.Millisecond) // the round after the one that found work finds none
+	if _, err := e.su.Exec(ctx, `DELETE FROM binding WHERE tenant_id = $1 AND service = 'cache'`, tid); err != nil {
+		t.Fatal(err)
+	}
+	never(t, "reconciled at every round", func() bool { return services() == 1 })
+	if err := e.apply(func(m *store.Manifest) { m.Name = "Renamed" }); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a change of the app looks again", func() bool { return services() == 1 })
+}
