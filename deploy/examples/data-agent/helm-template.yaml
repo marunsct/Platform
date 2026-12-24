@@ -57,6 +57,8 @@ spec:
                   key: {{ .Values.dataAgent.database.key }}
           ports:
             - { name: metrics, containerPort: {{ .Values.dataAgent.metricsPort }} }
+          # the agent's own work only. /readyz says whether the change feed can be read: watch it, or the metric
+          # matura_agent_feed_ok, but restart nothing for it, since a restart does not bring maturad back
           livenessProbe:
             httpGet: { path: /healthz, port: metrics }
             periodSeconds: 60

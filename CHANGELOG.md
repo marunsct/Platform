@@ -20,6 +20,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
   and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
   ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
+- **Migration 0111** (three partial indexes on `binding`) runs after the others and breaks nothing. **Check the database
+  login of `matura data agent`**: one that is a superuser or has `BYPASSRLS` is refused
+  ([upgrade guide](docs/guide/upgrade.md#the-provisioners-work-migration-0111)).
 - **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
   after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
   their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
@@ -278,6 +281,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
+  and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
+  ([guide](docs/guide/data-agent.md#71-the-probes)).
+- **An operator can vouch for a person's erasure only once a turn of it has stopped, or after a day**; before, the answer
+  is 409. An app that repeats `:erased` within a minute gets the same answer, and nothing more is recorded.
+- A service added to an app's manifest gets its bindings at the provisioner's next round, as before; other bindings
+  that are owed are looked for every 30 seconds instead of every two.
 - **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
   that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
   `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
@@ -676,6 +686,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **A suspension takes effect while other work is slow.** An organisation's own login is closed, and opened again, beside
+  the provisioner's other work: another organisation's storage being made or dropped, or a long deletion, no longer
+  delays it. The metric `matura_role_change_oldest_seconds` and the alert `MaturaSuspensionNotApplied` show one that has
+  not taken effect. When one kind of the provisioner's work fails, the other kinds still have their turn in that round.
+- A failed check of an organisation's verified domain says why in general words (no such name, timed out, the resolver
+  did not answer); the resolver's own message is in the log.
 - Invitation emails name the product set in `MATURA_PRODUCT_NAME`, as the trust page does.
 - **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
   wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good

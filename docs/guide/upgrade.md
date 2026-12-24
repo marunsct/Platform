@@ -897,6 +897,29 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
 - Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
   agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
 
+## The provisioner's work: migration 0111
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0111 | Three partial indexes on `binding`: storage that waits for its app, storage to make, storage to drop | Writes to `binding` wait until the migration commits; it reads the table three times |
+
+An earlier build of 1.0 keeps working beside it, and rolling back needs no restore. With very many bindings, create the
+indexes beforehand, as for [0061](#before-the-upgrade-the-audit-indexes-of-0061):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_requested_app ON binding (updated_at, id)
+    WHERE state = 'requested' AND manager = 'app';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_provision_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state IN ('requested', 'failed');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_retiring_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state = 'retiring' AND data_deleted_at IS NOT NULL;
+```
+
+- **The provisioner may hold two connections to a registered server at once** where it held one: organisations' logins
+  are changed beside its other work.
+- **`matura data agent` refuses a database login that is a superuser or has `BYPASSRLS`.** Check the role in its
+  `DATABASE_URL` before you update it ([the login](data-agent.md#3-the-login-the-agent-needs)).
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

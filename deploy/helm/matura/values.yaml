@@ -345,6 +345,7 @@ metrics:
       dependencyMinRequestRate: 0.02    # calls per second below which that share is ignored
       keyServiceErrors: 5               # failed key-service calls in 15 minutes
       bindingRequestedSeconds: 1800     # a binding waiting to be provisioned
+      roleChangeAgeSeconds: 600         # a suspension, or the return from one, not applied to an organisation's login
       appBindingWaitingSeconds: 3600    # an app-managed binding waiting for its app
       appDataHeldSeconds: 3600          # a deletion held because Matura's count of an app's rows disagrees
       isolationCheckStaleSeconds: 259200 # no isolation check of an app has passed for this long (3 days; 3 periods)

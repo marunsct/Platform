@@ -4433,7 +4433,7 @@ paths:
         operator's word that a person's data is erased is their own. For an erase run (ADR 0012 §23) that has not
         ended and is not running: it ends `vouched` (`final`), and `app.person_erasure_vouched` records the reason, what
         the last turn left and the person's pseudonym in the organisation's and the installation's audit logs. 409 when
-        the run has ended or is running; 404 for a run that is not an erasure.
+        the run has ended or is running, or has not had a turn that stopped and is less than a day old; 404 for a run that is not an erasure.
       tags: [operator, bindings]
       requestBody:
         required: true
@@ -7765,7 +7765,8 @@ paths:
         `app` (it erases with its own code on `user.deleted` and `membership.removed`): its erase runs for the person
         become `claimed`, with the report as the app's own words (the rules of `:deleted`'s report: at most 200
         entries, keys of `a-z0-9_.-`, whole numbers; 422 otherwise), and `app.person_erasure_claimed` goes to each
-        organisation's audit log with the person's pseudonym. 404 when Matura has no erase run of that person for the
+        organisation's audit log with the person's pseudonym. A repeat within a minute is answered the same
+        and records nothing. 404 when Matura has no erase run of that person for the
         app. The body may be `{}`.
       tags: [app-backend, bindings]
       security:
