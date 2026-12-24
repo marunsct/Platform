@@ -1157,6 +1157,15 @@
           },
           "expr": "max(matura_billing_export_oldest_pending_seconds{namespace=~\"$namespace\",job=~\"$job\"})",
           "legendFormat": "usage to export"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(matura_webhook_oldest_undelivered_seconds{namespace=~\"$namespace\",job=~\"$job\"})",
+          "legendFormat": "webhook event"
         }
       ]
     }

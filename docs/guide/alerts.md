@@ -32,6 +32,7 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_schema_compatible` | gauge | 0 when a newer migration stopped this replica's version; in process, not from the database |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
 | `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
+| `matura_webhook_oldest_undelivered_seconds` | gauge | age of the oldest event an active or failing endpoint has not passed; 0 when all are up to date. Endpoints of disabled apps are left out |
 | `matura_webhooks_failing` | gauge | endpoints in the `failing` state |
 | `matura_webhooks_failed` | gauge | endpoints in the `failed` state: stopped until an operator acts |
 | `matura_emails_pending` | gauge | emails waiting to be sent |
@@ -124,7 +125,7 @@ Log messages worth alerting on in your log system: `refusing to start`, `audit r
 `because maturad could not be asked`.
 
 The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
-`latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
+`latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `webhookAgeSeconds` (1800), `emailAgeSeconds`, `poolSaturationRatio` (0.9),
 `dependencyErrorRatio` (0.2), `dependencyMinRequestRate` (0.02 a second), `keyServiceErrors` (5 in 15 minutes),
 `bindingRequestedSeconds` (1800), `roleChangeAgeSeconds` (600), `appBindingWaitingSeconds` (3600), `appDataHeldSeconds` (3600), `isolationCheckStaleSeconds` (259200, three days: set it to three times `MATURA_ISOLATION_CHECK_EVERY`), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
 `directoryDeletionAgeSeconds` (3600), `permissionSyncLagSeconds` (300) and `billingExportAgeSeconds` (3600).
@@ -292,13 +293,27 @@ These steps have tests in maturad but have not been exercised against a running 
 
 Warning. An endpoint has more than 100 events to receive for 30 minutes: a receiver that is too slow, or a broken one, for
 which `MaturaWebhooksFailing` fires too. Failed and disabled endpoints are not counted. On a quiet installation a broken endpoint may stay under
-the threshold, so lower it if every event matters.
+the threshold, so lower it if every event matters; `MaturaWebhookOldestUndelivered` watches the time instead.
 
 1. List the endpoints (above): the one with a low `cursor` and `last_error` is behind.
 2. Fix it as above. Setting `status` to `active` retries at once. Delivery resumes where it stopped (exercised: the lag
    returned to 0).
 3. If the endpoint is no longer wanted, disable it (`"status":"disabled"`).
-4. Healthy receivers that cannot keep up: each endpoint gets one event at a time, so make the receiver answer faster.
+4. Healthy receivers that cannot keep up: each endpoint gets one event at a time, so make the receiver answer faster. An
+   endpoint with more to receive starts its next page at once, so the receiver's answer time sets the rate.
+
+## MaturaWebhookOldestUndelivered
+
+Warning. For 10 minutes, the oldest event an active or failing endpoint has not received has been more than 30 minutes
+old. The app works with old memberships and roles: somebody removed since may still have access in it, unless the app
+reads the change feed itself. It fires also when only a few events wait, which `MaturaWebhookLag` does not see.
+
+1. List the endpoints as for [MaturaWebhooksFailing](#maturawebhooksfailing): the active or failing one with the lowest
+   `cursor` is the one that waits; `last_error` says why.
+2. With an error, fix the receiver and set `status` to `active`, which retries at once. Without one, the receiver is too
+   slow for what it is sent: see [MaturaWebhookLag](#maturawebhooklag).
+3. If no endpoint has an error and `matura_events_unsequenced` or the time since the relay's last round grows, the relay
+   is not working: see [MaturaEventsNotSequenced](#maturaeventsnotsequenced).
 
 ## MaturaEmailBacklog
 

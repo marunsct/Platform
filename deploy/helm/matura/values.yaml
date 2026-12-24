@@ -339,6 +339,7 @@ metrics:
       latencyP95Seconds: 1
       unsequencedEvents: 100
       webhookLagEvents: 100
+      webhookAgeSeconds: 1800           # an event a webhook endpoint has not received
       emailAgeSeconds: 1800
       poolSaturationRatio: 0.9          # connections in use of a database pool's maximum
       dependencyErrorRatio: 0.2         # share of calls to Keycloak or OpenFGA that fail (no answer or 5xx)

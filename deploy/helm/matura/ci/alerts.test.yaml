@@ -21,6 +21,8 @@ tests:
         values: '0+0x60'
       - series: 'matura_webhook_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '3+0x60'
+      - series: 'matura_webhook_oldest_undelivered_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '2+0x60'
       - series: 'matura_email_oldest_pending_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '30+0x60'
       - series: 'matura_billing_dead_letters{namespace="test-ns",job="matura",instance="a:6006"}'
@@ -279,6 +281,21 @@ tests:
         eval_time: 35m
         exp_samples:
           - labels: '{alertname="MaturaWebhookLag"}'
+            value: 1
+  # few events behind, but for long
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_webhook_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '2+0x40'
+      - series: 'matura_webhook_oldest_undelivered_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1801+60x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="MaturaWebhookOldestUndelivered"}'
             value: 1
   # old mail
   - interval: 1m
