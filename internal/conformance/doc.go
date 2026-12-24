@@ -19,7 +19,7 @@
 //  4. isolation: a record A creates shows up in A's list but not in B's, and B cannot read it by id;
 //
 //  5. events: a valid event is accepted, a repeat is accepted again (idempotent), and a changed body, a stale
-//     timestamp, another secret's signature or no signature at all are refused with 4xx.
+//     or future timestamp, another secret's signature or no signature at all are refused with 4xx.
 //
 //  6. cache keys and tasks (level 3), when the manifest's conformance section has cache or tasks and a Valkey server
 //     is given: the checker answers the app's bindings calls and forwards its Valkey connections, so that it sees which
@@ -50,7 +50,8 @@
 //
 // {{marker}} in a create path or body is replaced with a unique string; the created record's id is read from the
 // create response's "id" field, or "data.id"; {id} in the read path is replaced with it. read, update, delete, search
-// and export are optional; a resource may name a "parent" resource, whose record the kit makes first ({parent_id} in
+// and export are optional, and what the first three leave out is reported as not tested (a run without read for every
+// resource does not count for the app's isolation level); a resource may name a "parent" resource, whose record the kit makes first ({parent_id} in
 // its endpoints). Methods default to POST for create, GET for list, read, search and export, PATCH for update and
 // DELETE for delete.
 package conformance

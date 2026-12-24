@@ -21,7 +21,7 @@ That statement is shown beside the level and never raises it: the level rests on
 |---|---|---|
 | **Not declared** | "We do not know how this app separates organisations." | Nothing declared: no data map, no `conformance` section, no kit run |
 | **Door only** | "Matura controls who gets in. Separation inside the app is the app maker's statement. Do not put several organisations' confidential data in it." | The app declares a data map or a `conformance` section, or a kit run was recorded, and no evidence below counts |
-| **Verified by probes (reported)** | "The operator of this service reported a test from outside with Matura's test kit on *date*: in *n* kinds of record, one organisation could not list another's records, and could not read, change or delete them where the app offers that. Matura did not run this test itself." | A current kit run, see the rule below |
+| **Verified by probes (reported)** | "The operator of this service reported a test from outside with Matura's test kit on *date*: in *n* kinds of record, one organisation could not list another's records or read them by id, and could not change or delete them where the app declared that to the test. Matura did not run this test itself." | A current kit run, see the rule below |
 | **Database-enforced** | "The database itself refuses another organisation's rows to the database login the app says it uses, for signed-in requests. Checked regularly; last on *date*." When the map leaves some tables to the app's code, the line says "in *n* of the *m* tables of its data map". | A current, passing database check on every database service that may be shared, with at least one table the database protects |
 | **Separate storage** | "This organisation's data is kept in a schema or database that Matura made for it, reached with credentials of its own." | Storage that Matura makes for each organisation |
 
@@ -35,8 +35,9 @@ else holds, and the line says so: "A test from outside, reported by the operator
 one organisation could reach another's records. Until a later test passes, Matura controls only who gets in: do not put
 several organisations' confidential data in this app." A later passing run for the same manifest lifts it.
 
-AgentCanvas, with its data map approved and checked and its kit run recorded, is *Database-enforced (signed-in
-requests)* and *Verified by probes*.
+For example, an app whose data map is checked in its database and whose kit run counts holds both marks: it is shown as
+*Database-enforced*, and the page says that it was also tested from outside. What a given app holds is on its page, with
+the dates; it differs between installations.
 
 ## The rule, exactly
 
@@ -51,9 +52,15 @@ level falls back to the highest one the rest supports.
    when it ends, and one that says it ran more than 6 hours before it is posted is refused;
 3. when Matura recorded it, it named **the manifest Matura held** (below), and that is still the manifest Matura holds;
 4. it had **no failed check** (a failed `isolation/` or `probe/` check is a reported problem, above); and
-5. it tested at least one kind of record across organisations (a passing `isolation/<kind>/list-other` check), with
-   **no skipped or failed `isolation/` check**. A skipped `probe/…` check (an optional probe the kit could not make)
-   does not lower the level; a failed one is a reported problem.
+5. **another organisation asked for a record of every kind by id**: for every resource of the manifest's
+   `conformance.resources`, the checks `isolation/<kind>/list-other` and `isolation/<kind>/read-other` passed, and so did
+   every other `isolation/` check of an endpoint the manifest declares. A resource with only `create` and `list` never
+   lets the kit ask by id, so the run is **incomplete** and does not count; and
+6. it was made with **version 1.3.0 or later** of the kit, which lists what it did not test.
+
+A resource with no `update` or no `delete` endpoint does not stop the run from counting, because some records cannot be
+changed or deleted. The kit cannot tell that from a route left undeclared, so the level then lists it under *Not covered*
+by the kind's name. A skipped `probe/…` check does not lower the level; a failed one is a reported problem.
 
 **The database check counts for "Database-enforced" when**, for every database service that may be shared between
 organisations (its modes include `shared`):
@@ -136,7 +143,7 @@ Always listed on the page, whatever the level:
 | Level | Not covered |
 |---|---|
 | Not declared, Door only | Everything inside the app |
-| Verified by probes (reported) | Routes the app did not declare to the test; background work; files and search indexes; public routes that need no sign-in; the rows in the app's database, which nobody has checked |
+| Verified by probes (reported) | Routes the app did not declare to the test, with the kinds of record that have no `update` or `delete` declared named (also under Database-enforced when both marks are held); background work; files and search indexes; public routes that need no sign-in; the rows in the app's database, which nobody has checked |
 | Database-enforced | Public routes; background work, which may use a database login of its own; files and search indexes outside the data map; whether the app tells the database which organisation a request is for (only the test from outside shows that, and the line is added while that mark is missing); the tables the map says the app protects, with the reason; whatever the map lists as `outside` |
 | Separate storage | Files, caches and search indexes outside the database; what the app keeps in memory or sends to other services |
 
@@ -159,12 +166,15 @@ so such a table is seen by neither the deletion check nor the isolation check).
 
 An organisation is never shown the build, the kit's version, a hash or a host.
 
+The operator's page is worked out on each read. What organisations are shown is held for up to a minute by each `maturad`
+replica; the replica that records a kit run forgets it at once.
+
 ## Getting a higher level
 
 - **Door only to Verified by probes (reported)**: run [the kit](conformance.md#recording-the-result-in-matura) with
   `--report-to` and a token of the scope `app-conformance:<app slug>`, against a copy of the build you run, with the
   manifest Matura holds, for every kind of record the app holds; repeat at least every 30 days and after each change of
-  the manifest.
+  the manifest. The manifest must let the kit ask by id: see the next section.
 - **To Database-enforced**: declare the [data map](data-map.md), put row-level security on the mapped tables (forced,
   with a policy for `PUBLIC` or for a role both the app's login and the check login have), run the app as a login that
   is not the owner and cannot bypass it, name it as `runtime_role`, register and test the check login, and keep at least
@@ -172,6 +182,45 @@ An organisation is never shown the build, the kit's version, a hash or a host.
   regularly. Approving the map is not needed for this level; it is needed for a deletion to finish on Matura's count.
 - **To Separate storage**: offer only `schema` and `database` modes with `manager: platform`
   ([placement modes](designing-apps-for-matura.md)); the organisation's own binding decides what it is shown.
+
+## When a kit run is "incomplete"
+
+The app's page then says why the run does not count and, after **To make it count**, what to do (`probes.reason` and
+`probes.fix` of `GET /admin/v1/apps/{slug}/isolation`). The app falls back to *Door only*, or keeps *Database-enforced*
+or *Separate storage* where that evidence holds. Organisations are shown the reason, not the instructions.
+
+| The page says | Do this |
+|---|---|
+| "never asked for another organisation's records by id (*kinds*)" | Declare `read` for each kind named, steps 1 to 4 below |
+| "was made with an earlier version of the test kit" | Steps 3 and 4 with kit 1.3.0 or later; the manifest is complete |
+| "did not test every kind of record across organisations (*kinds*)" | The manifest declares an endpoint the kit could not try. The block `Not tested` at the end of its report says which and why; correct that, then steps 3 and 4 |
+
+1. In the app's manifest, give **every** entry of `conformance.resources` a `read` endpoint: the route that answers one
+   record, with `{id}` in its path. Add `update` and `delete` where the app has such routes:
+
+   ```json
+   {
+     "name": "notes",
+     "create": {"path": "/api/notes", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+     "list":   {"path": "/api/notes", "permission": "note.read"},
+     "read":   {"path": "/api/notes/{id}", "permission": "note.read"},
+     "update": {"path": "/api/notes/{id}", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+     "delete": {"path": "/api/notes/{id}", "permission": "note.write"}
+   }
+   ```
+
+   The create answer must carry the record's `id` (or `data.id`), and another organisation's request must be answered
+   403 or 404. A resource with a `parent` may use `{parent_id}` in these paths too
+   ([all fields](conformance.md#the-manifests-conformance-section)).
+2. Apply the manifest (**Update from manifest** on the app's page, or `PUT /admin/v1/apps/{slug}`). This makes every
+   earlier kit run one for another manifest, so go on to step 3.
+3. Run the kit with that same file: `MATURA_TOKEN=mop_... ./matura-conformance --app <url> --manifest <file>
+   --report-to <maturad URL>`, the token with the scope `app-conformance:<app slug>`.
+4. Look at the app's page: **Tested from outside** says *Counts*.
+
+An app that has a kind of record with no route that answers one record by id cannot hold *Verified by probes* while that
+kind is in the manifest: the kit has no way to show what the level says. The [database check](data-map.md#13-isolation-checks)
+does not need such a route.
 
 ## What a declared integration profile adds
 

@@ -1565,7 +1565,8 @@ keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
 the isolation check of the app's database and the conformance kit's recorded run, and only evidence that is recent,
 passing and for the current manifest counts. A kit run is recorded only from an operator's own sign-in or a token of the
 scope `app-conformance:<slug>`, only for the manifest Matura holds and within 6 hours of the run, with Matura's own
-time and hash; it is shown as reported by the operator. A recorded run that saw one organisation reach another's
+time and hash; it is shown as reported by the operator. It counts only when it asked for another organisation's records
+of every declared kind by id. A recorded run that saw one organisation reach another's
 records caps the level at Door only. The rows of a shared database are the app's to keep apart; this text says
 how well it was shown, not that Matura enforces it.
 
