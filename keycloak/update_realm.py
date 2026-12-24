@@ -33,6 +33,8 @@ What it does:
   cli      switches the password grant off for Keycloak's own client "admin-cli" of this realm (not the master realm's,
            which administrators and this script use), so that no client of the realm takes a password at the token
            endpoint unless you made one that does.
+  login    adds the client "matura-cli", which `matura login` signs operators in with, exactly as the realm file has it.
+           A client of that name that exists is never changed: when it differs from the file, the script says in what.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -64,6 +66,10 @@ ADDED_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REM
                 "REMOVE_FEDERATED_IDENTITY_ERROR", "CODE_TO_TOKEN_ERROR"]
 LISTENER = "matura-events"
 CLI = "admin-cli"
+LOGIN = "matura-cli"
+# what decides who can sign in through a client and what its tokens are good for
+LOGIN_SETTINGS = ("enabled", "publicClient", "bearerOnly", "standardFlowEnabled", "implicitFlowEnabled",
+                  "directAccessGrantsEnabled", "serviceAccountsEnabled")
 
 
 def q(alias):
@@ -201,6 +207,26 @@ def cli_takes_passwords(kc):
     return bool((client(kc, CLI) or {}).get("directAccessGrantsEnabled"))
 
 
+def login_client(path):
+    """The realm file's client of `matura login`; None in a file that has none."""
+    with open(path, encoding="utf-8") as f:
+        return next((c for c in json.load(f).get("clients", []) if c["clientId"] == LOGIN), None)
+
+
+def login_differences(have, want):
+    """The settings in which the realm's client is not the realm file's."""
+    out = [s for s in LOGIN_SETTINGS if bool(have.get(s)) != bool(want.get(s))]
+    out += [s for s in ("redirectUris", "webOrigins") if sorted(have.get(s) or []) != sorted(want.get(s) or [])]
+    attributes = have.get("attributes") or {}
+    # Keycloak may leave out an attribute that is not set, which for these switches is "false"
+    out += [a for a, v in want["attributes"].items() if attributes.get(a, "false") != v]
+
+    def mappers(c):
+        return sorted((m["protocolMapper"], m.get("config", {}).get("included.client.audience", ""))
+                      for m in c.get("protocolMappers") or [])
+    return out + (["protocolMappers"] if mappers(have) != mappers(want) else [])
+
+
 def consent_uris_missing(client):
     """The consent page's addresses the portal's client lacks: one beside each invitation-accept address."""
     uris = client.get("redirectUris") or []
@@ -335,6 +361,17 @@ def main():
     if cli:
         plan.todo(f'switching off the password grant of "{CLI}" in this realm (not in the master realm)')
 
+    login_wanted = login_client(args.realm_file)
+    login_found = client(kc, LOGIN) if login_wanted else None
+    login = bool(login_wanted) and login_found is None
+    if login:
+        plan.todo(f'the client "{LOGIN}", which `matura login` signs operators in with')
+    elif login_found:
+        different = login_differences(login_found, login_wanted)
+        if different:
+            plan.note(f'the client "{LOGIN}" is not as the realm file has it ({", ".join(different)}): left as it is. '
+                      "Delete it and run this again, or `matura login` may not work")
+
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
         return 0
@@ -385,6 +422,9 @@ def main():
         found["directAccessGrantsEnabled"] = False
         kc.call("PUT", f"/clients/{found['id']}", found)
         print(f'done: the password grant of "{CLI}"', flush=True)
+    if login:
+        kc.call("POST", "/clients", login_wanted)
+        print(f'done: the client "{LOGIN}"', flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

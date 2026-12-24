@@ -5,12 +5,14 @@ package keycloak_test
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/marunsct/Platform/internal/config"
+	"github.com/marunsct/Platform/internal/store"
 )
 
 // TestRealmRequiresASecondFactorOfOperators reads the shipped realm: every way a person signs in asks a holder of the
@@ -237,5 +239,52 @@ func TestRealmAllowsNoPasswordGrant(t *testing.T) {
 	}
 	if got := realm.SMTP["starttls"]; got != "${MATURA_KEYCLOAK_SMTP_STARTTLS:true}" {
 		t.Errorf("starttls: %s", got)
+	}
+}
+
+// TestRealmCommandLineClient: the client of `matura login` can only do the authorisation code flow with PKCE (S256),
+// back to a port of the person's own computer, and gives maturad's audience. Its tokens end with the sign-in session:
+// it may not ask for offline ones.
+func TestRealmCommandLineClient(t *testing.T) {
+	raw, err := os.ReadFile("../../keycloak/realm/matura-realm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realm struct {
+		Clients []map[string]any `json:"clients"`
+	}
+	if err := json.Unmarshal(raw, &realm); err != nil {
+		t.Fatal(err)
+	}
+	var cli, console map[string]any
+	for _, c := range realm.Clients {
+		switch c["clientId"] {
+		case store.CLIClientID:
+			cli = c
+		case "matura-console":
+			console = c
+		}
+	}
+	if cli == nil {
+		t.Fatal("the realm has no client " + store.CLIClientID)
+	}
+	for setting, want := range map[string]any{"enabled": true, "publicClient": true, "standardFlowEnabled": true,
+		"implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false,
+		"redirectUris": []any{"http://127.0.0.1/*"}, "webOrigins": []any{},
+		"defaultClientScopes": []any{"web-origins", "acr", "profile", "roles", "basic", "email"},
+		"protocolMappers":     console["protocolMappers"],
+		"attributes": map[string]any{"pkce.code.challenge.method": "S256",
+			"oauth2.device.authorization.grant.enabled": "false", "oidc.ciba.grant.enabled": "false"}} {
+		if !reflect.DeepEqual(cli[setting], want) {
+			t.Errorf("%s: %v, want %v", setting, cli[setting], want)
+		}
+	}
+	if _, set := cli["optionalClientScopes"]; set {
+		t.Error("the client has optional scopes")
+	}
+	for _, uri := range console["redirectUris"].([]any) {
+		if strings.Contains(uri.(string), "127.0.0.1") || strings.Contains(uri.(string), "localhost") {
+			t.Errorf("the portal's client goes back to %s", uri)
+		}
 	}
 }

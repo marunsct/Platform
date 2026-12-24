@@ -41,7 +41,7 @@ type ClientResult struct {
 // reservedClientIDs are Keycloak's own clients and those of the shipped realm. Whatever a manifest calls its client,
 // Matura neither creates nor changes one of these, nor the ones this installation is configured with.
 var reservedClientIDs = []string{"account", "account-console", "admin-cli", "broker", "realm-management",
-	"security-admin-console", "matura-admin", "matura-api", "matura-console"}
+	"security-admin-console", "matura-admin", "matura-api", "matura-console", store.CLIClientID}
 
 func (s *Server) reservedClient(clientID string) bool {
 	id := strings.ToLower(clientID)

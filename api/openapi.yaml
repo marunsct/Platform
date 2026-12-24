@@ -13564,8 +13564,11 @@ components:
                 $ref: '#/components/schemas/MeterUsage'
     Stats:
       type: object
-      required: [tenants, users, apps, operator_second_factor, social]
+      required: [tenants, users, apps, version, operator_second_factor, social]
       properties:
+        version:
+          type: string
+          description: The version of the maturad that answers (`dev` for a build that has none).
         operator_second_factor:
           type: string
           enum: [required, off]
