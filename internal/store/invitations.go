@@ -241,7 +241,7 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 		owners := in.TenantRole == "owner"
 		if !owners {
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invitation WHERE tenant_id = $1
-				AND lower(email) = lower($2) AND state = 'pending' AND tenant_role = 'owner')`, tenantID, in.Email).
+				AND email_lower = lower($2) AND state = 'pending' AND tenant_role = 'owner')`, tenantID, in.Email).
 				Scan(&owners); err != nil {
 				return err
 			}
@@ -334,7 +334,7 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			return fmt.Errorf("%w: %s is already a member", ErrConflict, in.Email)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE invitation SET state = 'revoked' WHERE tenant_id = $1
-			AND lower(email) = lower($2) AND state = 'pending'`, tenantID, in.Email); err != nil {
+			AND email_lower = lower($2) AND state = 'pending'`, tenantID, in.Email); err != nil {
 			return err
 		}
 		v, err := nextVersion(ctx, tx)

@@ -3047,14 +3047,20 @@ sequence order from its own cursor (`fga_state.cursor`) and applies each change 
 | `app.role.updated` with `previous_name` | the role's grants move to the new name |
 | `grant.updated` (follows a rename) | the tuple under `previous_role` deleted, and the one under `role` written for an active grant; this removes names that a later rename had already replaced when the earlier one was read |
 | `app.manifest.updated` | the app's model is written if it changed |
-| `tenant.deleting` | every tuple of the tenant is deleted (one full read of the store) |
+| `tenant.deleting` | the tuples of the tenant's memberships, workspaces, active grants and SCIM group members are deleted, and a pass over the store is asked for (below) |
 
 With no cursor (first run, a store OpenFGA no longer has, or a cursor older than the outbox keeps) the worker
 makes a full sync: it writes every current fact (active memberships, live workspaces, active grants and SCIM group
 members, of tenants not being deleted), then reads the whole store and deletes the tuples of the kinds it keeps that
-are not among those facts (`tenant#<tenant role>`, `workspace#tenant`, `group#member`, `role#assignee`; apps cannot
-write these, and tuples on apps' own types stay), and continues from the outbox position read with the facts, so changes
-made since are applied again.
+no record says any more (`tenant#<tenant role>`, `workspace#tenant`, `group#member`, `role#assignee`; apps cannot
+write these, and tuples on apps' own types stay) and every tuple of deleted tenants, and continues from the outbox
+position read before the first fact, so changes made since are applied again. It reads records and tuples in pages, and
+holds no more than a page of either.
+
+Once a tenant was deleted, a pass over the whole store deletes every tuple of the tenants that are `deleting` or
+`deleted`: what their apps wrote, and Matura's own of records already gone. One pass serves all of them. It begins when no
+change waits, at most once an hour (`fga_state.sweep_due`, `swept_at`), and takes at most about half a second of each
+round.
 
 A change that can never be applied, because OpenFGA refuses what it says (400) or its payload cannot be read, is
 skipped after 20 attempts in a row: the cursor moves past it, `fga_state.skipped` counts it, the installation's audit

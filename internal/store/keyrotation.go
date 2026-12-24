@@ -25,25 +25,30 @@ type sealedColumn struct {
 	reported      string // the table's name in reports and errors, when not table
 	id            string // SQL naming a row as text
 	match         string // SQL finding the row so named ($1)
+	order         string // the key the rows are read in the order of
+	after         string // SQL finding the rows that follow the one so named ($1) in that order
 	where         string // further condition on the rows to read, if any
 	aad           string // the associated data is this followed by the row's name, and aadSuffix
 	aadSuffix     string
 }
 
 func byColumn(table, key, column, aad, suffix string) sealedColumn {
-	return sealedColumn{table: table, column: column, id: key + "::text", match: key + " = $1::uuid", aad: aad, aadSuffix: suffix}
+	return sealedColumn{table: table, column: column, id: key + "::text", match: key + " = $1::uuid",
+		order: key, after: key + " > $1::uuid", aad: aad, aadSuffix: suffix}
 }
 
 var sealedColumns = []sealedColumn{
 	byColumn("service_instance", "id", "admin_secret", "db_server:", "").as("db_server"),
-	byColumn("binding", "id", "role_secret", "placement:", ":runtime").as("placement"),
-	byColumn("binding", "id", "owner_role_secret", "placement:", ":owner").as("placement"),
+	// a value that moves to another column while the columns are read one after another must be read before it moves or
+	// after: the column it comes from stands first
 	byColumn("binding", "id", "pending_role_secret", "placement:", ":runtime").as("placement"),
 	byColumn("binding", "id", "pending_owner_secret", "placement:", ":owner").as("placement"),
+	byColumn("binding", "id", "role_secret", "placement:", ":runtime").as("placement"),
+	byColumn("binding", "id", "owner_role_secret", "placement:", ":owner").as("placement"),
 	byColumn("webhook_endpoint", "id", "secret", "webhook:", ""),
 	// the secret a rotation replaced, while it still signs (it was moved from secret, so it has the same data)
 	{table: "webhook_endpoint", column: "previous_secret", id: "id::text", match: "id = $1::uuid",
-		where: "previous_secret_expires_at > now()", aad: "webhook:"},
+		order: "id", after: "id > $1::uuid", where: "previous_secret_expires_at > now()", aad: "webhook:"},
 	byColumn("audit_sink", "id", "secret", "audit_sink:", ""),
 	// the read-only (or delete) login an operator registered for an app's own database (ADR 0012 §7.1)
 	byColumn("app_data_login", "id", "secret", "app_data_login:", ""),
@@ -62,10 +67,12 @@ var sealedColumns = []sealedColumn{
 	// the model provider's API key, under the installation's key only and bound to the endpoint it was entered for
 	// (provider.KeyAAD): the row is named by that origin
 	{table: "assistant_settings", column: "key_sealed", id: "key_origin", match: "id = 1 AND key_origin = $1",
+		order: "key_origin", after: "key_origin > $1",
 		aad: "assistant_settings:api_key:"},
 	// tenant keys sealed by the tenant's own key (BYOK) are not the installation's to open
 	{table: "tenant_key", column: "wrapped", id: "tenant_id::text || ':' || version",
 		match: "tenant_id = split_part($1, ':', 1)::uuid AND version = split_part($1, ':', 2)::int",
+		order: "tenant_id, version", after: "(tenant_id, version) > (split_part($1, ':', 1)::uuid, split_part($1, ':', 2)::int)",
 		where: "sealed_by = 'installation' AND status <> 'destroyed'", aad: "tenant_key:"},
 }
 
@@ -87,33 +94,84 @@ func (it sealedItem) name() string {
 }
 func (it sealedItem) aad() string { return it.col.aad + it.row + it.col.aadSuffix }
 
-// sealedItems reads every stored sealed value.
-func (s *Store) sealedItems(ctx context.Context) ([]sealedItem, error) {
-	var out []sealedItem
-	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		out = nil
-		for i := range sealedColumns {
-			c := &sealedColumns[i]
-			q := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s IS NOT NULL`, c.id, c.column, c.table, c.column)
-			if c.where != "" {
-				q += " AND " + c.where
+// sealedPage is how many sealed values are read at a time.
+const sealedPage = 1000
+
+// underTenantKey is the condition of a value sealed under a tenant key: the installation's keys do not open it.
+func (c sealedColumn) underTenantKey() string {
+	return fmt.Sprintf(`substr(%s, 1, 1) = '\x%02x'::bytea`, c.column, secrets.TenantVersion)
+}
+
+// from is the table and the condition of the rows that hold a value.
+func (c sealedColumn) from() string {
+	q := fmt.Sprintf(`FROM %s WHERE %s IS NOT NULL`, c.table, c.column)
+	if c.where != "" {
+		q += " AND " + c.where
+	}
+	return q
+}
+
+// eachSealed calls fn with every stored value the installation's keys seal, until fn fails. It reads a page of rows at a
+// time and has no transaction open meanwhile. A page counts the values under tenant keys too, though they stay in the
+// database, so that none takes long to find.
+func (s *Store) eachSealed(ctx context.Context, fn func(sealedItem) error) error {
+	for i := range sealedColumns {
+		c := &sealedColumns[i]
+		for last, more := []any{}, true; more; {
+			q := fmt.Sprintf(`SELECT %s AS sealed_row, CASE WHEN NOT %s THEN %s END %s`, c.id, c.underTenantKey(), c.column, c.from())
+			if len(last) > 0 {
+				q += " AND " + c.after
 			}
-			rows, err := tx.Query(ctx, q+" ORDER BY 1")
-			if err != nil {
+			q += fmt.Sprintf(` ORDER BY %s LIMIT %d`, c.order, sealedPage)
+			var page []sealedItem
+			if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+				if err := inKeyOrder(ctx, tx); err != nil {
+					return err
+				}
+				rows, err := tx.Query(ctx, q, last...)
+				if err != nil {
+					return err
+				}
+				page, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (sealedItem, error) {
+					it := sealedItem{col: c}
+					err := r.Scan(&it.row, &it.ct)
+					return it, err
+				})
+				return err
+			}); err != nil {
 				return err
 			}
-			items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sealedItem, error) {
-				it := sealedItem{col: c}
-				return it, r.Scan(&it.row, &it.ct)
-			})
-			if err != nil {
+			for _, it := range page {
+				if it.ct == nil {
+					continue
+				}
+				if err := fn(it); err != nil {
+					return err
+				}
+			}
+			if more = len(page) == sealedPage; more {
+				last = []any{page[len(page)-1].row}
+			}
+		}
+	}
+	return nil
+}
+
+// countSealed counts the stored sealed values, and those of them under tenant keys.
+func (s *Store) countSealed(ctx context.Context) (all, tenants int, err error) {
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		all, tenants = 0, 0
+		for _, c := range sealedColumns {
+			var n, under int
+			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*), count(*) FILTER (WHERE %s) %s`, c.underTenantKey(),
+				c.from())).Scan(&n, &under); err != nil {
 				return err
 			}
-			out = append(out, items...)
+			all, tenants = all+n, tenants+under
 		}
 		return nil
 	})
-	return out, err
+	return all, tenants, err
 }
 
 // The roles a key has in KeyStatus.
@@ -150,10 +208,6 @@ type KeyUse struct {
 func (s *Store) KeyStatus(ctx context.Context, ring *secrets.Ring) (KeyStatus, error) {
 	current := ring.Primary().ID()
 	out := KeyStatus{CurrentKey: current, Keys: []KeyUse{}}
-	items, err := s.sealedItems(ctx)
-	if err != nil {
-		return out, err
-	}
 	type use struct{ id, role string }
 	at := map[use]int{}
 	entry := func(id, role string) *KeyUse {
@@ -172,10 +226,7 @@ func (s *Store) KeyStatus(ctx context.Context, ring *secrets.Ring) (KeyStatus, e
 		}
 	}
 	tried := map[string]bool{}
-	for _, it := range items {
-		if len(it.ct) > 0 && it.ct[0] == secrets.TenantVersion {
-			continue
-		}
+	err := s.eachSealed(ctx, func(it sealedItem) error {
 		id := secrets.KeyID(it.ct)
 		role := KeyPrevious
 		if _, ok := ring.Wrapper(id); !ok {
@@ -184,7 +235,7 @@ func (s *Store) KeyStatus(ctx context.Context, ring *secrets.Ring) (KeyStatus, e
 			role = KeyCurrent
 		}
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return err
 		}
 		k := entry(id, role)
 		k.Items++
@@ -192,7 +243,7 @@ func (s *Store) KeyStatus(ctx context.Context, ring *secrets.Ring) (KeyStatus, e
 		switch role {
 		case KeyNotConfigured:
 			out.UnopenableItems++
-			continue
+			return nil
 		case KeyPrevious:
 			out.PreviousKeyItems++
 		}
@@ -203,6 +254,10 @@ func (s *Store) KeyStatus(ctx context.Context, ring *secrets.Ring) (KeyStatus, e
 				k.Error = it.name() + " " + it.row + ": " + err.Error()
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return out, err
 	}
 	for i := range out.Keys {
 		out.Keys[i].Removable = out.Keys[i].Role == KeyPrevious && out.Keys[i].Items == 0
@@ -234,22 +289,23 @@ type RewrapResult struct {
 func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring, progress ...func(done, total int)) (RewrapResult, error) {
 	res := RewrapResult{Failed: map[string]int{}}
 	ctx = LongWork(ctx)
-	items, err := s.sealedItems(ctx)
+	total, tenants, err := s.countSealed(ctx)
 	if err != nil {
 		return res, err
 	}
 	tell := func(done int) {
 		for _, p := range progress {
 			if p != nil {
-				p(done, len(items))
+				p(done, max(done, total)) // values stored since the count
 			}
 		}
 	}
-	handled := 0
+	handled := tenants // what is sealed under tenant keys needs nothing
+	res.Unchanged = tenants
 	defer func() { tell(handled) }()
-	for _, it := range items {
-		if err = ctx.Err(); err != nil {
-			break
+	err = s.eachSealed(ctx, func(it sealedItem) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		tell(handled)
 		out, changed, rerr := ring.Rewrap(it.ct, it.aad())
@@ -264,21 +320,19 @@ func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring, progress 
 		default:
 			c := it.col
 			var saved int64
-			err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+			if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s = $2 WHERE %s AND %s = $3`, c.table, c.column,
 					c.match, c.column), it.row, out, it.ct)
 				saved = tag.RowsAffected()
 				return err
-			})
-			if err == nil {
-				res.Rewrapped += int(saved)
+			}); err != nil {
+				return err
 			}
-		}
-		if err != nil {
-			break
+			res.Rewrapped += int(saved)
 		}
 		handled++
-	}
+		return nil
+	})
 	// recorded even when the run was cut short: what it saved stays saved
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()

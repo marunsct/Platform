@@ -8,9 +8,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/marunsct/Platform/internal/fga"
 	"github.com/marunsct/Platform/internal/store"
@@ -27,39 +31,89 @@ type Service struct {
 	StoreName string // OpenFGA store name; default "matura"
 	Log       *slog.Logger
 
-	mu        sync.Mutex
-	storeID   string
-	baseModel string
-	models    map[uuid.UUID]appModel
+	// known is what set-up found or made, read by every check without waiting; nil until then. mu is held to replace it,
+	// never while OpenFGA or the database is asked.
+	known  atomic.Pointer[known]
+	mu     sync.Mutex
+	flight singleflight.Group // set-up in progress, shared by everyone waiting for it
 }
+
+// known is replaced, never changed.
+type known struct {
+	base   *baseStore
+	models map[uuid.UUID]appModel
+}
+
+// baseStore is one set-up of the store: a later one, after the store or its models were forgotten, is another pointer.
+type baseStore struct{ id, model string }
 
 type appModel struct {
 	hash, id string
 	types    []string
 }
 
+// setUpTime bounds one set-up, which goes on when the call that began it gives up: others may wait for it.
+const setUpTime = time.Minute
+
+// once runs fn for everyone who asks for key at the same time. Each waits no longer than its own ctx.
+func once[T any](ctx context.Context, s *Service, key string, fn func(context.Context) (T, error)) (T, error) {
+	done := s.flight.DoChan(key, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setUpTime)
+		defer cancel()
+		return fn(ctx)
+	})
+	var none T
+	select {
+	case <-ctx.Done():
+		return none, ctx.Err()
+	case r := <-done:
+		if r.Err != nil {
+			return none, r.Err
+		}
+		return r.Val.(T), nil
+	}
+}
+
 // Ready returns the store and Matura's base model, creating them on first use. A store id recorded earlier is
 // checked once per process; when OpenFGA no longer has it, the store is found by name or created again, and a new
 // store makes the Syncer write every fact again.
 func (s *Service) Ready(ctx context.Context) (storeID, baseModel string, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ready(ctx)
-}
-
-func (s *Service) ready(ctx context.Context) (string, string, error) {
-	if s.storeID != "" && s.baseModel != "" {
-		return s.storeID, s.baseModel, nil
-	}
-	st, err := s.Store.FGAState(ctx)
+	b, err := s.ready(ctx)
 	if err != nil {
 		return "", "", err
+	}
+	return b.id, b.model, nil
+}
+
+func (s *Service) ready(ctx context.Context) (*baseStore, error) {
+	if k := s.known.Load(); k != nil {
+		return k.base, nil
+	}
+	return once(ctx, s, "store", func(ctx context.Context) (*baseStore, error) {
+		if k := s.known.Load(); k != nil { // set up since
+			return k.base, nil
+		}
+		b, err := s.setUp(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.known.Store(&known{base: b})
+		return b, nil
+	})
+}
+
+func (s *Service) setUp(ctx context.Context) (*baseStore, error) {
+	st, err := s.Store.FGAState(ctx)
+	if err != nil {
+		return nil, err
 	}
 	id := st.StoreID
 	if id != "" {
 		ok, err := s.Client.StoreExists(ctx, id)
 		if err != nil {
-			return "", "", err
+			return nil, err
 		}
 		if !ok {
 			id = ""
@@ -71,15 +125,15 @@ func (s *Service) ready(ctx context.Context) (string, string, error) {
 			name = "matura"
 		}
 		if id, err = s.Client.FindStore(ctx, name); err != nil {
-			return "", "", err
+			return nil, err
 		}
 		if id == "" {
 			if id, err = s.Client.CreateStore(ctx, name); err != nil {
-				return "", "", err
+				return nil, err
 			}
 		}
 		if err := s.Store.SetFGAStore(ctx, id); err != nil {
-			return "", "", err
+			return nil, err
 		}
 		if id != st.StoreID {
 			st = store.FGAState{StoreID: id}
@@ -89,51 +143,76 @@ func (s *Service) ready(ctx context.Context) (string, string, error) {
 	if st.BaseModelID == "" || st.BaseHash != base.Hash() {
 		mid, err := s.Client.WriteModel(ctx, id, base)
 		if err != nil {
-			return "", "", err
+			return nil, err
 		}
 		if err := s.Store.SetFGABaseModel(ctx, mid, base.Hash()); err != nil {
-			return "", "", err
+			return nil, err
 		}
 		st.BaseModelID = mid
 	}
-	s.storeID, s.baseModel = id, st.BaseModelID
-	return s.storeID, s.baseModel, nil
+	return &baseStore{id: id, model: st.BaseModelID}, nil
 }
 
-// AppModel returns the store and the model to use for the app, writing the app's model when it changed.
+// AppModel returns the store and the model to use for the app, writing the app's model when it changed. A model that
+// is slow to write holds up that app's checks only.
 func (s *Service) AppModel(ctx context.Context, app store.App) (storeID, modelID string, types []string, err error) {
 	own, ok := app.Manifest.FGAModel()
 	if !ok {
 		return "", "", nil, ErrNoModel
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if storeID, _, err = s.ready(ctx); err != nil {
-		return "", "", nil, err
-	}
 	m := fga.ForApp(app.Slug, own)
 	h := m.Hash()
-	if c, ok := s.models[app.ID]; ok && c.hash == h {
-		return storeID, c.id, c.types, nil
+	if k := s.known.Load(); k != nil {
+		if c, ok := k.models[app.ID]; ok && c.hash == h {
+			return k.base.id, c.id, c.types, nil
+		}
 	}
-	id, err := s.Store.FGAAppModel(ctx, app.ID, h)
+	type written struct {
+		base  *baseStore
+		model appModel
+	}
+	w, err := once(ctx, s, app.ID.String()+" "+h, func(ctx context.Context) (written, error) {
+		b, err := s.ready(ctx)
+		if err != nil {
+			return written{}, err
+		}
+		id, err := s.Store.FGAAppModel(ctx, app.ID, h)
+		if err != nil {
+			return written{}, err
+		}
+		if id == "" {
+			if id, err = s.Client.WriteModel(ctx, b.id, m); err != nil {
+				return written{}, err
+			}
+			if err := s.Store.SetFGAAppModel(ctx, app.ID, h, id); err != nil {
+				return written{}, err
+			}
+			s.log().Info("authorization model written", "app", app.Slug, "model", id)
+		}
+		out := written{base: b, model: appModel{hash: h, id: id, types: own.TypeNames()}}
+		s.keep(b, app.ID, out.model)
+		return out, nil
+	})
 	if err != nil {
 		return "", "", nil, err
 	}
-	if id == "" {
-		if id, err = s.Client.WriteModel(ctx, storeID, m); err != nil {
-			return "", "", nil, err
-		}
-		if err := s.Store.SetFGAAppModel(ctx, app.ID, h, id); err != nil {
-			return "", "", nil, err
-		}
-		s.log().Info("authorization model written", "app", app.Slug, "model", id)
+	return w.base.id, w.model.id, w.model.types, nil
+}
+
+// keep remembers an app's model, unless the store it was written to was forgotten meanwhile.
+func (s *Service) keep(b *baseStore, appID uuid.UUID, m appModel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := s.known.Load()
+	if k == nil || k.base != b {
+		return
 	}
-	if s.models == nil {
-		s.models = map[uuid.UUID]appModel{}
+	models := maps.Clone(k.models)
+	if models == nil {
+		models = map[uuid.UUID]appModel{}
 	}
-	s.models[app.ID] = appModel{hash: h, id: id, types: own.TypeNames()}
-	return storeID, id, own.TypeNames(), nil
+	models[appID] = m
+	s.known.Store(&known{base: b, models: models})
 }
 
 // Checked passes err on, first forgetting the store and models when OpenFGA no longer knows them, so the next call
@@ -141,12 +220,13 @@ func (s *Service) AppModel(ctx context.Context, app store.App) (storeID, modelID
 func (s *Service) Checked(ctx context.Context, err error) error {
 	var e *fga.Error
 	if errors.As(err, &e) && e.Stale() {
-		s.mu.Lock()
-		s.storeID, s.baseModel, s.models = "", "", nil
-		s.mu.Unlock()
+		// the record first: a set-up that begins once they are forgotten here must not read them there
 		if ferr := s.Store.ForgetFGAModels(ctx); ferr != nil {
 			s.log().Warn("forgetting OpenFGA models failed", "err", ferr)
 		}
+		s.mu.Lock()
+		s.known.Store(nil)
+		s.mu.Unlock()
 	}
 	return err
 }

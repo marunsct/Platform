@@ -80,7 +80,7 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			email = *out.Profile.Email
 		}
 		rows, err = tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation
-			WHERE ($2 <> '' AND lower(email) = lower($2)) OR accepted_by = $1 ORDER BY created_at`, userID, email)
+			WHERE ($2 <> '' AND email_lower = lower($2)) OR accepted_by = $1 ORDER BY created_at`, userID, email)
 		if err != nil {
 			return err
 		}

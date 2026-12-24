@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,14 +29,35 @@ const syncLock = 7351009
 type Syncer struct {
 	Service  *Service
 	Interval time.Duration // between rounds; default 1 s
-	Batch    int           // outbox rows per round; default 500
+	Batch    int           // outbox rows per round, and records per page of a full sync; default 500
 	// SkipAfter is how many attempts in a row a change that is refused or unreadable gets before it is skipped;
 	// default 20.
 	SkipAfter int
+	// SweepEvery is the least time between two passes over the OpenFGA store for what apps wrote about deleted
+	// organisations; default 1 h.
+	SweepEvery time.Duration
 
 	// refused counts the attempts at the change refusedSeq that failed for good. Only the loop's goroutine uses them.
 	refusedSeq int64
 	refused    int
+	// sweep is the pass for deleted organisations in progress, a part of it in each round; purged is whether one was
+	// deleted since it began, and due whether that made a pass due. Only the loop's goroutine uses them.
+	sweep       *scan
+	purged, due bool
+}
+
+func (s *Syncer) batch() int {
+	if s.Batch <= 0 {
+		return 500
+	}
+	return s.Batch
+}
+
+func (s *Syncer) sweepEvery() time.Duration {
+	if s.SweepEvery <= 0 {
+		return time.Hour
+	}
+	return s.SweepEvery
 }
 
 // payloadError is a change whose payload cannot be read.
@@ -86,6 +108,7 @@ func (s *Syncer) lead(ctx context.Context) {
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	s.sweep = nil // another replica may have led meanwhile
 	for {
 		err := s.Round(ctx)
 		if ctx.Err() == nil {
@@ -115,10 +138,7 @@ func (s *Syncer) Round(ctx context.Context) error {
 	if st.Cursor == nil {
 		return s.resync(ctx)
 	}
-	batch := s.Batch
-	if batch == 0 {
-		batch = 500
-	}
+	batch := s.batch()
 	changes, err := s.Service.Store.OutboxAfter(ctx, *st.Cursor, batch)
 	if errors.Is(err, store.ErrGone) {
 		return s.resync(ctx)
@@ -148,6 +168,9 @@ func (s *Syncer) Round(ctx context.Context) error {
 		s.refused = 0
 		cursor = c.Seq
 	}
+	if len(changes) < batch && (st.SweepDue || s.due) { // nothing waits
+		return s.sweepDeleted(ctx)
+	}
 	return nil
 }
 
@@ -169,42 +192,38 @@ func (s *Syncer) giveUp(c store.Change, err error) bool {
 }
 
 // resync writes every current fact, deletes the tuples of facts that have ended, then continues from the outbox
-// position the facts were read at: changes made since are applied again.
+// position taken before the first fact was read: changes made since are applied again. It holds one page of records and
+// of tuples at a time.
 func (s *Syncer) resync(ctx context.Context) error {
 	storeID, base, err := s.Service.Ready(ctx)
 	if err != nil {
 		return err
 	}
-	facts, err := s.Service.Store.FGAFacts(ctx)
+	cursor, err := s.Service.Store.FGAHead(ctx)
 	if err != nil {
 		return err
 	}
-	var writes []fga.TupleKey
-	for _, m := range facts.Members {
-		writes = append(writes, memberTuple(m))
-	}
-	for _, w := range facts.Workspaces {
-		writes = append(writes, workspaceTuple(w))
-	}
-	for _, g := range facts.Grants {
-		writes = append(writes, grantTuple(g, g.Role))
-	}
-	for _, g := range facts.Groups {
-		writes = append(writes, groupTuple(g))
-	}
-	current := make(map[fga.TupleKey]bool, len(writes))
-	for _, k := range writes {
-		current[k] = true
-	}
-	for len(writes) > 0 {
-		n := min(len(writes), fga.MaxWrite)
-		if err := s.Service.Client.Write(ctx, storeID, base, writes[:n], nil); err != nil {
+	var members, workspaces, grants int
+	var at store.FactPos
+	for more := true; more; {
+		var facts store.AccessFacts
+		if facts, at, more, err = s.Service.Store.FGAFactsPage(ctx, uuid.Nil, at, s.batch()); err != nil {
+			return err
+		}
+		if err := s.write(ctx, storeID, base, tuples(facts), nil); err != nil {
 			return s.Service.Checked(ctx, err)
 		}
-		writes = writes[n:]
+		members, workspaces, grants = members+len(facts.Members), workspaces+len(facts.Workspaces), grants+len(facts.Grants)
 	}
-	removed, err := s.deleteWhere(ctx, storeID, base, func(k fga.TupleKey) bool { return maturas(k) && !current[k] })
-	if err != nil {
+	pass := &scan{ended: func(ctx context.Context, keys []fga.TupleKey) ([]fga.TupleKey, error) {
+		stale, err := s.stale(ctx, keys)
+		if err != nil {
+			return nil, err
+		}
+		of, err := s.ofDeleted(ctx, keys)
+		return append(stale, of...), err
+	}}
+	if _, err := s.scan(ctx, storeID, base, pass, time.Time{}); err != nil {
 		return s.Service.Checked(ctx, err)
 	}
 	apps, err := s.Service.Store.ListApps(ctx)
@@ -214,9 +233,40 @@ func (s *Syncer) resync(ctx context.Context) error {
 	for _, a := range apps {
 		s.writeModel(ctx, a)
 	}
-	s.Service.log().Info("permissions synced in full", "members", len(facts.Members),
-		"workspaces", len(facts.Workspaces), "grants", len(facts.Grants), "stale_removed", removed)
-	return s.Service.Store.SetFGACursor(ctx, &facts.Cursor)
+	s.Service.log().Info("permissions synced in full", "members", members, "workspaces", workspaces, "grants", grants,
+		"stale_removed", pass.removed)
+	return s.Service.Store.SetFGACursor(ctx, &cursor)
+}
+
+// tuples are what facts are in OpenFGA.
+func tuples(f store.AccessFacts) []fga.TupleKey {
+	out := make([]fga.TupleKey, 0, len(f.Members)+len(f.Workspaces)+len(f.Grants)+len(f.Groups))
+	for _, m := range f.Members {
+		out = append(out, memberTuple(m))
+	}
+	for _, w := range f.Workspaces {
+		out = append(out, workspaceTuple(w))
+	}
+	for _, g := range f.Grants {
+		out = append(out, grantTuple(g, g.Role))
+	}
+	for _, g := range f.Groups {
+		out = append(out, groupTuple(g))
+	}
+	return out
+}
+
+// write sends any number of tuples to write or delete, as many at a time as OpenFGA takes.
+func (s *Syncer) write(ctx context.Context, storeID, model string, writes, deletes []fga.TupleKey) error {
+	for len(writes)+len(deletes) > 0 {
+		w := min(len(writes), fga.MaxWrite)
+		d := min(len(deletes), fga.MaxWrite-w)
+		if err := s.Service.Client.Write(ctx, storeID, model, writes[:w], deletes[:d]); err != nil {
+			return err
+		}
+		writes, deletes = writes[w:], deletes[d:]
+	}
+	return nil
 }
 
 // maturas says whether a tuple is one the sync keeps from Matura's own records: apps cannot write these, and every
@@ -236,35 +286,187 @@ func maturas(k fga.TupleKey) bool {
 	return false
 }
 
-// deleteWhere deletes the store's tuples that match and says how many. OpenFGA cannot read by type or id prefix alone,
-// so this reads the whole store once, and deletes after reading so that the pages do not shift meanwhile.
-func (s *Syncer) deleteWhere(ctx context.Context, storeID, base string, match func(fga.TupleKey) bool) (int, error) {
-	var matched []fga.TupleKey
-	token := ""
-	for {
-		page, next, err := s.Service.Client.Read(ctx, storeID, nil, token)
-		if err != nil {
-			return 0, err
+// fact adds what a tuple the sync keeps (maturas) says to f. What cannot be read is left out: no fact has that tuple.
+func fact(k fga.TupleKey, f *store.AccessFacts) {
+	typ, object, _ := strings.Cut(k.Object, ":")
+	tenant, object, _ := strings.Cut(object, "/")
+	tid, err := uuid.Parse(tenant)
+	if err != nil {
+		return
+	}
+	// the subject's id: a person's (user:T/U), or a group's whose members hold a grant (group:T/G#member)
+	kind, user, _ := strings.Cut(k.User, ":")
+	_, user, _ = strings.Cut(user, "/")
+	subject, serr := uuid.Parse(strings.TrimSuffix(user, "#member"))
+	switch typ {
+	case "tenant":
+		if serr == nil {
+			f.Members = append(f.Members, store.Membership{TenantID: tid, UserID: subject, TenantRole: k.Relation})
 		}
-		for _, k := range page {
-			if match(k) {
-				matched = append(matched, k)
+	case "workspace":
+		if id, err := uuid.Parse(object); err == nil {
+			f.Workspaces = append(f.Workspaces, store.Workspace{TenantID: tid, ID: id})
+		}
+	case "group":
+		if id, err := uuid.Parse(object); err == nil && serr == nil {
+			f.Groups = append(f.Groups, store.SCIMGroupMember{TenantID: tid, GroupID: id, UserID: subject})
+		}
+	case "role":
+		app, role, _ := strings.Cut(object, "/")
+		g := store.Grant{TenantID: tid, AppSlug: app, SubjectType: kind, SubjectID: subject}
+		var in string
+		if g.Role, in, _ = strings.Cut(role, "@"); in != "" { // role names have no @
+			id, err := uuid.Parse(in)
+			if err != nil {
+				return
 			}
+			g.WorkspaceID = &id
 		}
-		if next == "" {
-			break
+		if serr == nil {
+			f.Grants = append(f.Grants, g)
 		}
-		token = next
 	}
-	for rest := matched; len(rest) > 0; {
-		n := min(len(rest), fga.MaxWrite)
-		// deletes are not checked against a model's types, so the base model serves for apps' tuples too
-		if err := s.Service.Client.Write(ctx, storeID, base, nil, rest[:n]); err != nil {
-			return 0, err
+}
+
+// stale returns those of the tuples that the sync keeps from Matura's records and that no record says now.
+func (s *Syncer) stale(ctx context.Context, keys []fga.TupleKey) ([]fga.TupleKey, error) {
+	var kept []fga.TupleKey
+	var said store.AccessFacts
+	for _, k := range keys {
+		if maturas(k) {
+			kept = append(kept, k)
+			fact(k, &said)
 		}
-		rest = rest[n:]
 	}
-	return len(matched), nil
+	now, err := s.Service.Store.CurrentFGAFacts(ctx, said)
+	if err != nil {
+		return nil, err
+	}
+	current := map[fga.TupleKey]bool{}
+	for _, k := range tuples(now) {
+		current[k] = true
+	}
+	return slices.DeleteFunc(kept, func(k fga.TupleKey) bool { return current[k] }), nil
+}
+
+// ofDeleted returns those of the tuples, whoever wrote them, that are about organisations deleted or being deleted.
+func (s *Syncer) ofDeleted(ctx context.Context, keys []fga.TupleKey) ([]fga.TupleKey, error) {
+	of := make([]uuid.UUID, len(keys))
+	seen := map[uuid.UUID]bool{}
+	for i, k := range keys {
+		_, object, _ := strings.Cut(k.Object, ":")
+		tenant, _, _ := strings.Cut(object, "/")
+		if id, err := uuid.Parse(tenant); err == nil && fga.InTenant(k.Object, id) {
+			of[i], seen[id] = id, true
+		}
+	}
+	deleted, err := s.Service.Store.DeletedTenants(ctx, slices.Collect(maps.Keys(seen)))
+	if err != nil {
+		return nil, err
+	}
+	var out []fga.TupleKey
+	for i, k := range keys {
+		if of[i] != uuid.Nil && slices.Contains(deleted, of[i]) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+// scan is a pass over every tuple of the store that deletes some of them. OpenFGA cannot read by type or id prefix
+// alone.
+type scan struct {
+	ended   func(context.Context, []fga.TupleKey) ([]fga.TupleKey, error) // those of the tuples to delete
+	token   string
+	read    []fga.TupleKey        // not looked up yet
+	found   map[fga.TupleKey]bool // to delete; a set, since OpenFGA refuses a write that names a tuple twice
+	again   bool                  // some were deleted before the pass was over
+	removed int
+}
+
+// How many tuples a pass looks up in the database at a time, and how many to delete it gathers before it deletes them
+// (variables for tests).
+var (
+	scanLooksUp = 1000
+	scanHolds   = 10000
+)
+
+// scan goes on with a pass until it is over (true) or, when until is set, that time has come. Tuples are deleted after
+// the pass: with some datastores the pages would shift meanwhile. One that finds more than it holds deletes them on the
+// way, and then passes again.
+func (s *Syncer) scan(ctx context.Context, storeID, base string, p *scan, until time.Time) (bool, error) {
+	if p.found == nil {
+		p.found = map[fga.TupleKey]bool{}
+	}
+	for {
+		page, next, err := s.Service.Client.Read(ctx, storeID, nil, p.token)
+		if err != nil {
+			return false, err
+		}
+		p.read = append(p.read, page...)
+		if next == "" || len(p.read) >= scanLooksUp {
+			ended, err := p.ended(ctx, p.read)
+			if err != nil {
+				return false, err
+			}
+			for _, k := range ended {
+				p.found[k] = true
+			}
+			p.read = p.read[:0]
+		}
+		if next == "" || len(p.found) >= scanHolds {
+			// deletes are not checked against a model's types, so the base model serves for apps' tuples too
+			if err := s.write(ctx, storeID, base, nil, slices.Collect(maps.Keys(p.found))); err != nil {
+				return false, err
+			}
+			p.removed += len(p.found)
+			clear(p.found)
+			if next == "" && !p.again {
+				return true, nil
+			}
+			p.again = next != ""
+		}
+		p.token = next
+		if !until.IsZero() && time.Now().After(until) {
+			return false, nil
+		}
+	}
+}
+
+// sweepTime is how long a round may go on with the pass for deleted organisations: changes wait for it.
+const sweepTime = 500 * time.Millisecond
+
+// sweepDeleted goes on with the pass that deletes every tuple of organisations deleted or being deleted. One pass does
+// for all of them.
+func (s *Syncer) sweepDeleted(ctx context.Context) error {
+	storeID, base, err := s.Service.Ready(ctx)
+	if err != nil {
+		return err
+	}
+	if s.sweep == nil {
+		s.sweep, s.purged = &scan{ended: s.ofDeleted}, false
+	}
+	done, err := s.scan(ctx, storeID, base, s.sweep, time.Now().Add(sweepTime))
+	if err != nil {
+		var refused *fga.Error
+		if errors.As(err, &refused) { // perhaps the position: begin again
+			s.sweep = nil
+		}
+		return s.Service.Checked(ctx, err)
+	}
+	if !done {
+		return nil
+	}
+	s.Service.log().Info("permissions of deleted organisations removed", "tuples", s.sweep.removed)
+	if err := s.Service.Store.FGASwept(ctx); err != nil {
+		return err
+	}
+	s.sweep, s.due = nil, false
+	if s.purged { // meanwhile
+		s.purged = false
+		_, err = s.Service.Store.RequestFGASweep(ctx, s.sweepEvery())
+	}
+	return err
 }
 
 func (s *Syncer) writeModel(ctx context.Context, a store.App) {
@@ -407,37 +609,43 @@ func (s *Syncer) renameRole(ctx context.Context, storeID, base string, c store.C
 	if err != nil {
 		return err
 	}
-	grants, err := s.Service.Store.AppGrants(ctx, app.ID)
+	var at store.FactPos
+	for more := true; more; {
+		var grants []store.Grant
+		if grants, at, more, err = s.Service.Store.RoleGrantsPage(ctx, app.ID, p.Role.Name, at, s.batch()); err != nil {
+			return err
+		}
+		var writes, deletes []fga.TupleKey
+		for _, g := range grants {
+			writes, deletes = append(writes, grantTuple(g, g.Role)), append(deletes, grantTuple(g, p.Previous))
+		}
+		if err := s.write(ctx, storeID, base, writes, deletes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// purgeTenant deletes the tuples of a deleted tenant that its records in the database tell. What its apps wrote, and the
+// tuples of records already gone, are left to a pass over the whole store (sweepDeleted), of which there is one an hour
+// at most however many tenants are deleted; apps are refused every question about them from the start.
+func (s *Syncer) purgeTenant(ctx context.Context, storeID, base string, tid uuid.UUID) error {
+	var at store.FactPos
+	for more := true; more; {
+		var facts store.AccessFacts
+		var err error
+		if facts, at, more, err = s.Service.Store.FGAFactsPage(ctx, tid, at, s.batch()); err != nil {
+			return err
+		}
+		if err := s.write(ctx, storeID, base, nil, tuples(facts)); err != nil {
+			return err
+		}
+	}
+	due, err := s.Service.Store.RequestFGASweep(ctx, s.sweepEvery())
 	if err != nil {
 		return err
 	}
-	var writes, deletes []fga.TupleKey
-	flush := func() error {
-		err := s.Service.Client.Write(ctx, storeID, base, writes, deletes)
-		writes, deletes = nil, nil
-		return err
-	}
-	for _, g := range grants {
-		if g.Role != p.Role.Name {
-			continue
-		}
-		deletes = append(deletes, grantTuple(g, p.Previous))
-		writes = append(writes, grantTuple(g, g.Role))
-		if len(writes)+len(deletes) >= fga.MaxWrite {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-	}
-	return flush()
-}
-
-// purgeTenant deletes every tuple of a deleted tenant: its own facts and whatever its apps wrote.
-func (s *Syncer) purgeTenant(ctx context.Context, storeID, base string, tid uuid.UUID) error {
-	if _, err := s.deleteWhere(ctx, storeID, base,
-		func(k fga.TupleKey) bool { return fga.InTenant(k.Object, tid) }); err != nil {
-		return err
-	}
+	s.purged, s.due = s.sweep != nil, s.due || due
 	s.Service.log().Info("permissions of a deleted tenant removed", "tenant", tid)
 	return nil
 }

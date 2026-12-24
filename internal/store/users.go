@@ -363,7 +363,7 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ..
 				return err
 			}
 			// invitation rows are not hashed, so the address itself is replaced
-			if _, err := tx.Exec(ctx, `UPDATE invitation SET email = $2, deliver_to = NULL WHERE lower(email) = lower($1)`,
+			if _, err := tx.Exec(ctx, `UPDATE invitation SET email = $2, deliver_to = NULL WHERE email_lower = lower($1)`,
 				*cur.Email, Pseudonym(id)); err != nil {
 				return err
 			}
@@ -410,7 +410,7 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ..
 
 func revokeInvitationsTo(ctx context.Context, tx pgx.Tx, email string) error {
 	rows, err := tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation
-		WHERE lower(email) = lower($1) AND state = 'pending' FOR UPDATE`, email)
+		WHERE email_lower = lower($1) AND state = 'pending' FOR UPDATE`, email)
 	if err != nil {
 		return err
 	}

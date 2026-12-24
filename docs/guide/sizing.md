@@ -83,9 +83,22 @@ sit in a transaction ended.
 | Tenant export bundles | 24 hours after they are ready |
 | Usage events (metering) | not pruned by this version |
 
-The hourly audit retention costs one short lookup per organisation when nothing is due. Looking up invitations by
-address (a person's export, erasing a person) still reads the whole `invitation` table: about 0.1 s for 200,000 rows on
-a test machine.
+The hourly audit retention costs one short lookup per organisation when nothing is due. A page of an audit log (exports,
+streaming, verification) reads the events it returns, wherever in the log it starts; one narrowed by time may read the
+rest of that organisation's log.
+
+## Work over the whole installation
+
+A full sync of permissions to OpenFGA (the first start, a lost store, `maturad reconcile`), the key status and a rewrap
+read the database in pages of 500 to 1,000 records, each in a transaction of its own, so the memory they take does not
+grow with the installation. Reading 1.1 million memberships, workspaces, grants and group memberships took 9 s and 18 MB
+on a test machine; writing them to OpenFGA, 100 at a time, takes longer and was not measured. A full sync also reads
+every tuple in OpenFGA once. Until it is over, no change made since reaches OpenFGA: a role revoked meanwhile still
+passes apps' permission checks.
+
+Deleting an organisation removes Matura's own tuples at once. What its apps wrote goes in a pass over the whole OpenFGA
+store, at most one an hour for all organisations deleted since, which takes at most about half a second of each round of
+the sync. maturad refuses apps' permission questions about the organisation from the moment it is being deleted.
 
 Backups grow with the same data. The only restore time measured so far is for an 11 MB database
 ([backups](backup.md#how-long-a-restore-takes)).
