@@ -312,6 +312,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Python SDK:** the `fastapi` extra needs FastAPI 0.121, so that `tenant_session` commits before the answer is sent.
 - **Contract tables:** new index `matura_inbox_received`, for pruning. `Create` or the SQL file adds it (it blocks writes to
   `matura_inbox` meanwhile); in MySQL [by hand](docs/contract/sql/README.md).
+- **Go SDK, tenant routing:** `TenantPool` and `TenantKeys` renew credentials beside the requests and remember a refusal
+  for 5 s or until the tenant's next event: pass your events to `HandleEvent`. A schema or database tenant's pool closes
+  after 60 s without use (10 minutes before) and keeps to the plan's `connection_limit` divided by the new option
+  `Replicas`. No connection within `AcquireTimeout` (5 s), or a database that takes no more, is `ErrTenantNotReady` (503).
+- **Go SDK, `TenantSync`:** `Timeout` now bounds each step, not a storage's whole copy, so a run may take longer. Copies
+  made are kept when a run ends early. A new member's profile is applied just after the membership, in a transaction of
+  its own. `matura.tenant.deleted` reaches shared storage, with its hooks. Up to `Connections` (32) stay open during a run.
 - **`matura app apply` prints new client and webhook secrets in a terminal only.** Elsewhere it applies nothing and exits 2
   when a secret would be made, unless `--secrets-file PATH` (or `--show-secrets`) is given; `--json` leaves secrets out
   ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
@@ -980,6 +987,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `matura_app_role` and keeps it 60 seconds. `CheckRuntimeRole` tells whether row-level security binds the database role.
   Python: `Revocations.load_sync` and `poll_in_thread` for apps without an event loop, and `on_principal` may return
   another principal. Shared test vectors for revocations, `perms_ref` and invalid events.
+- `GET /v1/apps/{app}/snapshot?tenant=…&users=…` answers the rows of up to 100 named members of a tenant, and the
+  credentials of a tenant's own database role say its `connection_limit`.
 - **`matura login` and `matura logout`** ([guide](docs/guide/kubernetes.md#signing-in-from-the-command-line)): an operator
   signs in from the command line, in the browser and with the second factor, through the realm's new public client
   `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;

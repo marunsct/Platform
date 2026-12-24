@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,13 +44,17 @@ type directory struct {
 	users        map[string]object
 	workspaces   map[string][]object
 	memberships  map[string][]object
-	ports        map[string]int    // tenant -> the port its credentials name instead
-	credentialOf map[string]string // tenant -> answer its credentials call with this tenant's
-	snapshotOf   map[string]string // tenant -> its snapshot holds this tenant's memberships
-	noPlacement  string            // the placement call fails for this tenant
+	ports        map[string]int                       // tenant -> the port its credentials name instead
+	credentialOf map[string]string                    // tenant -> answer its credentials call with this tenant's
+	snapshotOf   map[string]string                    // tenant -> its snapshot holds this tenant's memberships
+	noPlacement  string                               // the placement call fails for this tenant
+	asks         []string                             // the query of each snapshot call
+	paged        bool                                 // a tenant's users come on a second page
+	manyRows     bool                                 // a snapshot without a limit is too large, and users= is not known
+	slow         func(tenant string, r *http.Request) // called before a tenant's snapshot is answered
 }
 
-func newDirectory(t *testing.T) (*directory, map[string][2]*fakeTenant, []*fakeTenant) {
+func newEmptyDirectory(t *testing.T) *directory {
 	f := newFakeMatura(t)
 	d := &directory{fakeMatura: f, users: map[string]object{}, workspaces: map[string][]object{},
 		memberships: map[string][]object{}, ports: map[string]int{}, credentialOf: map[string]string{},
@@ -57,6 +62,11 @@ func newDirectory(t *testing.T) (*directory, map[string][2]*fakeTenant, []*fakeT
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
 	d.client = matura.NewClient(srv.URL, f.app, "secret")
+	return d
+}
+
+func newDirectory(t *testing.T) (*directory, map[string][2]*fakeTenant, []*fakeTenant) {
+	d := newEmptyDirectory(t)
 	by := map[string][2]*fakeTenant{}
 	var all []*fakeTenant
 	for _, m := range []string{"shared", "schema", "database"} {
@@ -136,6 +146,13 @@ func (d *directory) rename(user, name string) {
 	d.emit("user.updated", "user", u, "")
 }
 
+func (d *directory) emitPlacement(tn *fakeTenant) *matura.Event {
+	d.dmu.Lock()
+	defer d.dmu.Unlock()
+	return d.emit("placement.updated", "placement", object{"id": newUUID(), "tenant_id": tn.id, "mode": tn.mode,
+		"manager": "platform", "state": "ready"}, tn.id)
+}
+
 func (d *directory) role(name string) *matura.Event {
 	d.dmu.Lock()
 	defer d.dmu.Unlock()
@@ -158,6 +175,14 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	d.dmu.Lock()
+	if tid := r.URL.Query().Get("tenant"); parts[4] == "snapshot" {
+		d.asks = append(d.asks, r.URL.RawQuery)
+		if slow := d.slow; slow != nil && tid != "" {
+			d.dmu.Unlock()
+			slow(tid, r)
+			d.dmu.Lock()
+		}
+	}
 	switch parts[4] {
 	case "snapshot":
 		defer d.dmu.Unlock()
@@ -166,7 +191,18 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if tid == "" {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			reply(200, object{"cursor": head, "tenants": d.order})
+			var tenants []string
+			for _, id := range d.order {
+				if d.tenants[id].state != "deleted" {
+					tenants = append(tenants, id)
+				}
+			}
+			reply(200, object{"cursor": head, "tenants": tenants})
+			return
+		}
+		q := r.URL.Query()
+		if d.manyRows && !q.Has("limit") {
+			reply(422, object{"type": "urn:matura:problem:too-many-rows"})
 			return
 		}
 		members := d.memberships[tid]
@@ -177,8 +213,20 @@ func (d *directory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, m := range members {
 			users = append(users, d.users[m["user_id"].(string)])
 		}
-		reply(200, object{"cursor": head, "tenant": d.record(tid), "workspaces": d.workspaces[tid],
-			"memberships": members, "users": users})
+		out := object{"cursor": head, "tenant": d.record(tid), "workspaces": d.workspaces[tid],
+			"memberships": members, "users": users}
+		switch {
+		case q.Has("users"):
+			asked := strings.Split(q.Get("users"), ",")
+			out = object{"cursor": head, "tenant": d.record(tid), "users": slices.DeleteFunc(users,
+				func(u object) bool { return !slices.Contains(asked, u["id"].(string)) })}
+		case d.paged && q.Get("page") == "":
+			delete(out, "users")
+			out["next_page"] = "users"
+		case d.paged:
+			out = object{"cursor": head, "tenant": d.record(tid), "users": users}
+		}
+		reply(200, out)
 	case "changes":
 		defer d.dmu.Unlock()
 		after, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
@@ -621,4 +669,282 @@ func TestTenantSyncWebhooks(t *testing.T) {
 		}
 	}
 	d.isolated(by)
+}
+
+// questions is how often placements were asked for, and the queries of the snapshot calls, since the last time.
+func (d *directory) questions() (placements int, snapshots []string) {
+	d.mu.Lock()
+	for what, n := range d.calls {
+		if strings.HasPrefix(what, "placement ") {
+			placements += n
+			delete(d.calls, what)
+		}
+	}
+	d.mu.Unlock()
+	d.change(func() { snapshots, d.asks = d.asks, nil })
+	return placements, snapshots
+}
+
+func (d *directory) version0(tn *fakeTenant) []string {
+	return d.column(tn, `SELECT id::text FROM matura_user WHERE version = 0`)
+}
+
+// TestTenantSyncManyStorages: an event for every storage asks maturad for no placement once a catch-up has read them,
+// and a catch-up connects to each storage once, however many pages the feed has.
+func TestTenantSyncManyStorages(t *testing.T) {
+	d, by, all := newDirectory(t)
+	for range 10 {
+		tn := d.add("schema")
+		d.migrate(tn)
+		all = append(all, tn)
+	}
+	var dials atomic.Int64
+	s := d.sync(nil)
+	s.WebhookTimeout = 20 * time.Second
+	s.Configure = func(*pgx.ConnConfig) { dials.Add(1) }
+	clean(t, catchUp(t, s))
+	d.questions()
+	person := d.members(all[0].id)[0]
+	d.rename(person, "By webhook")
+	var renamed matura.Event
+	raw, err := json.Marshal(d.feed[len(d.feed)-1])
+	must(t, err)
+	must(t, json.Unmarshal(raw, &renamed))
+	for _, e := range []*matura.Event{&renamed, d.role("viewer")} {
+		r, err := s.Apply(bg, e)
+		must(t, err)
+		clean(t, r)
+	}
+	if n, snapshots := d.questions(); n != 0 || len(snapshots) != 0 {
+		t.Errorf("two webhooks asked for %d placements and %v", n, snapshots)
+	}
+	if got := d.column(all[0], `SELECT display_name FROM matura_user WHERE id = $1`, person); got[0] != "By webhook" {
+		t.Errorf("the profile: %v", got)
+	}
+	// the tenant's own event ends what is held of it
+	moving, err := s.Apply(bg, d.emitPlacement(all[0]))
+	must(t, err)
+	clean(t, moving)
+	if n, _ := d.questions(); n != 1 {
+		t.Errorf("a placement event asked for %d placements, want its own", n)
+	}
+
+	storages := len(all) - 1 // the two shared tenants have one
+	for i := range 12 {      // four pages, each for every storage
+		d.rename(person, fmt.Sprint("name ", i))
+	}
+	dials.Store(0)
+	clean(t, catchUp(t, s))
+	if n := int(dials.Load()); n != storages {
+		t.Errorf("%d connections for %d storages", n, storages)
+	}
+	// a role with few connections is not kept connected
+	d.set(by["database"][0], func(t *fakeTenant) { t.limit = 3 })
+	for i := range 12 {
+		d.rename(person, fmt.Sprint("again ", i))
+	}
+	dials.Store(0)
+	clean(t, catchUp(t, s))
+	if n := int(dials.Load()); n <= storages {
+		t.Errorf("%d connections: the limited role was kept connected", n)
+	}
+}
+
+// TestTenantSyncNewMembers: a new member's profile is one question, however many members the tenant has.
+func TestTenantSyncNewMembers(t *testing.T) {
+	d, by, _ := newDirectory(t)
+	big, shared := by["database"][0], by["shared"][0]
+	for range 300 {
+		d.member(big.id, "")
+	}
+	d.change(func() { d.paged = true })
+	s := d.sync(nil)
+	clean(t, catchUp(t, s))
+	if got := d.column(big, `SELECT id::text FROM matura_user`); len(got) != 301 || len(d.version0(big)) != 0 {
+		t.Fatalf("%d members copied", len(got))
+	}
+	d.questions()
+	known := d.members(shared.id)[0]
+	d.member(big.id, known) // their profile is older than the storage's place in the feed
+	clean(t, catchUp(t, s))
+	_, asks := d.questions()
+	want := []string{"limit=1000", "tenant=" + big.id + "&users=" + known} // the index, and the one user
+	if !slices.Equal(asks, want) || len(d.version0(big)) != 0 {
+		t.Fatalf("asked %v, want %v; without a profile %v", asks, want, d.version0(big))
+	}
+	// by webhook
+	d.member(big.id, d.members(shared.id)[0])
+	other := d.members(by["shared"][1].id)[0]
+	d.member(big.id, other)
+	var joined matura.Event
+	raw, err := json.Marshal(d.feed[len(d.feed)-1])
+	must(t, err)
+	must(t, json.Unmarshal(raw, &joined))
+	r, err := s.Apply(bg, &joined)
+	must(t, err)
+	clean(t, r)
+	if _, asks := d.questions(); !slices.Equal(asks, []string{"tenant=" + big.id + "&users=" + other}) ||
+		len(d.version0(big)) != 0 {
+		t.Fatalf("asked %v", asks)
+	}
+	// a maturad that cannot be asked for users leaves the place in the feed where it is
+	third := d.members(by["schema"][0].id)[0]
+	d.member(big.id, third)
+	d.change(func() {
+		d.slow = func(string, *http.Request) { panic(http.ErrAbortHandler) }
+	})
+	if r := catchUp(t, s); r.Failed[big.id] == "" || !slices.Equal(d.version0(big), []string{third}) {
+		t.Fatalf("failed %v, without a profile %v", r.Failed, d.version0(big))
+	}
+	// one that does not know the call is read page by page
+	d.change(func() { d.slow, d.manyRows = nil, true })
+	clean(t, catchUp(t, s))
+	if got := d.version0(big); len(got) != 0 {
+		t.Fatalf("without a profile: %v", got)
+	}
+}
+
+// TestTenantSyncCopiesGoOn: copies made are not made again when a run could not make them all.
+func TestTenantSyncCopiesGoOn(t *testing.T) {
+	d := newEmptyDirectory(t)
+	var ids []string
+	tenants := map[string]*fakeTenant{}
+	for range 3 {
+		tn := d.add("shared")
+		d.migrate(tn)
+		ids = append(ids, tn.id)
+		tenants[tn.id] = tn
+	}
+	slices.Sort(ids)
+	first, second, third := tenants[ids[0]], tenants[ids[1]], tenants[ids[2]]
+	d.change(func() { d.paged = true })
+	streams := func() []string {
+		return d.column(first, `SELECT stream FROM matura_sync_cursor WHERE stream IN ('changes', 'copy-floor')`)
+	}
+
+	// the process ends in the second copy
+	ctx, cancel := context.WithCancel(bg)
+	d.change(func() {
+		d.slow = func(tenant string, r *http.Request) {
+			if tenant == second.id && r.URL.Query().Get("page") != "" {
+				cancel()
+				<-r.Context().Done()
+			}
+		}
+	})
+	r, err := d.sync(nil).CatchUp(ctx, 0)
+	if err == nil || !slices.Equal(r.Copied, []string{first.id}) || !slices.Equal(streams(), []string{"copy-floor"}) {
+		t.Fatalf("interrupted: copied %v, places %v, %v", r.Copied, streams(), err)
+	}
+	d.workspace(first.id, "after its copy")
+
+	// the second copy takes longer than a step may
+	d.change(func() {
+		d.slow = func(tenant string, r *http.Request) {
+			if tenant == second.id {
+				<-r.Context().Done()
+			}
+		}
+	})
+	s := d.sync(nil)
+	s.Timeout = 2 * time.Second
+	r = catchUp(t, s)
+	if !slices.Equal(r.Copied, []string{third.id}) || r.Failed[second.id] == "" || len(r.Failed) != 1 {
+		t.Fatalf("a slow copy: copied %v, failed %v", r.Copied, r.Failed)
+	}
+	if !slices.Equal(streams(), []string{"changes"}) || !slices.Contains(d.names(first), "after its copy") {
+		t.Fatalf("places %v, the first tenant's workspaces %v", streams(), d.names(first))
+	}
+	d.change(func() { d.slow = nil })
+	r = catchUp(t, s)
+	clean(t, r)
+	if !slices.Equal(r.Copied, []string{second.id}) {
+		t.Fatalf("copied %v, want the second alone", r.Copied)
+	}
+}
+
+// TestTenantSyncWebhooksBesideACatchUp: a catch-up that takes long does not hold up webhooks.
+func TestTenantSyncWebhooksBesideACatchUp(t *testing.T) {
+	d, by, _ := newDirectory(t)
+	s := d.sync(nil)
+	s.Concurrency = 1
+	clean(t, catchUp(t, s))
+	fresh, up := d.add("database"), by["database"][0]
+	d.migrate(fresh)
+	arrived, gate := make(chan struct{}), make(chan struct{})
+	arrive := sync.OnceFunc(func() { close(arrived) })
+	d.change(func() {
+		d.slow = func(tenant string, _ *http.Request) {
+			if tenant == fresh.id {
+				arrive()
+				<-gate
+			}
+		}
+	})
+	done := make(chan *maturapg.SyncReport)
+	go func() {
+		r, _ := s.CatchUp(bg, 0)
+		done <- r
+	}()
+	<-arrived
+	r, err := s.Apply(bg, d.workspace(up.id, "meanwhile"))
+	names := d.names(up)
+	close(gate)
+	clean(t, <-done)
+	must(t, err)
+	clean(t, r)
+	if !slices.Contains(names, "meanwhile") {
+		t.Fatalf("the webhook waited: %v", names)
+	}
+}
+
+// TestTenantSyncDeletedSharedTenant: a tenant deleted from shared storage is marked deleted there, by webhook and by the
+// feed, and its hook runs once.
+func TestTenantSyncDeletedSharedTenant(t *testing.T) {
+	d, by, _ := newDirectory(t)
+	ran := map[string]int{}
+	contract := maturapg.NewContract()
+	contract.On("matura.tenant.deleted", func(_ context.Context, _ maturapg.Executor, e *matura.Event) error {
+		ran[e.TenantID]++
+		return nil
+	})
+	s := d.sync(contract)
+	clean(t, catchUp(t, s))
+	last := d.add("shared")
+	d.migrate(last)
+	clean(t, catchUp(t, s))
+	for i, gone := range by["shared"] {
+		d.set(gone, func(t *fakeTenant) { t.state = "deleted" })
+		var e *matura.Event
+		d.change(func() {
+			row := d.record(gone.id)
+			row["status"], row["version"] = "deleted", d.next()
+			e = d.emit("tenant.deleted", "tenant", row, gone.id)
+		})
+		if i == 0 { // the other comes by the feed alone
+			r, err := s.Apply(bg, e)
+			must(t, err)
+			clean(t, r)
+		}
+		r := catchUp(t, s)
+		clean(t, r)
+		if len(r.Copied) != 0 || ran[gone.id] != 1 {
+			t.Fatalf("copied %v, the hook ran %d times", r.Copied, ran[gone.id])
+		}
+		if got := d.column(last, `SELECT status FROM matura_tenant WHERE id = $1`, gone.id); !slices.Equal(got,
+			[]string{"deleted"}) {
+			t.Fatalf("its row says %v", got)
+		}
+	}
+	if got := d.column(last, `SELECT status FROM matura_tenant WHERE id = $1`, last.id); !slices.Equal(got, []string{"active"}) {
+		t.Fatalf("the tenant that stays: %v", got)
+	}
+	// the last one of a storage leaves nobody to ask for credentials: that is no fault
+	d.set(last, func(t *fakeTenant) { t.state = "deleted" })
+	d.change(func() {
+		row := d.record(last.id)
+		row["status"], row["version"] = "deleted", d.next()
+		d.emit("tenant.deleted", "tenant", row, last.id)
+	})
+	clean(t, catchUp(t, d.sync(contract)))
 }

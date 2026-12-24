@@ -368,6 +368,68 @@ func TestSnapshotPaged(t *testing.T) {
 	}
 }
 
+// TestSnapshotUsers: ?users= gives the rows of the named members of the tenant, and of nobody else.
+func TestSnapshotUsers(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/devflow/secrets", map[string]any{"label": "backend"})
+	df := appClient{t: t, srv: srv, clientID: "devflow", pass: sec["secret"].(string)}
+	owner, stranger := client{t: t, srv: srv, user: ids.New()}, client{t: t, srv: srv, user: ids.New()}
+	acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	beta := stranger.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "beta", "name": "Beta"})["id"].(string)
+	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+acme+"/apps/devflow", nil)
+	stranger.must(http.StatusOK, "PUT", "/v1/tenants/"+beta+"/apps/devflow", nil)
+	var members []string
+	for range 3 {
+		c := client{t: t, srv: srv, user: ids.New()}
+		c.must(http.StatusOK, "GET", "/v1/me", nil)
+		owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members",
+			map[string]any{"user_id": c.user, "tenant_role": "member"})
+		members = append(members, c.user.String())
+	}
+	owner.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+acme+"/members/"+members[2], nil)
+
+	asked := strings.Join([]string{members[0], members[1], members[2], stranger.user.String(), uuid.NewString()}, ",")
+	code, s := df.get("/v1/apps/devflow/snapshot?tenant=" + acme + "&users=" + asked)
+	if code != http.StatusOK || s["cursor"] == nil || s["tenant"] == nil || s["next_page"] != nil {
+		t.Fatalf("users: %d %v", code, s)
+	}
+	var got []string
+	for _, u := range s["users"].([]any) {
+		got = append(got, u.(map[string]any)["id"].(string))
+	}
+	want := []string{members[0], members[1]}
+	slices.Sort(want)
+	if !slices.Equal(got, want) { // not who left, nor another tenant's member
+		t.Fatalf("users %v, want %v", got, want)
+	}
+	for _, k := range []string{"workspaces", "memberships", "grants"} {
+		if len(s[k].([]any)) != 0 {
+			t.Fatalf("%s beside the users asked for: %v", k, s[k])
+		}
+	}
+	many := strings.Repeat(","+members[0], 101)[1:]
+	for query, status := range map[string]int{
+		"?users=" + members[0]:                                 http.StatusBadRequest, // of no tenant
+		"?tenant=" + acme + "&users=":                          http.StatusBadRequest,
+		"?tenant=" + acme + "&users=x":                         http.StatusBadRequest,
+		"?tenant=" + acme + "&users=" + many:                   http.StatusBadRequest,
+		"?tenant=" + acme + "&limit=2&users=" + members[0]:     http.StatusBadRequest,
+		"?tenant=" + acme + "&page=x&users=" + members[0]:      http.StatusBadRequest,
+		"?tenant=" + uuid.NewString() + "&users=" + members[0]: http.StatusNotFound,
+	} {
+		if code, s := df.get("/v1/apps/devflow/snapshot" + query); code != status {
+			t.Errorf("%s: %d %v, want %d", query, code, s, status)
+		}
+	}
+	owner.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+acme+"/apps/devflow", nil)
+	code, s = df.get("/v1/apps/devflow/snapshot?tenant=" + acme + "&users=" + members[0])
+	if code != http.StatusOK || s["app_status"] != "disabled" || len(s["users"].([]any)) != 0 {
+		t.Fatalf("a tenant that turned the app off: %d %v", code, s)
+	}
+}
+
 // TestListFilters: the filters and counts the portal's pages ask for, so that no page reads a whole organisation.
 func TestListFilters(t *testing.T) {
 	srv, _, _, pool := setupPool(t)

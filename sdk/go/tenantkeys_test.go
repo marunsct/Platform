@@ -138,3 +138,27 @@ func TestTenantKeysRefusesWrongAnswers(t *testing.T) {
 		t.Errorf("a cluster's: %q %v %v", p, err, perr)
 	}
 }
+
+// TestTenantKeysAsksOnce: a tenant that is refused costs one question to maturad, however many ask at once.
+func TestTenantKeysAsksOnce(t *testing.T) {
+	f := &fakeBindings{password: "p", mode: "shared", err: &matura.APIError{Status: http.StatusConflict,
+		Body: []byte(`{"type":"urn:matura:problem:tenant-suspended"}`)}}
+	keys := matura.NewTenantKeys(f, "notes", "cache", nil)
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() {
+			if _, err := keys.For(context.Background(), cacheA); !errors.Is(err, matura.ErrTenantSuspended) {
+				t.Errorf("a suspended tenant: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if f.asked != 1 {
+		t.Errorf("asked %d times", f.asked)
+	}
+	f.err = nil
+	keys.Invalidate(cacheA) // as its event does
+	if _, err := keys.For(context.Background(), cacheA); err != nil || f.asked != 2 {
+		t.Errorf("after its event: %v, asked %d times", err, f.asked)
+	}
+}

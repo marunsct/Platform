@@ -31,6 +31,20 @@ OpenFGA's pools, the migration Job, backups and your own sessions.
 Behind a transaction-mode pooler, the background loops need a direct connection
 ([Kubernetes guide](kubernetes.md#install)).
 
+### Connections of your apps
+
+Each process of an app that routes with an SDK opens up to 10 connections for all its `shared` tenants together, and up
+to 5 for each `schema` or `database` tenant in use (closed after 60 s without use). So a data server's `max_connections`
+must cover, for each app: processes × (10 + 5 × the `schema` and `database` tenants active in the same minute). With
+hundreds of them lower the pool size, or put a pooler in front.
+
+A plan's `postgres.connection_limit` bounds one tenant over all processes. The SDK gives each process the limit divided by
+its option `replicas` (default 1), so set that to the number of processes. Leave one or two connections above that for
+migrations and `TenantSync`. A database that takes no more connections is answered 503 `tenant-not-ready` with
+`Retry-After`.
+
+maturad gets about two calls every 45 s from each process for each tenant in steady use.
+
 ## Limits built into this version
 
 | What | Limit | Where it comes from |

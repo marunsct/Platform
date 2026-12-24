@@ -8,14 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
-)
 
-const (
-	staleRetry = 5 * time.Second
-	// credentials held are used no longer than this while maturad cannot be reached
-	staleLimit = time.Hour
+	"github.com/marunsct/Platform/sdk/go/internal/held"
 )
 
 // BindingSource answers how to log in to a tenant's binding of a service: *Client does.
@@ -25,8 +20,10 @@ type BindingSource interface {
 
 // TenantKeysOptions configure a TenantKeys. The zero value of every field means its default.
 type TenantKeysOptions struct {
-	MaxAge time.Duration // credentials are asked for again after this (60 s), or at expires_at if sooner
-	Logger *slog.Logger  // for refreshes that failed while credentials held are still used (slog.Default)
+	// MaxAge is how long credentials are used without maturad confirming them (60 s, or until expires_at if sooner).
+	// They are asked for again beside the callers from three quarters of it on.
+	MaxAge time.Duration
+	Logger *slog.Logger // for refreshes that failed while credentials held are still used (slog.Default)
 }
 
 // TenantKeys gives each tenant the names it may use in a "valkey" service of the app (technical specification §7.9.7),
@@ -44,19 +41,7 @@ type TenantKeysOptions struct {
 type TenantKeys struct {
 	source       BindingSource
 	app, service string
-	opts         TenantKeysOptions
-	now          func() time.Time
-
-	mu         sync.Mutex
-	entries    map[string]*keyEntry
-	generation map[string]uint64
-	locks      map[string]chan struct{} // one fetch per tenant at a time
-}
-
-type keyEntry struct {
-	credentials BindingCredentials
-	refreshAt   time.Time // ask maturad again after this
-	staleUntil  time.Time // while maturad cannot be reached, usable until this
+	cache        held.Cache[BindingCredentials]
 }
 
 // NewTenantKeys returns the names of the app's service; opts may be nil.
@@ -71,8 +56,23 @@ func NewTenantKeys(source BindingSource, app, service string, opts *TenantKeysOp
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &TenantKeys{source: source, app: app, service: service, opts: o, now: time.Now,
-		entries: map[string]*keyEntry{}, generation: map[string]uint64{}, locks: map[string]chan struct{}{}}
+	t := &TenantKeys{source: source, app: app, service: service}
+	t.cache = held.Cache[BindingCredentials]{MaxAge: o.MaxAge, Now: time.Now, Fetch: t.fetch,
+		Judge: func(tid string, err error) (error, bool, time.Duration) {
+			refusal, passing := ClassifyError(tid, err)
+			if refusal != nil {
+				return refusal, false, refusal.RetryAfter
+			}
+			return err, passing, 0
+		},
+		Changing: func(tid string) error {
+			return notReady(tid, "", "the organisation's binding is changing; try again", nil)
+		},
+		Kept: func(tid string, err error) {
+			o.Logger.Warn("matura: cannot refresh credentials, using those held", "tenant", tid, "err", err)
+		},
+	}
+	return t
 }
 
 // KeySpace is one tenant's part of a service: what its keys and channels start with, and how to log in.
@@ -116,13 +116,14 @@ func (s KeySpace) Pattern() (string, error) {
 // For returns the tenant's key space.
 //
 // It returns an error wrapping ErrNoTenant, ErrTenantNotReady or ErrTenantSuspended for a tenant that cannot be
-// served (see WriteTenantError).
+// served (see WriteTenantError). maturad is not asked again about such a tenant for 5 seconds, or until its next event
+// (HandleEvent).
 func (t *TenantKeys) For(ctx context.Context, tenantID string) (KeySpace, error) {
 	tid, err := CanonicalTenantID(tenantID)
 	if err != nil {
 		return KeySpace{}, err
 	}
-	cr, err := t.credentials(ctx, tid)
+	cr, err := t.cache.Get(ctx, tid)
 	if err != nil {
 		return KeySpace{}, err
 	}
@@ -156,11 +157,7 @@ func (t *TenantKeys) Expire(tenantID, password string) {
 	if err != nil {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if e := t.entries[tid]; e != nil && e.credentials.Password == password {
-		e.refreshAt = time.Time{}
-	}
+	t.cache.Expire(tid, func(cr BindingCredentials) bool { return cr.Password == password })
 }
 
 // Invalidate forgets what is cached for a tenant, so the next call asks maturad again.
@@ -169,10 +166,7 @@ func (t *TenantKeys) Invalidate(tenantID string) {
 	if err != nil {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.entries, tid)
-	t.generation[tid]++
+	t.cache.Forget(tid)
 }
 
 // HandleEvent takes every Matura event the app receives (webhook or change feed): a tenant's suspension, a binding
@@ -196,107 +190,24 @@ func (t *TenantKeys) HandleEvent(e *Event) {
 	t.Invalidate(p.TenantID)
 }
 
-func (t *TenantKeys) fresh(tid string) (BindingCredentials, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if e := t.entries[tid]; e != nil && t.now().Before(e.refreshAt) {
-		return e.credentials, true
-	}
-	return BindingCredentials{}, false
-}
-
-func (t *TenantKeys) credentials(ctx context.Context, tid string) (BindingCredentials, error) {
-	var none BindingCredentials
-	if cr, ok := t.fresh(tid); ok {
-		return cr, nil
-	}
-	t.mu.Lock()
-	lock := t.locks[tid]
-	if lock == nil {
-		lock = make(chan struct{}, 1)
-		t.locks[tid] = lock
-	}
-	t.mu.Unlock()
-	select {
-	case lock <- struct{}{}:
-		defer func() { <-lock }()
-	case <-ctx.Done():
-		return none, ctx.Err()
-	}
-	for range 3 {
-		if cr, ok := t.fresh(tid); ok {
-			return cr, nil
-		}
-		t.mu.Lock()
-		generation := t.generation[tid]
-		t.mu.Unlock()
-		cr, err := t.fetch(ctx, tid)
-		if err != nil {
-			if ctx.Err() != nil { // this caller gave up: that says nothing about the tenant
-				return none, err
-			}
-			return t.failed(tid, err)
-		}
-		if t.keep(tid, cr, generation) {
-			return cr, nil
-		}
-	}
-	return none, notReady(tid, "", "the organisation's binding is changing; try again", nil)
-}
-
-func (t *TenantKeys) fetch(ctx context.Context, tid string) (BindingCredentials, error) {
+func (t *TenantKeys) fetch(ctx context.Context, tid string) (BindingCredentials, time.Time, error) {
 	var none BindingCredentials
 	// once: credentials already held serve instead, and a caller is waiting
 	cr, err := t.source.BindingCredentials(WithoutRetry(ctx), t.app, tid, t.service, PurposeRuntime)
 	if err != nil {
-		return none, err
+		return none, time.Time{}, err
 	}
 	if cr.Type != "redis" || cr.Mode != "shared" && cr.Mode != "tenant" {
-		return none, fmt.Errorf("%w: the credentials for tenant %s are not a cache's (type %q, mode %q): is the "+
+		return none, time.Time{}, fmt.Errorf("%w: the credentials for tenant %s are not a cache's (type %q, mode %q): is the "+
 			"service of kind valkey?", ErrNotRouted, tid, cr.Type, cr.Mode)
 	}
 	if cr.Host == "" || cr.Port <= 0 || cr.Username == "" || cr.Password == "" {
-		return none, fmt.Errorf("%w: the credentials for tenant %s are incomplete", ErrNotRouted, tid)
+		return none, time.Time{}, fmt.Errorf("%w: the credentials for tenant %s are incomplete", ErrNotRouted, tid)
 	}
 	// a prefix that does not end with this tenant's id would put its keys among others'
 	if !strings.HasSuffix(cr.KeyPrefix, ":"+tid+":") && !strings.HasSuffix(cr.KeyPrefix, ":"+tid+"}:") {
-		return none, fmt.Errorf("%w: the credentials for tenant %s carry another key prefix: %q", ErrNotRouted, tid,
+		return none, time.Time{}, fmt.Errorf("%w: the credentials for tenant %s carry another key prefix: %q", ErrNotRouted, tid,
 			cr.KeyPrefix)
 	}
-	return *cr, nil
-}
-
-// keep caches an answer, unless the tenant was invalidated since generation was read: the answer may predate it.
-func (t *TenantKeys) keep(tid string, cr BindingCredentials, generation uint64) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.generation[tid] != generation {
-		return false
-	}
-	now := t.now()
-	left := max(cr.ExpiresAt.Sub(now), 0)
-	t.entries[tid] = &keyEntry{credentials: cr, refreshAt: now.Add(min(t.opts.MaxAge, left)),
-		staleUntil: now.Add(min(left, staleLimit))}
-	return true
-}
-
-// failed decides what a failed refresh leaves: the credentials held, when the failure may pass and they have not
-// expired, else the error, with nothing of the tenant kept.
-func (t *TenantKeys) failed(tid string, err error) (BindingCredentials, error) {
-	refusal, passing := ClassifyError(tid, err)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if passing {
-		now := t.now()
-		if e := t.entries[tid]; e != nil && now.Before(e.staleUntil) {
-			e.refreshAt = now.Add(min(staleRetry, e.staleUntil.Sub(now)))
-			t.opts.Logger.Warn("matura: cannot refresh credentials, using those held", "tenant", tid, "err", err)
-			return e.credentials, nil
-		}
-	}
-	delete(t.entries, tid)
-	if refusal != nil {
-		return BindingCredentials{}, refusal
-	}
-	return BindingCredentials{}, err
+	return *cr, cr.ExpiresAt, nil
 }
