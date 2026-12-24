@@ -308,10 +308,10 @@ describe("creating a tenant for a customer", () => {
       "GET /v1/tenants/acme-corp": () => ({ body: waiting() }),
       "GET /admin/v1/tenants/acme-corp/owner-invitation": { body: invitation("owner@acme.test") },
     });
-    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New organisation" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
     fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "owner@acme.test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create tenant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create organisation" }));
     const dialog = await screen.findByRole("dialog", { name: "Invitation sent" });
     expect(within(dialog).getByLabelText("Invitation link")).toHaveProperty("value", link);
     expect(dialog.textContent).toContain("owner@acme.test");
@@ -319,7 +319,7 @@ describe("creating a tenant for a customer", () => {
     expect(screen.queryByLabelText("Invitation link")).toBeNull();
     // gone for good: coming back shows none
     await router.navigate({ to: "/operator/tenants" });
-    await screen.findByRole("button", { name: "New tenant" });
+    await screen.findByRole("button", { name: "New organisation" });
     await router.navigate({ to: "/operator/tenants/$tenantId", params: { tenantId: "acme-corp" } });
     await within(await screen.findByRole("region", { name: "Owner invitation" })).findByText("owner@acme.test");
     expect(screen.queryByLabelText("Invitation link")).toBeNull();

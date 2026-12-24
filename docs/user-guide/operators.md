@@ -68,7 +68,7 @@ Requirements for a real Valkey server: [Kubernetes guide](../guide/kubernetes.md
   with `PostgreSQL 15 or newer is required`.
 - Matura uses a database, schema, role or Valkey user that already exists only if it can tell it is that app's. If not,
   the storage shows **failed** with `already exists ... Matura did not make it for this app` and nothing is touched.
-  Open the organisation under **Tenants** to read the message, then follow
+  Open the organisation under **Organisations** to read the message, then follow
   [names on data servers](../guide/upgrade.md#names-on-data-servers-migration-0055).
 - Matura changes the passwords it made on these servers every 30 days. If something else holds them (such as a
   connection pooler), keep it updated, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off`
@@ -129,12 +129,12 @@ give a plan to every organisation people create themselves, see
 
 ## How to create an organisation for a customer
 
-1. Open **Tenants** and click **New tenant**.
+1. Open **Organisations** and click **New organisation**.
 2. Type the **Name**, check the **Address name** (cannot change later), choose a **Kind** and **Plan**, and type the
    **Owner's email**.
-3. Click **Create tenant**.
+3. Click **Create organisation**.
 
-![New tenant dialog with name, address name, kind, plan and owner's email](images/operator-new-tenant.png)
+![New organisation dialog with name, address name, kind, plan and owner's email](images/operator-new-tenant.png)
 
 **You should see** the organisation marked **Waiting for its owner**. The owner gets an email. You do not become a
 member. The invitation's link is shown once: without a mail server, send it to the owner yourself. **Resend** makes a
@@ -146,7 +146,7 @@ By default, anyone who signs in can also create organisations, up to 10 each. To
 
 ## How to suspend, delete or restore an organisation
 
-Open **Tenants** and click the organisation.
+Open **Organisations** and click the organisation.
 
 | To | Click | Then |
 |---|---|---|
@@ -374,7 +374,7 @@ Alerts: `MaturaIsolationCheckFailing` and `MaturaIsolationCheckStale` ([alerts](
 
 You cannot see an organisation's members or logs without its permission.
 
-1. Open the organisation under **Tenants**.
+1. Open the organisation under **Organisations**.
 2. Click **Request support access**. Type a reason, pick a duration (up to 8 hours) and click **Send request**.
 3. Wait for an owner to approve. (Some organisations allow it at once, some refuse it.)
 4. Click **Open organisation**. Pages are read-only.
