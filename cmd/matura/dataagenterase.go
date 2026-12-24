@@ -68,6 +68,7 @@ func (a *agent) eraseDue(ctx context.Context, stdout io.Writer) int {
 		if a.o.service != "" && e.Service != a.o.service {
 			continue
 		}
+		a.alive()
 		if err := a.erase(ctx, e, stdout); err != nil {
 			failed++
 		}
@@ -149,6 +150,9 @@ func (a *agent) erase(ctx context.Context, e agentErasure, stdout io.Writer) err
 		return fail("plan", errorCode(err))
 	}
 	plan.App, plan.Service = a.o.app, service
+	if code := loginTooPowerful(plan); code != "" {
+		return fail("database", code)
+	}
 	opts := datamap.Options{Runner: "agent", StatementTimeout: a.o.statement, Batch: a.o.batch, Pause: a.o.pause,
 		Budget: a.o.budget}
 	if !e.Shared {
@@ -160,7 +164,7 @@ func (a *agent) erase(ctx context.Context, e agentErasure, stdout io.Writer) err
 	// earlier counts are evidence only for the same map and database role, and for this run
 	key := mv.Hash + " " + plan.Who.Name
 	opts.Before = a.loadBefore(e.RunID, key)
-	opts.Progress = func(r datamap.Report) error { a.saveBefore(e.RunID, key, r); return nil }
+	opts.Progress = func(r datamap.Report) error { a.alive(); a.saveBefore(e.RunID, key, r); return nil }
 	if a.o.dry {
 		var rep datamap.Report
 		var err error

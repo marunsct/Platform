@@ -180,7 +180,7 @@ cannot be provisioned.
 | 409 "…only active owner" | The IdP deactivates or removes the last owner. Make someone else owner in Matura; the audit log records the refusal once (`scim.last_owner_refused`). |
 | 412 | The resource changed since the IdP read it (`If-Match`). The IdP retries after reading it again. A `PATCH` without `If-Match` is applied again by Matura (up to three times) before it answers 412. |
 | 400 `invalidFilter` | Only `eq` filters joined by `and` are supported (see spec §19.2). |
-| 503 | Keycloak was unreachable; the IdP retries. Retries are safe: an unchanged update does not change the version, and a repeated deactivation signs out again. |
+| 503 | Keycloak was unreachable, the request ran out of time, or the database was busy; the IdP retries (after `Retry-After`, when the answer has it). Retries are safe: an unchanged update does not change the version, and a repeated deactivation signs out again. |
 
 Try the endpoint by hand:
 

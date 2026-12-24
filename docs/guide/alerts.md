@@ -45,6 +45,7 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_emails_failed_24h` | gauge | emails given up on in the last 24 hours |
 | `matura_bindings_failed` | gauge | bindings whose provisioning failed (it is retried) |
 | `matura_binding_oldest_requested_seconds` | gauge | longest a binding `maturad` provisions has waited in `requested`; one that waits for an operator to assign a dedicated server is not counted |
+| `matura_role_change_oldest_seconds` | gauge | longest an organisation's own login to its storage has not been what the organisation's status asks for: a suspension, or the return from one, that has not taken effect there. A change of limits alone is not counted |
 | `matura_app_binding_oldest_waiting_seconds` | gauge | longest a binding an app manages has waited for the app: to confirm its storage (`requested`) or, for a deleted organisation, its data's deletion (`retiring`) |
 | `matura_app_data_held` | gauge | deletions held: the app said an organisation's data is gone and Matura's count of its rows disagrees, or could not be made (a binding in `retiring` that waits for the app or an operator by Matura's own check) |
 | `matura_app_data_held_oldest_seconds` | gauge | longest a held deletion has waited since the app's claim; for a deletion by Matura itself, since its first turn that was held |
@@ -104,11 +105,12 @@ These start at zero when a replica starts, and a series with a label appears wit
 | `matura_build_info{version,commit,goversion}` | gauge | always 1 |
 | `process_start_time_seconds`, `go_goroutines`, `go_memstats_heap_alloc_bytes`, `go_gc_pause_seconds_total` | | the process and the Go runtime |
 
-The loops are `relay`, `provisioner`, `purger`, `audit_stream`, `privacy`, `directory_deletions`, `permission_sync`,
+The loops are `relay`, `provisioner`, `role_changes`, `purger`, `audit_stream`, `privacy`, `directory_deletions`, `permission_sync`,
 `role_collections`, `mailer`, `billing_export`, `social_sign_in` and `jobs` (operators' imports and rewraps run as
 jobs; a round ends after each job, or after two seconds without one). A loop that is switched off reports nothing.
-`billing_export` and `social_sign_in` take their lock for one round at a time, and `directory_deletions` runs under the
-`privacy` leader, so those three have no `matura_leader`.
+`billing_export` and `social_sign_in` take their lock for one round at a time, `directory_deletions` runs under the
+`privacy` leader and `role_changes` (organisations' logins) under the `provisioner` leader, so those four have no
+`matura_leader`.
 
 ### What these alerts do not cover
 
@@ -124,7 +126,7 @@ Log messages worth alerting on in your log system: `refusing to start`, `audit r
 The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
 `latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
 `dependencyErrorRatio` (0.2), `dependencyMinRequestRate` (0.02 a second), `keyServiceErrors` (5 in 15 minutes),
-`bindingRequestedSeconds` (1800), `appBindingWaitingSeconds` (3600), `appDataHeldSeconds` (3600), `isolationCheckStaleSeconds` (259200, three days: set it to three times `MATURA_ISOLATION_CHECK_EVERY`), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
+`bindingRequestedSeconds` (1800), `roleChangeAgeSeconds` (600), `appBindingWaitingSeconds` (3600), `appDataHeldSeconds` (3600), `isolationCheckStaleSeconds` (259200, three days: set it to three times `MATURA_ISOLATION_CHECK_EVERY`), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
 `directoryDeletionAgeSeconds` (3600), `permissionSyncLagSeconds` (300) and `billingExportAgeSeconds` (3600).
 
 ## How these runbooks were checked
@@ -390,6 +392,19 @@ Warning. Bindings are `failed`. They are retried with backoff.
 
 Warning. A binding has waited more than 30 minutes to be provisioned. Check `MaturaNoLeader` for `provisioner`, whether
 any database server is `active` and has room, and the log for `provisioner round failed`.
+
+## MaturaSuspensionNotApplied
+
+Warning. An organisation was suspended (or resumed) more than 10 minutes ago and its own login to its storage has not
+followed: a suspended organisation's app may still reach its data, or a resumed one's cannot. Matura's API refuses the
+credentials of a suspended organisation at once; this is about sessions and passwords an app already has.
+
+1. The log has `changing a placement's role failed` with the reason, and the binding's `error` shows it
+   (`GET /v1/tenants/{tid}/bindings`). It is tried again after 1 minute, doubling to 5.
+2. The usual cause is the database or Valkey server: unreachable, or its administrator's password changed.
+3. With no such line, check `MaturaNoLeader` for `provisioner`. Work on the same organisation's storage that is under
+   way (a placement, a count, an erasure) is let finish first; another organisation's is not waited for.
+4. If it cannot wait, disable the organisation's role on the server yourself; Matura finds it as it should be.
 
 ## MaturaAppBindingWaiting
 

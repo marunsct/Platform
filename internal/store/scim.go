@@ -380,8 +380,10 @@ func (s *Store) provisionSCIMUser(ctx context.Context, in SCIMUser, dryRun bool)
 		if err := lockTenant(ctx, tx, tid); err != nil {
 			return err
 		}
+		recorded := auditNothing
 		if in.Account != nil {
-			if err := ensureAccount(ctx, tx, *in.Account); err != nil {
+			var err error
+			if recorded, err = ensureAccount(ctx, tx, *in.Account); err != nil {
 				return err
 			}
 		}
@@ -428,6 +430,9 @@ func (s *Store) provisionSCIMUser(ctx context.Context, in SCIMUser, dryRun bool)
 			"created_account": out.CreatedAccount}); err != nil {
 			return err
 		}
+		if err := recorded(); err != nil {
+			return err
+		}
 		if dryRun {
 			return errDryRun
 		}
@@ -439,18 +444,47 @@ func (s *Store) provisionSCIMUser(ctx context.Context, in SCIMUser, dryRun bool)
 	return out, err
 }
 
-// ensureAccount records the account in tx unless Matura knows it already. An erased user is never brought back.
-func ensureAccount(ctx context.Context, tx pgx.Tx, p UserProfile) error {
+// auditNothing is the audit still to write of a change that was not made.
+func auditNothing() error { return nil }
+
+// emitAuditLater puts a change of a user into the outbox, in its place before the events that refer to it, and returns
+// the write of its audit event. The caller makes that write its last: the installation's audit chain is locked after
+// the tenant's, as in every change that writes both.
+func emitAuditLater(ctx context.Context, tx pgx.Tx, version int64, typ string, u User) (func() error, error) {
+	subject := "users/" + u.ID.String()
+	body, err := queueEvent(ctx, tx, version, uuid.Nil, typ, subject, u)
+	if err != nil {
+		return nil, err
+	}
+	return func() error { return audit(ctx, tx, uuid.Nil, typ, subject, body) }, nil
+}
+
+// ensureAccount records the account in tx unless Matura knows it already, and returns the audit to write last. An
+// erased user is never brought back.
+func ensureAccount(ctx context.Context, tx pgx.Tx, p UserProfile) (func() error, error) {
 	var status string
 	err := tx.QueryRow(ctx, `SELECT status FROM app_user WHERE id = $1`, p.ID).Scan(&status)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		_, err = insertUser(ctx, tx, p)
-		return mapErr(err)
 	case err == nil && status == "deleted":
-		return errAccountErased
+		return nil, errAccountErased
+	case err == nil:
+		return auditNothing, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
 	}
-	return err
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	// as insertUser, whose audit is written at once
+	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO app_user
+		(id, email, email_verified, display_name, locale, status, version)
+		VALUES ($1, $2, $3, $4, $5, 'active', $6) RETURNING `+userCols,
+		p.ID, nullable(p.Email), p.EmailVerified, nullable(p.DisplayName), nullable(p.Locale), v))
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return emitAuditLater(ctx, tx, v, "user.created", u)
 }
 
 // sameSCIMUser compares what a replacement may change.
@@ -535,8 +569,9 @@ func (s *Store) replaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int6
 			v); err != nil {
 			return mapErr(err)
 		}
+		renamed := auditNothing
 		if updateAccount && (!strings.EqualFold(before.Email, in.Email) || !eqPtr(before.DisplayName, in.DisplayName)) {
-			if err := updateUserProfile(ctx, tx, uid, in.Email, in.DisplayName); err != nil {
+			if renamed, err = updateUserProfile(ctx, tx, uid, in.Email, in.DisplayName); err != nil {
 				return err
 			}
 		}
@@ -553,6 +588,9 @@ func (s *Store) replaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int6
 		}
 		if err := audit(ctx, tx, tid, "scim.user_updated", scimUserTarget(tid, uid), map[string]any{
 			"user_name": out.UserName, "external_id": out.ExternalID, "active": out.Active}); err != nil {
+			return err
+		}
+		if err := renamed(); err != nil {
 			return err
 		}
 		if dryRun {
@@ -573,22 +611,23 @@ func eqPtr(a, b *string) bool {
 	return *a == *b
 }
 
-// updateUserProfile writes a provisioned person's email and name into Matura's user record.
-func updateUserProfile(ctx context.Context, tx pgx.Tx, userID uuid.UUID, email string, name *string) error {
+// updateUserProfile writes a provisioned person's email and name into Matura's user record, and returns the audit to
+// write last.
+func updateUserProfile(ctx context.Context, tx pgx.Tx, userID uuid.UUID, email string, name *string) (func() error, error) {
 	v, err := nextVersion(ctx, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	u, err := scanUser(tx.QueryRow(ctx, `UPDATE app_user SET email = $2, email_verified = true,
 		display_name = coalesce($3, display_name), version = $4, updated_at = now()
 		WHERE id = $1 AND status <> 'deleted' RETURNING `+userCols, userID, email, name, v))
 	if err == ErrNotFound {
-		return nil
+		return auditNothing, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return emit(ctx, tx, v, uuid.Nil, "user.updated", "users/"+userID.String(), u)
+	return emitAuditLater(ctx, tx, v, "user.updated", u)
 }
 
 // DeleteSCIMUser deprovisions a user: they leave the tenant's SCIM groups, their membership is removed and their

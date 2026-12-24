@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -15,14 +16,29 @@ import (
 // origin only when it is one of the portal's the token belongs to (portalOfToken). Never "*", never credentials: the
 // API takes bearer tokens, not cookies.
 
-// originsEvery is how often a replica reads the registered origins again; a change on this replica is seen at once.
-const originsEvery = time.Minute
+const (
+	// originsEvery is how often a replica reads the registered origins again; a change on this replica is seen at once.
+	originsEvery = time.Minute
+	// originsRetry is how long after a failed read the origins are read again.
+	originsRetry = 10 * time.Second
+	// originsTimeout is how long one read may take.
+	originsTimeout = 5 * time.Second
+)
 
-// originSet is the origins of every connected portal, as this replica last read them.
+// originSet is the origins of every connected portal, as this replica last read them. One request at a time reads
+// them; others are answered from the last list meanwhile.
 type originSet struct {
-	mu   sync.Mutex
-	list []string // sorted
-	at   time.Time
+	mu      sync.Mutex
+	list    []string  // sorted
+	at      time.Time // when list was read; zero: never, or a change was made since
+	changes int       // forget calls so far
+	reading *originRead
+}
+
+// originRead is one read under way; done is closed when it has ended.
+type originRead struct {
+	changes int // originSet.changes when it began
+	done    chan struct{}
 }
 
 // portalOriginSets holds each Server's origin set (one per Server, so that tests' servers do not share one).
@@ -40,29 +56,67 @@ func (s *Server) portalOrigins() *originSet {
 func (o *originSet) forget() {
 	o.mu.Lock()
 	o.at = time.Time{}
+	o.changes++
 	o.mu.Unlock()
 }
 
 // has says whether origin is a registered origin of a connected portal. A failed read keeps the last list (none at
-// first), and is tried again on the next question.
+// first), and is tried again after originsRetry.
 func (o *originSet) has(s *Server, origin string) bool {
 	if origin == "" || s.externalPortalsOff {
 		return false
 	}
+	_, found := slices.BinarySearch(o.current(s), origin)
+	return found
+}
+
+// current is the list to answer from, read again first when it is due and nobody else is reading it. While someone is,
+// the last list answers, unless there is none or a change was made since: then the answer waits for a list read since.
+func (o *originSet) current(s *Server) []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if time.Since(o.at) >= originsEvery {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		list, err := s.store.PortalOrigins(ctx)
-		cancel()
-		if err != nil {
-			s.log.Warn("reading the origins of organisations' portals", "err", err)
-		} else {
-			o.list, o.at = list, time.Now()
+	for time.Since(o.at) >= originsEvery {
+		read := o.reading
+		if read == nil || read.changes != o.changes {
+			o.read(s)
+			break
 		}
+		if !o.at.IsZero() {
+			break
+		}
+		o.mu.Unlock()
+		<-read.done // within originsTimeout
+		o.mu.Lock()
 	}
-	_, found := slices.BinarySearch(o.list, origin)
-	return found
+	return o.list
+}
+
+// read reads the origins. The caller holds o.mu, which is free during the read.
+func (o *originSet) read(s *Server) {
+	read := &originRead{changes: o.changes, done: make(chan struct{})}
+	o.reading = read
+	o.mu.Unlock()
+	var list []string
+	err := errors.New("the read did not end")
+	defer func() { // also after a panic: others may be waiting
+		o.mu.Lock()
+		if o.reading == read {
+			o.reading = nil
+		}
+		if read.changes == o.changes { // else it may lack the change, and whoever asks next reads again
+			if err == nil {
+				o.list, o.at = list, time.Now()
+			} else {
+				o.at = time.Now().Add(originsRetry - originsEvery)
+			}
+		}
+		close(read.done)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), originsTimeout)
+	defer cancel()
+	if list, err = s.store.PortalOrigins(ctx); err != nil {
+		s.log.Warn("reading the origins of organisations' portals", "err", err)
+	}
 }
 
 // portalPreflight is OPTIONS /v1/portal/…, outside authentication.

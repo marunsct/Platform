@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/keycloak"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/social"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -157,7 +158,9 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case slices.Contains(records, challengeValue+d.Challenge):
 	case lookupErr != nil:
-		checkErr = "DNS lookup of " + challengePrefix + d.Domain + " failed: " + lookupErr.Error()
+		// the resolver's own words name the server it asked: they are for the operator
+		s.log.WarnContext(r.Context(), "looking up a domain's challenge", "domain", d.Domain, "err", lookupErr)
+		checkErr = "DNS lookup of " + challengePrefix + d.Domain + " failed: " + outbound.DNSErrorClass(lookupErr)
 	default:
 		checkErr = "no TXT record " + challengeValue + "… with this domain's challenge at " + challengePrefix + d.Domain
 	}
@@ -612,6 +615,19 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 	return idp, mappers, stored, nil
 }
 
+// ssoConnected answers the request, and says so, when the tenant has an SSO connection or that cannot be found out.
+func (s *Server) ssoConnected(w http.ResponseWriter, r *http.Request, sc store.Scope, tid uuid.UUID) bool {
+	switch _, err := s.store.GetSSO(r.Context(), sc, tid); {
+	case errors.Is(err, store.ErrNotFound):
+		return false
+	case err != nil:
+		s.fail(w, r, err)
+	default:
+		problem(w, http.StatusConflict, "conflict", "this tenant already has an SSO connection; delete it first")
+	}
+	return true
+}
+
 func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -638,11 +654,7 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, &store.InvalidError{Msg: "single sign-on is for company tenants"})
 		return
 	}
-	if _, err := s.store.GetSSO(r.Context(), sc, tid); err == nil {
-		problem(w, http.StatusConflict, "conflict", "this tenant already has an SSO connection; delete it first")
-		return
-	} else if !errors.Is(err, store.ErrNotFound) {
-		s.fail(w, r, err)
+	if s.ssoConnected(w, r, sc, tid) {
 		return
 	}
 	domains, err := s.store.ListDomains(r.Context(), sc, tid)
@@ -682,6 +694,18 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err)
 			return
 		}
+	}
+	// From here on one request at a time, so that none changes or removes the identity provider another one is
+	// connecting. Nothing being connected, a provider Keycloak has under this alias was left by a request that did not
+	// finish, and is brought to these settings.
+	release, err := s.store.LockSSOSetup(r.Context(), tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	defer release()
+	if s.ssoConnected(w, r, sc, tid) {
+		return
 	}
 	if err := s.kc.PutIdentityProvider(r.Context(), idp, mappers); err != nil {
 		s.kcFail(w, r, err)

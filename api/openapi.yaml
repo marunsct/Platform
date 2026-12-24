@@ -1551,7 +1551,8 @@ paths:
         `signup-closed` when the link does not work (as for the preview); 403 `signup-removed` for someone an admin
         removed or deactivated there, `email-not-verified` for an unconfirmed address, `signup-domain` for an
         address outside the link's or the tenant's domains; 402 `plan-limit` when the tenant has no free seat
-        (nothing is counted); 429 after 30 joins an hour with one link.
+        (nothing is counted); 429 when more people than the link's `joins_per_hour` have used it within an hour, or
+        one person has used it more than 11 times.
       tags: [signup]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4433,7 +4434,7 @@ paths:
         operator's word that a person's data is erased is their own. For an erase run (ADR 0012 §23) that has not
         ended and is not running: it ends `vouched` (`final`), and `app.person_erasure_vouched` records the reason, what
         the last turn left and the person's pseudonym in the organisation's and the installation's audit logs. 409 when
-        the run has ended or is running; 404 for a run that is not an erasure.
+        the run has ended or is running, or has not had a turn that stopped and is less than a day old; 404 for a run that is not an erasure.
       tags: [operator, bindings]
       requestBody:
         required: true
@@ -6701,7 +6702,7 @@ paths:
         With `Prefer: respond-async` the import runs as a job: the answer is 202 with the job, and
         `GET /admin/v1/jobs/{id}` reports its progress and then, as its `result`, what the 200 answer would hold. A
         job survives a cut connection and a restarted replica; without the preference the import runs in the request,
-        for at most 10 minutes.
+        for at most 10 minutes. The request body may be up to 8 MiB.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/PreferAsync'
@@ -6809,6 +6810,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          description: '`too-large`: the request body is over 8 MiB. Send the people in several requests.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '503':
@@ -7765,7 +7772,8 @@ paths:
         `app` (it erases with its own code on `user.deleted` and `membership.removed`): its erase runs for the person
         become `claimed`, with the report as the app's own words (the rules of `:deleted`'s report: at most 200
         entries, keys of `a-z0-9_.-`, whole numbers; 422 otherwise), and `app.person_erasure_claimed` goes to each
-        organisation's audit log with the person's pseudonym. 404 when Matura has no erase run of that person for the
+        organisation's audit log with the person's pseudonym. A repeat within a minute is answered the same
+        and records nothing. 404 when Matura has no erase run of that person for the
         app. The body may be `{}`.
       tags: [app-backend, bindings]
       security:
@@ -11737,8 +11745,9 @@ components:
       in: header
       description: |
         Makes the POST safe to retry for 24 hours. A retry with the same key and body gets the stored response with
-        `Idempotency-Replayed: true`; one sent while the first is still running answers 409. A response that holds a
-        one-time secret (sent with `Cache-Control: no-store`) is not stored: its retry answers 409
+        `Idempotency-Replayed: true`; one sent while the first is still running answers 409. After a 408, 425, 429 or
+        5xx, or any refusal with `Retry-After`, the retry runs. A response that holds a one-time secret (sent with
+        `Cache-Control: no-store`) or is over 1 MiB is not stored: its retry answers 409
         `idempotency-not-replayable` with `original_status`, and does not run again. Keys belong to the caller: for a
         user's token, to the combination of user, actor (`act`) and token tenant (`tid`).
       schema:
@@ -12975,6 +12984,7 @@ components:
         - assistant-organisation
         - assistant-unavailable
         - bad-request
+        - busy
         - confirmation-mismatch
         - conflict
         - conversation-too-long
@@ -13631,6 +13641,11 @@ components:
           enum: [required, none]
         max_uses:
           type: integer
+        joins_per_hour:
+          type: integer
+          description: |
+            How many people may use the link within an hour, on each replica: `max_uses`, or 30 if that is more. A
+            person's further calls do not count here.
         used:
           type: integer
         expires_at:

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -254,10 +255,10 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /v1/launch", s.limitPublic(s.launch))             // public: the signed ticket is the proof (launch.go)
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
-	s.handle(mux, "GET /o/{slug}", s.organisationPortal)    // portalapi.go: a short address of an organisation's portal
-	s.handle(mux, "OPTIONS /v1/portal/", s.portalPreflight) // cors.go: a preflight carries no token
-	s.handle(mux, "GET /trust", s.trustPage(false))
-	s.handle(mux, "GET /trust.json", s.trustPage(true))
+	s.handle(mux, "GET /o/{slug}", s.organisationPortal)                   // portalapi.go: a short address of an organisation's portal
+	s.handle(mux, "OPTIONS /v1/portal/", s.limitPublic(s.portalPreflight)) // cors.go: a preflight carries no token
+	s.handle(mux, "GET /trust", s.limitPublic(s.trustPage(false)))
+	s.handle(mux, "GET /trust.json", s.limitPublic(s.trustPage(true)))
 	s.handle(mux, "GET /.well-known/oauth-protected-resource", s.protectedResource)
 	// SCIM 2.0 per tenant, authenticated with the tenant's SCIM tokens (TS14)
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/ServiceProviderConfig", s.scim(s.scimServiceProviderConfig))
@@ -654,6 +655,13 @@ func (s *Server) requestLimit(r *http.Request) time.Duration {
 func databaseGaveUp(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && (pg.Code == "57014" || pg.Code == "55P03") // query_canceled, lock_not_available
+}
+
+// databaseConflict says whether Postgres ended a transaction because of another one's: a deadlock or a serialization
+// failure. It was rolled back, and the same request made again at once usually succeeds.
+func databaseConflict(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (pg.Code == "40P01" || pg.Code == "40001") // deadlock_detected, serialization_failure
 }
 
 // statusProbe takes what the router's own answer to an unmatched request would be, without sending it.
@@ -1118,6 +1126,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Retry-After", "5")
 		problem(w, http.StatusServiceUnavailable, "timeout", "the request took too long and was stopped; what it had "+
 			"not committed was not done. Try again")
+	case databaseConflict(err):
+		s.log.WarnContext(r.Context(), "request met another change", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", "1")
+		problem(w, http.StatusServiceUnavailable, "busy", "another change of the same records was under way and this one "+
+			"was not committed. Try again")
 	default:
 		s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		problem(w, http.StatusInternalServerError, "internal", "something went wrong")
@@ -1126,14 +1139,46 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 var errForbidden = errors.New("you do not have permission to do this")
 
-func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
-		return false
+// maxBody is how large a request body may be, on every route but the import (bodyLimit).
+const maxBody = 1 << 20
+
+// bodyLimit is how large the body of r may be, in bytes.
+func bodyLimit(r *http.Request) int64 {
+	if r.URL.Path == importPath {
+		return maxImportBody
 	}
-	return true
+	return maxBody
+}
+
+// bodyRefused answers a request whose body could not be read or is not the JSON it must be.
+func bodyRefused(w http.ResponseWriter, err error) {
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		problem(w, http.StatusRequestEntityTooLarge, "too-large",
+			fmt.Sprintf("the request body is over %d MiB, the most this endpoint takes", large.Limit>>20))
+		return
+	}
+	problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+}
+
+// decode reads the request body, one JSON value and nothing after it, into v. It answers the request itself when that
+// fails.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyLimit(r)))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		switch _, more := dec.Token(); {
+		case more == io.EOF:
+			return true
+		case errors.As(more, new(*http.MaxBytesError)):
+			err = more
+		default:
+			err = errors.New("there is more after the JSON value")
+		}
+	}
+	bodyRefused(w, err)
+	return false
 }
 
 func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {

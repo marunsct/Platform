@@ -36,13 +36,38 @@ type SelfSignup struct {
 	DiscoveryURL string
 }
 
-// joinsPerLinkHour is how many joins one link takes an hour on one replica: slows a script down.
-const joinsPerLinkHour = 30
+const (
+	// minJoinsPerHour is how many people a link takes an hour, on one replica, when it has fewer uses than that: those it
+	// refuses count too, and must not keep the others out.
+	minJoinsPerHour = 30
+	// repeatsPerHour is how often one person may use the same link again within an hour, on one replica.
+	repeatsPerHour = 10
+)
+
+// joinsPerHour is how many people a link with this many uses takes an hour, on one replica: all it is for may come at
+// once.
+func joinsPerHour(uses int) int { return max(uses, minJoinsPerHour) }
 
 type signupState struct {
 	SelfSignup
-	joins *ratelimit.Limiter // by the code's hash
-	reg   *registrationProbe
+	// joins holds a limiter (by the code's hash) for each joinsPerHour. Only a person's first call of the hour counts
+	// there (first, by code and person); their further calls count against themselves alone (repeats, likewise).
+	joins          sync.Map // int → *ratelimit.Limiter
+	first, repeats *ratelimit.Limiter
+	reg            *registrationProbe
+}
+
+// perHour is a limit of n an hour, all of which may come at once.
+func perHour(n int) ratelimit.Limit { return ratelimit.Limit{Rate: float64(n) / 3600, Burst: n} }
+
+// joinsOf is the limiter of the links with this many uses.
+func (s *signupState) joinsOf(uses int) *ratelimit.Limiter {
+	n := joinsPerHour(uses)
+	if l, ok := s.joins.Load(n); ok {
+		return l.(*ratelimit.Limiter)
+	}
+	l, _ := s.joins.LoadOrStore(n, ratelimit.New(perHour(n)))
+	return l.(*ratelimit.Limiter)
 }
 
 // defaultSignup is the setting until SetSelfSignup: links allowed, 1000 uses at most.
@@ -61,8 +86,8 @@ func newSignupState(c SelfSignup) *signupState {
 		c.MaxUses = 1000
 	}
 	return &signupState{SelfSignup: c,
-		joins: ratelimit.New(ratelimit.Limit{Rate: joinsPerLinkHour / 3600.0, Burst: joinsPerLinkHour}),
-		reg:   &registrationProbe{url: c.DiscoveryURL, open: true}}
+		first: ratelimit.New(perHour(1)), repeats: ratelimit.New(perHour(repeatsPerHour)),
+		reg: &registrationProbe{url: c.DiscoveryURL, open: true}}
 }
 
 // registrationProbe remembers whether the realm takes new password accounts, read from its discovery document at
@@ -120,12 +145,13 @@ func (s *Server) signupURL(code string) string {
 
 type signupLinkOut struct {
 	store.SignupLink
-	URL string `json:"url,omitempty"` // only while the link works, and only to owners and admins
+	JoinsPerHour int    `json:"joins_per_hour"` // how many people it takes an hour, on each replica
+	URL          string `json:"url,omitempty"`  // only while the link works, and only to owners and admins
 }
 
 // signupLinkView opens a usable link's code into its address; a link that no longer works has none.
 func (s *Server) signupLinkView(tid uuid.UUID, l store.SignupLink, showURL bool) signupLinkOut {
-	out := signupLinkOut{SignupLink: l}
+	out := signupLinkOut{SignupLink: l, JoinsPerHour: joinsPerHour(l.MaxUses)}
 	if !showURL || !l.Usable() {
 		return out
 	}
@@ -249,7 +275,7 @@ func (s *Server) createSignupLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, signupLinkOut{SignupLink: l, URL: s.signupURL(code)})
+	writeJSON(w, http.StatusCreated, signupLinkOut{SignupLink: l, JoinsPerHour: joinsPerHour(l.MaxUses), URL: s.signupURL(code)})
 }
 
 // revokeSignupLink is DELETE /v1/tenants/{tid}/signup-links/{id}[?remove_members=true] (owners and admins).
@@ -322,12 +348,17 @@ func (s *Server) joinBySignupLink(w http.ResponseWriter, r *http.Request) {
 		signupClosed(w)
 		return
 	}
-	sum := sha256.Sum256([]byte(in.Code))
-	if ok, retry := s.signup().joins.Take(hex.EncodeToString(sum[:])); !ok {
+	p := principalFrom(r.Context())
+	if ok, retry, err := s.takeJoin(r.Context(), in.Code, p.UserID); errors.Is(err, store.ErrSignupClosed) {
+		signupClosed(w)
+		return
+	} else if err != nil {
+		s.fail(w, r, err)
+		return
+	} else if !ok {
 		rateLimited(w, "signup", retry)
 		return
 	}
-	p := principalFrom(r.Context())
 	out, err := s.store.JoinBySignupLink(r.Context(), store.Joiner{ID: p.UserID, Email: p.Email,
 		EmailVerified: p.EmailVerified}, in.Code, s.signup().UnverifiedAllowed)
 	switch {
@@ -345,6 +376,25 @@ func (s *Server) joinBySignupLink(w http.ResponseWriter, r *http.Request) {
 		s.seen.Delete(p.UserID)
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// takeJoin counts a call of joinBySignupLink; ok is false when it is one too many, and retry says how long to wait.
+func (s *Server) takeJoin(ctx context.Context, code string, user uuid.UUID) (ok bool, retry time.Duration, err error) {
+	sum := sha256.Sum256([]byte(code))
+	link := hex.EncodeToString(sum[:])
+	person, conf := link+" "+user.String(), s.signup()
+	if first, _ := conf.first.Take(person); !first {
+		ok, retry = conf.repeats.Take(person)
+		return ok, retry, nil
+	}
+	uses, err := s.store.SignupLinkUses(ctx, code)
+	if err != nil {
+		return false, 0, err
+	}
+	if ok, retry = conf.joinsOf(uses).Take(link); !ok {
+		conf.first.Return(person) // it did not count
+	}
+	return ok, retry, nil
 }
 
 // canCreateTenant says whether the caller may create an organisation: operators may; with

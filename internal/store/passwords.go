@@ -43,6 +43,7 @@ func (s *Store) credentialsExpiry(now, changed time.Time, pending bool) time.Tim
 // PasswordJob is a role, or shared mode's pair of roles on a server, whose password needs work.
 type PasswordJob struct {
 	PlacementID uuid.UUID // a binding with a login of its own; zero for shared mode's group
+	TenantID    uuid.UUID // that binding's organisation; zero likewise
 	AppID       uuid.UUID
 	DBServerID  uuid.UUID
 	Shared      bool
@@ -75,7 +76,7 @@ func (s *Store) NextPasswordJobElsewhere(ctx context.Context, not []uuid.UUID, k
 	rotating := s.passwordRotation > 0
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, nextOwnPassword(rotating), kinds, rotating, period, not).
-			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service)
+			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service, &j.TenantID)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -95,7 +96,8 @@ func nextOwnPassword(rotating bool) string {
 	branch := func(condition string) string {
 		return `(SELECT p.id, p.app_id, p.instance_id,
 				$2::boolean AND p.password_changed_at <= now() - $3::interval AS due,
-				p.pending_role_secret IS NOT NULL AS pending, p.rotation_attempts, p.kind, p.service, p.rotation_attempt_at
+				p.pending_role_secret IS NOT NULL AS pending, p.rotation_attempts, p.kind, p.service, p.rotation_attempt_at,
+				p.tenant_id
 			FROM binding p JOIN tenant t ON t.id = p.tenant_id
 			WHERE ` + ofKinds + ` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant')
 			  AND p.role_name IS NOT NULL AND p.instance_id IS NOT NULL
@@ -108,7 +110,7 @@ func nextOwnPassword(rotating bool) string {
 		parts += ` UNION ALL ` + branch(`p.password_changed_at <= now() - $3::interval
 			  AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled)
 	}
-	return `SELECT id, app_id, instance_id, due, pending, rotation_attempts, kind, service FROM (` + parts + `) c
+	return `SELECT id, app_id, instance_id, due, pending, rotation_attempts, kind, service, tenant_id FROM (` + parts + `) c
 		ORDER BY rotation_attempt_at, id LIMIT 1`
 }
 

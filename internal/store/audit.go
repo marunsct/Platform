@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -490,15 +491,87 @@ func redactEvents(ctx context.Context, tx pgx.Tx, events []AuditEvent) error {
 	return nil
 }
 
+// chainPage reads up to limit events of a chain after the one at the position; fewer only at the chain's end. A chain's
+// events have ids in the order of their seq, since the writer holds the chain's head row when it takes both (audit), so
+// they are read by id, on the index audit_event_tenant. The index on the chain and seq cannot serve this: under
+// row-level security Postgres takes coalesce() in a condition for one that may leak.
 func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, limit int, from, to *time.Time) ([]AuditEvent, error) {
-	rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event
-		WHERE coalesce(tenant_id, '00000000-0000-0000-0000-000000000000') = $1 AND seq > $2
-		AND ($4::timestamptz IS NULL OR time >= $4) AND ($5::timestamptz IS NULL OR time < $5)
-		ORDER BY seq LIMIT $3`, tenantID, after, limit, from, to)
+	first, err := chainEventID(ctx, tx, tenantID, after)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEvent, error) { return scanAudit(r) })
+	read := func(events string, last int64, limit int) ([]AuditEvent, error) {
+		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+events+` AND id <= $4 AND seq > $2
+			AND ($6::timestamptz IS NULL OR time >= $6) AND ($7::timestamptz IS NULL OR time < $7)
+			ORDER BY tenant_id, id LIMIT $5`, tenantID, after, first, last, limit, from, to)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEvent, error) { return scanAudit(r) })
+	}
+	if from != nil || to != nil { // how far such a page reaches is not known
+		return read(chainAfter(tenantID, "$3"), math.MaxInt64, limit)
+	}
+	// Where the page ends is looked up too: with the limit alone, Postgres may read and sort the rest of the chain. One
+	// turn fills the page unless events are missing from the chain.
+	between := `tenant_id = $1 AND id > $3`
+	if tenantID == uuid.Nil {
+		between = chainAfter(tenantID, "$3")
+	}
+	var out []AuditEvent
+	for len(out) < limit {
+		var id, seq int64
+		err := tx.QueryRow(ctx, `SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "$2")+`
+			ORDER BY tenant_id, id LIMIT 1`, tenantID, first).Scan(&id, &seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		last, err := chainEventID(ctx, tx, tenantID, max(seq-1, after)+int64(limit-len(out)))
+		if err != nil {
+			return nil, err
+		}
+		first, last = id-1, max(last, id)
+		page, err := read(between, last, limit-len(out))
+		if err != nil {
+			return nil, err
+		}
+		out, first = append(out, page...), last
+	}
+	return out, nil
+}
+
+// chainAfter is the condition of the events of the chain $1 with an id after one. With an ORDER BY tenant_id, id only
+// audit_event_tenant fits it: given tenant_id = and an id with no upper end, Postgres may walk the primary key instead,
+// over the events of every other chain (as migration 0109 says).
+func chainAfter(tenantID uuid.UUID, after string) string {
+	if tenantID == uuid.Nil {
+		return `$1 = '00000000-0000-0000-0000-000000000000'::uuid AND tenant_id IS NULL AND id > ` + after
+	}
+	return `(tenant_id, id) > ($1::uuid, ` + after + `) AND (tenant_id, id) <= ($1::uuid, 9223372036854775807)`
+}
+
+// chainEventID is the id of the last event of a chain up to the position, or 0 when there is none. No index lists a
+// chain by seq, so it halves the range of ids until one is left; each step looks at one event.
+func chainEventID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, seq int64) (id int64, err error) {
+	if seq <= 0 {
+		return 0, nil
+	}
+	// low is such an event's id, and every event after high is past the position. below is a column of the step before:
+	// computed where it is used, it would keep the index from serving the condition
+	err = tx.QueryRow(ctx, `WITH RECURSIVE r (low, high, below) AS (
+			SELECT 0::bigint, h.id, h.id / 2 FROM (SELECT coalesce((SELECT id FROM audit_event WHERE `+
+		chainAfter(tenantID, "0")+` ORDER BY tenant_id DESC, id DESC LIMIT 1), 0) AS id) h
+		UNION ALL
+			SELECT n.low, n.high, n.low + (n.high - n.low) / 2 FROM (
+				SELECT CASE WHEN e.seq <= $2 THEN e.id ELSE r.low END AS low, CASE WHEN e.seq <= $2 THEN r.high ELSE r.below END AS high
+				FROM r LEFT JOIN LATERAL (SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "r.below")+`
+					ORDER BY tenant_id, id LIMIT 1) e ON true
+				WHERE r.low < r.high) n
+		) SELECT low FROM r WHERE low >= high`, tenantID, seq).Scan(&id)
+	return id, err
 }
 
 // AuditVerification is the result of recomputing a chain.

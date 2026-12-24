@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -66,15 +67,6 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 		if out.Changes, err = manifestChanges(old, m); err != nil {
 			return err
 		}
-		// a change of a data map changes what Matura deletes or checks: the installation's log keeps it (ADR 0012)
-		for _, c := range dataMapChanges(old, m) {
-			if err := audit(ctx, tx, uuid.Nil, "app.data_map.changed", "apps/"+m.Slug, map[string]any{
-				"app": m.Slug, "service": c.Service, "action": c.Action, "old_hash": c.OldHash, "new_hash": c.NewHash,
-				"old_by": c.OldBy, "new_by": c.NewBy, "tables_added": c.TablesAdded, "tables_removed": c.TablesRemoved,
-			}); err != nil {
-				return err
-			}
-		}
 		// what a person approved was the map as it was: a changed map is approved again (ADR 0012 §3.8)
 		if !out.Created {
 			if err := dropApprovalsOnChange(ctx, tx, cur.ID, dataMapChanges(old, m)); err != nil {
@@ -103,6 +95,9 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 		if err != nil {
 			return err
 		}
+		if err := emptyRemovedRoles(ctx, tx, out.App, m, v); err != nil {
+			return err
+		}
 		if err := syncManifestRoles(ctx, tx, out.App, m, v); err != nil {
 			return err
 		}
@@ -116,6 +111,15 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 			return err
 		}
 		out.Roles = roleChanges(before, after, m.Roles)
+		// a change of a data map changes what Matura deletes or checks: the installation's log keeps it (ADR 0012)
+		for _, c := range dataMapChanges(old, m) {
+			if err := audit(ctx, tx, uuid.Nil, "app.data_map.changed", "apps/"+m.Slug, map[string]any{
+				"app": m.Slug, "service": c.Service, "action": c.Action, "old_hash": c.OldHash, "new_hash": c.NewHash,
+				"old_by": c.OldBy, "new_by": c.NewBy, "tables_added": c.TablesAdded, "tables_removed": c.TablesRemoved,
+			}); err != nil {
+				return err
+			}
+		}
 		if err := emit(ctx, tx, v, uuid.Nil, "app.manifest.updated", "apps/"+m.Slug, out.App); err != nil {
 			return err
 		}
@@ -132,6 +136,29 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 	}
 	out.Warnings = m.Warnings()
 	return out, nil
+}
+
+// emptyRemovedRoles takes the roles the manifest no longer has out of organisations' role collections, before
+// syncManifestRoles deletes them (or refuses to). That writes to the organisations' audit chains, which come before the
+// installation's; syncManifestRoles writes to the installation's as it goes.
+func emptyRemovedRoles(ctx context.Context, tx pgx.Tx, app App, m Manifest, v int64) error {
+	// held until the end, so that no collection takes one of them up again meanwhile
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM app_role WHERE app_id = $1 ORDER BY name FOR UPDATE`, app.ID); err != nil {
+		return err
+	}
+	roles, err := listRoles(ctx, tx, app.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range roles {
+		if r.Origin != "manifest" || r.Edited || slices.ContainsFunc(m.Roles, func(d RoleDef) bool { return d.Name == r.Name }) {
+			continue
+		}
+		if err := removeRoleFromCollections(ctx, tx, app, r.Name, v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PublicApp is an app as people who are not operators see it: its client id is empty and its manifest the public part.

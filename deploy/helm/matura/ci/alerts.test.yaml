@@ -49,6 +49,8 @@ tests:
         values: '2+0x60'
       - series: 'matura_binding_oldest_requested_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '60+0x60'
+      - series: 'matura_role_change_oldest_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '2+0x60'
       - series: 'matura_app_binding_oldest_waiting_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '60+0x60'
       - series: 'matura_app_isolation_failing{namespace="test-ns",job="matura",instance="a:6006",app="notes",service="main"}'
@@ -653,6 +655,22 @@ tests:
         eval_time: 62m
         exp_samples:
           - labels: '{alertname="MaturaTenantDeletionStuck"}'
+            value: 1
+  # a suspension not applied for more than ten minutes
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x180'
+      - series: 'matura_role_change_oldest_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+60x180'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 10m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 17m
+        exp_samples:
+          - labels: '{alertname="MaturaSuspensionNotApplied"}'
             value: 1
   # a sign-in account waiting for more than an hour
   - interval: 1m

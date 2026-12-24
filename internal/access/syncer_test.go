@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/fga"
@@ -55,6 +56,7 @@ type env struct {
 	gate   *gate
 	svc    *access.Service
 	syncer *access.Syncer
+	rows   *rowCounts // of the store's statements
 }
 
 // newEnv is a control plane whose permissions are mirrored into the OpenFGA of MATURA_TEST_OPENFGA_URL, or without it
@@ -62,7 +64,13 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	urls := testdb.NewURLs(t, true)
-	pool, err := store.Open(ctx, urls.Runtime)
+	cfg, err := pgxpool.ParseConfig(urls.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := &rowCounts{}
+	cfg.ConnConfig.Tracer = rows
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +80,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { su.Close(ctx) })
-	e := &env{t: t, st: store.New(pool), su: su, gate: &gate{}}
+	e := &env{t: t, st: store.New(pool), su: su, gate: &gate{}, rows: rows}
 	openfga := os.Getenv("MATURA_TEST_OPENFGA_URL")
 	if openfga == "" {
 		openfga = fgatest.New(t).URL

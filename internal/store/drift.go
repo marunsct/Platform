@@ -50,6 +50,14 @@ type Drift struct {
 
 // NextDriftJob returns the next check due among the engines named (none: all), or ErrNotFound.
 func (s *Store) NextDriftJob(ctx context.Context, kinds ...string) (DriftJob, error) {
+	return s.NextDriftJobElsewhere(ctx, nil, kinds...)
+}
+
+// NextDriftJobElsewhere is NextDriftJob leaving out the organisations named, whose storage is being worked on just now.
+func (s *Store) NextDriftJobElsewhere(ctx context.Context, busy []uuid.UUID, kinds ...string) (DriftJob, error) {
+	if busy == nil {
+		busy = []uuid.UUID{} // "<> ALL (NULL)" would select nothing
+	}
 	var j DriftJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return mapErr(tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, a.slug, p.service, p.kind, p.mode,
@@ -58,8 +66,8 @@ func (s *Store) NextDriftJob(ctx context.Context, kinds ...string) (DriftJob, er
 			FROM binding p JOIN app a ON a.id = p.app_id
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.state IN ('provisioned', 'migrating', 'ready')
 			  AND p.drift_check_at <= now() AND p.instance_id IS NOT NULL AND p.role_name IS NOT NULL
-			  AND NOT p.access_pending
-			ORDER BY p.drift_check_at, p.id LIMIT 1`, kinds).
+			  AND NOT p.access_pending AND p.tenant_id <> ALL ($2)
+			ORDER BY p.drift_check_at, p.id LIMIT 1`, kinds, busy).
 			Scan(&j.BindingID, &j.TenantID, &j.AppID, &j.AppSlug, &j.Service, &j.Kind, &j.Mode, &j.Instance, &j.Database,
 				&j.Schema, &j.Role, &j.OwnerRole, &j.LoginDisabled, &j.Found, &j.KeyPrefix))
 	})

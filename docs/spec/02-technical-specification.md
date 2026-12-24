@@ -51,6 +51,8 @@ interface until TS17).
   secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data
   keys, placement credentials) and is **never stored**: the retry answers 409 `idempotency-not-replayable` with
   `original_status` and does not run again. A handler that returns a secret must set that header.
+  A response over 1 MiB is not stored either, with the same answer to a retry. A refusal that asks for the request
+  again (408, 425, 429, or any 4xx with `Retry-After`) and a server error release the key: the retry runs.
   A first attempt that recorded no response (the process stopped mid-request, or the response could not be stored
   after several tries) is taken as running for a lease: 2 minutes, or, on a route whose request deadline is longer,
   that deadline plus a minute. Meanwhile a retry gets 409 `idempotency-in-flight` with `Retry-After`; after it, 409
@@ -63,12 +65,17 @@ interface until TS17).
   `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads and app
   snapshots), and their response may be written until 30 seconds after that, in place of the server's 30 second write
   timeout. The streamed audit export has none.
+- Request bodies: one JSON value of at most 1 MiB (the user import: 8 MiB). A larger one answers 413 `too-large` with
+  the limit, and anything but white space after the value 400 `bad-request`.
 - Database limits: every transaction of maturad sets `statement_timeout` and `lock_timeout` for itself
   (`MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT`), in the statement that sets the `matura.*` settings.
   Background loops, tenant exports, `keys:rewrap` and the calls with 10 minutes may run a statement for 10 minutes (or
   the configured time, if longer); lock waits keep the same limit, except the wait for the advisory lock under which an
   app's Keycloak client is kept, which ends after 2 minutes. Reaching a limit (SQLSTATE `57014` or `55P03`) answers 503
-  `timeout`. Migrations and leader lock connections are not affected.
+  `timeout`. Migrations and leader lock connections are not affected. A transaction that Postgres ends because of
+  another one (a deadlock or a serialization failure, `40P01` or `40001`) answers 503 `busy` with `Retry-After: 1`. A
+  transaction that writes an organisation's audit chain and the installation's locks the organisation's first and the
+  installation's last (§13).
 
 ## 3. Control-plane schema
 
@@ -1040,7 +1047,8 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
    `provisioned` and writes the outbox event. `app` manager: the placement waits in `requested` until the app calls
    `PUT …/placements/{tid}`, which sets `provisioned`. Exception: when `ready` is `auto` (§7.2) Matura makes the
    binding `ready` at once, with the same events and audit entry as the app's `:ready` and the location label "kept by
-   the app"; `ReconcileBindings`, which runs before every provisioner round, does the same for `requested` bindings
+   the app"; `ReconcileBindings`, which the provisioner runs every 30 seconds, and at its next round when an app
+   changed or an organisation began to be deleted, does the same for `requested` bindings
    of services whose stored manifest says `ready: auto` (made before that manifest was applied). The app's own `PUT` and `:ready` calls then change nothing.
    Legacy grace repair: a `requested` binding of a service whose stored manifest says nothing about `ready` (Postgres, only
    mode `shared`, only manager `app`: where `auto` would be the default) that has waited more than
@@ -1082,13 +1090,21 @@ whatever can make a login differ from what its tenant asks for (the tenant's sta
 limits of its plan, the binding's own state and recorded login and limits), whoever writes it, and the provisioner
 clears it where nothing differs. With nothing changed, a round reads no binding for this.
 
-**Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
-logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop, then one count of
+**Two lanes.** The leading provisioner changes organisations' own logins (suspend, resume, limits) in a lane of their
+own, beside all its other work, so a suspension does not wait for another organisation's storage or deletion, whichever
+instance they are on. The lanes never work on one organisation's storage at once (`internal/placement/lanes.go`): a
+login that is due while the organisation's placement, password, drift check, count, deletion or erasure is under way is
+changed when that ends, and the other lane does not begin such work while the login is being changed. An isolation
+check and the logins that shared mode's tenants have in common belong to no organisation and hold none.
+`matura_role_change_oldest_seconds` says how long a suspension has not taken effect.
+
+**Order of work.** In the other lane each kind of work that is due takes its turn: one password (§7.4), then one placement to create or drop, then one count of
 an app's rows (§7.9.9), then (once a round) one turn of a deletion by Matura and one isolation check. A backlog of one
 kind therefore delays the others by at most that share. A deletion turn deletes for at most its budget (30 s), with
 a count before and after (each bounded like a check, `MATURA_DATA_CHECK_BUDGET`), and the round then ends as it does
 when the rest is done; a long deletion goes on at the next round, from the database's own state, also after a
-restart. The drift pass (§7.9.4) runs when nothing else is due.
+restart. The drift pass (§7.9.4) runs when nothing else is due. A kind whose step fails, for example because its outcome
+cannot be recorded, is left until the next round; the others go on, and the round counts as failed.
 
 **Time limits.** On every connection to a registered Postgres server the provisioner sets `lock_timeout` 10 s,
 `statement_timeout` `MATURA_PROVISIONER_STATEMENT_TIMEOUT` (default 2 minutes) and
@@ -2132,11 +2148,14 @@ under `/scim/v2`) with `Retry-After` in seconds.
 
 | Setting | Default | Counts |
 |---|---|---|
-| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover`, `GET /invitations/preview` and `GET /v1/launch` together, per client address |
+| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover`, `GET /invitations/preview`, `GET /signup/preview`, `GET /v1/launch`, `GET /trust`, `GET /trust.json` and the Portal API's CORS preflights together, per client address |
 | `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic), SCIM and `/internal/v1` credentials, per client address and kind. While an address has none left, an app or SCIM credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count. The right internal token is always served; a wrong one then answers 429 instead of 401 |
 | `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
 | `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
 | `MATURA_RATE_LIMIT_USER` | `50:200` | all `/v1` and `/admin/v1` requests with a verified bearer token, per principal: the user in `sub`, or the agent in `act.sub` for a delegated token (one budget for all the people it acts for) |
+
+A sign-up link takes `max_uses` people an hour on each replica, or 30 if that is more (`joins_per_hour` in the API);
+each person counts once, and may use it 10 more times within the hour.
 
 The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
 that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
@@ -2530,7 +2549,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 - A record the API also returns has the same JSON (`TestTenantExport`, `TestTenantExportSections` compare them),
   without what the API adds for its screens: the tenant's `access`; a grant's `created_at`, `sources` and
   `earlier_rule`; and what is made from the installation's addresses (a domain's DNS record, the connection's
-  `idp_hint`, redirect and metadata addresses, a sign-up link's `url`).
+  `idp_hint`, redirect and metadata addresses, a sign-up link's `url` and `joins_per_hour`).
 - Erased people appear under their pseudonym (§14.3): in audit events, in invitations, and in `scim_users` and
   `scim_groups`, where nothing else the directory sent about them is exported.
 - **Never in it:** secrets and their hashes (database credentials, invitation tokens, sign-up codes, the identity
@@ -2590,7 +2609,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   (`GET /v1/apps/{app}/data/erasures`) and finished by its report (`POST /v1/apps/{app}/data/erasures/{run}:report`).
   Operators read the runs of a person (`GET /admin/v1/users/{uid}/data-erasures`), list held ones
   (`GET /admin/v1/data-runs?held=true&kind=erase`) and end a held one with their own word and a reason
-  (`POST /admin/v1/data-runs/{id}:vouch`). A run names the person by pseudonym in every report, list, event and log;
+  (`POST /admin/v1/data-runs/{id}:vouch`; 409 before the run's first turn, unless it has waited a day). A run names the person by pseudonym in every report, list, event and log;
   only `data_run.subject_id` holds the id. Organisations being deleted get no run, and a run whose organisation starts
   being deleted ends `superseded`; the person's row of a shared table of people is then cleared by a run of the shared
   rows only (step 8), which is never superseded and ends `nothing_to_erase` when Matura holds no storage of the app on
@@ -3037,14 +3056,20 @@ sequence order from its own cursor (`fga_state.cursor`) and applies each change 
 | `app.role.updated` with `previous_name` | the role's grants move to the new name |
 | `grant.updated` (follows a rename) | the tuple under `previous_role` deleted, and the one under `role` written for an active grant; this removes names that a later rename had already replaced when the earlier one was read |
 | `app.manifest.updated` | the app's model is written if it changed |
-| `tenant.deleting` | every tuple of the tenant is deleted (one full read of the store) |
+| `tenant.deleting` | the tuples of the tenant's memberships, workspaces, active grants and SCIM group members are deleted, and a pass over the store is asked for (below) |
 
 With no cursor (first run, a store OpenFGA no longer has, or a cursor older than the outbox keeps) the worker
 makes a full sync: it writes every current fact (active memberships, live workspaces, active grants and SCIM group
 members, of tenants not being deleted), then reads the whole store and deletes the tuples of the kinds it keeps that
-are not among those facts (`tenant#<tenant role>`, `workspace#tenant`, `group#member`, `role#assignee`; apps cannot
-write these, and tuples on apps' own types stay), and continues from the outbox position read with the facts, so changes
-made since are applied again.
+no record says any more (`tenant#<tenant role>`, `workspace#tenant`, `group#member`, `role#assignee`; apps cannot
+write these, and tuples on apps' own types stay) and every tuple of deleted tenants, and continues from the outbox
+position read before the first fact, so changes made since are applied again. It reads records and tuples in pages, and
+holds no more than a page of either.
+
+Once a tenant was deleted, a pass over the whole store deletes every tuple of the tenants that are `deleting` or
+`deleted`: what their apps wrote, and Matura's own of records already gone. One pass serves all of them. It begins when no
+change waits, at most once an hour (`fga_state.sweep_due`, `swept_at`), and takes at most about half a second of each
+round.
 
 A change that can never be applied, because OpenFGA refuses what it says (400) or its payload cannot be read, is
 skipped after 20 attempts in a row: the cursor moves past it, `fga_state.skipped` counts it, the installation's audit

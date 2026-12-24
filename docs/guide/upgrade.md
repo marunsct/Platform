@@ -897,6 +897,60 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
 - Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
   agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
 
+## Invitations by address, and whole-installation reads: migration 0114
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0114 (`_lookup`) | A nullable column on `invitation` (`email_lower`, the address in lower case) and a trigger that keeps it | A brief lock on `invitation`; no table is rewritten |
+| 0114 (`_lookup_fill`) | Fills the column for the invitations there are | None on the table. A change to an existing invitation (accepting, resending, withdrawing) waits until it commits: 7 s for 300,000 invitations on a test machine |
+| 0114 (`_lookup_index`) | Two indexes on `invitation`: by address and by who accepted | Writes to `invitation` wait while they are built: 0.4 s for 300,000 |
+| 0114 (`_permission_sweep`) | Two nullable columns on `fga_state` (`sweep_due`, `swept_at`) | A brief lock on `fga_state`, one row |
+
+An earlier build of 1.0 keeps working beside them: the trigger fills the column for it, and it ignores the rest. Rolling
+back needs no restore.
+
+On an installation with very many invitations, do the work beforehand, as the owner role. Run the statements of
+`0114_invitation_lookup.sql`; then fill the column in steps, repeating the `UPDATE` until it changes no row:
+
+```sql
+SET matura.scope = 'operator';  -- the table's policies apply to the owner too
+UPDATE invitation SET email_lower = lower(email)
+    WHERE id IN (SELECT id FROM invitation WHERE email_lower IS NULL LIMIT 10000);
+```
+
+and build the indexes, outside a transaction and one at a time, as for
+[0061](#before-the-upgrade-the-audit-indexes-of-0061) (look for invalid ones afterwards):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_email_lower ON invitation (email_lower);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_accepted_by ON invitation (accepted_by) WHERE accepted_by IS NOT NULL;
+```
+
+The migration then finds everything there and does nothing.
+
+## The provisioner's work: migration 0111
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0111 | Three partial indexes on `binding`: storage that waits for its app, storage to make, storage to drop | Writes to `binding` wait until the migration commits; it reads the table three times |
+
+An earlier build of 1.0 keeps working beside it, and rolling back needs no restore. With very many bindings, create the
+indexes beforehand, as for [0061](#before-the-upgrade-the-audit-indexes-of-0061):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_requested_app ON binding (updated_at, id)
+    WHERE state = 'requested' AND manager = 'app';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_provision_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state IN ('requested', 'failed');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_retiring_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state = 'retiring' AND data_deleted_at IS NOT NULL;
+```
+
+- **The provisioner may hold two connections to a registered server at once** where it held one: organisations' logins
+  are changed beside its other work.
+- **`matura data agent` refuses a database login that is a superuser or has `BYPASSRLS`.** Check the role in its
+  `DATABASE_URL` before you update it ([the login](data-agent.md#3-the-login-the-agent-needs)).
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

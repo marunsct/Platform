@@ -712,6 +712,17 @@ const missingBindings = `SELECT ta.tenant_id, a.slug
 				CASE WHEN svc.kind = 'postgres' THEN pl.data_mode_required END), true))
 	ORDER BY a.slug, ta.tenant_id LIMIT 100`
 
+// BindingWorkMark changes when something happened that ReconcileBindings may have work after: an app was changed
+// (a service may have been added), or an organisation began to be deleted, whichever replica did it. It is asked at
+// every round of the provisioner, so it reads only the apps and the few organisations being deleted.
+func (s *Store) BindingWorkMark(ctx context.Context) (mark string, err error) {
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT (SELECT coalesce(max(version), 0) FROM app) || '/' ||
+			(SELECT coalesce(max(version), 0) FROM tenant WHERE status = 'deleting')`).Scan(&mark)
+	})
+	return mark, err
+}
+
 // ReconcileBindings brings bindings in line with what tenants and manifests ask for, and returns how many it requested
 // or retired or marked ready: it requests the bindings of services added to an app, retires those of a tenant being
 // deleted that are not retiring (a replica from before linked services retires only "main"), and marks ready those
@@ -745,8 +756,10 @@ func (s *Store) ReconcileBindings(ctx context.Context) (int, error) {
 		}); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `SELECT DISTINCT b.tenant_id FROM binding b JOIN tenant t ON t.id = b.tenant_id
-			WHERE t.status IN ('deleting', 'deleted') AND b.state NOT IN ('retiring', 'deleted') LIMIT 100`)
+		rows, err = tx.Query(ctx, `-- organisation by organisation (the inner LIMIT), not by reading every binding
+			SELECT t.id FROM tenant t CROSS JOIN LATERAL (SELECT 1 FROM binding b WHERE b.tenant_id = t.id
+				AND b.state NOT IN ('retiring', 'deleted') LIMIT 1) live
+			WHERE t.status IN ('deleting', 'deleted') LIMIT 100`)
 		if err != nil {
 			return err
 		}

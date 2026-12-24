@@ -75,8 +75,10 @@ const deleteByNow = `(SELECT coalesce(a.manifest #>> ARRAY['data', 'services', b
 // ones an older replica retired during a rolling upgrade.
 func recordDeleteBy(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `UPDATE binding SET data_delete_by = `+deleteByNow+`
-		WHERE state = 'retiring' AND data_delete_by IS NULL
-			AND tenant_id IN (SELECT id FROM tenant WHERE status = 'deleting')`)
+		-- organisation by organisation (OFFSET 0 keeps the inner query one), not by reading every binding
+		WHERE id = ANY (ARRAY(SELECT old.id FROM tenant t CROSS JOIN LATERAL (SELECT b.id FROM binding b
+				WHERE b.tenant_id = t.id AND b.state = 'retiring' AND b.data_delete_by IS NULL OFFSET 0) old
+			WHERE t.status = 'deleting')) AND state = 'retiring' AND data_delete_by IS NULL`)
 	return err
 }
 

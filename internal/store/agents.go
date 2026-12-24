@@ -133,7 +133,10 @@ func (s *Store) CreateAgent(ctx context.Context, sc Scope, tenantID uuid.UUID, i
 		if err != nil {
 			return err
 		}
-		if err := emit(ctx, tx, v, uuid.Nil, "user.created", "users/"+userID.String(), u); err != nil {
+		// apps hear of the user first; the installation's audit chain is written last, after the tenant's, as every
+		// change that writes both does
+		created, err := emitAuditLater(ctx, tx, v, "user.created", u)
+		if err != nil {
 			return err
 		}
 		if _, err := addMember(ctx, tx, tenantID, userID, "member", false); err != nil {
@@ -160,8 +163,10 @@ func (s *Store) CreateAgent(ctx context.Context, sc Scope, tenantID uuid.UUID, i
 				return err
 			}
 		}
-		out.Grants, err = agentGrants(ctx, tx, tenantID, userID)
-		return err
+		if out.Grants, err = agentGrants(ctx, tx, tenantID, userID); err != nil {
+			return err
+		}
+		return created()
 	})
 	return out, err
 }

@@ -82,12 +82,17 @@ func (s *Server) scimFail(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.ErrorContext(r.Context(), "keycloak refused", "err", err)
 		writeSCIMError(w, scimErr(http.StatusBadGateway, "", "the identity service refused the change; "+
 			"the operator's log says why"))
-	case databaseGaveUp(err):
-		// a statement or lock limit: nothing of the request was committed, and trying again later may succeed
-		s.log.WarnContext(r.Context(), "scim request stopped at a database limit", "method", r.Method, "path",
+	case databaseGaveUp(err) || databaseConflict(err):
+		// a statement or lock limit, or another change of the same records: nothing of the request was committed, and
+		// trying again later may succeed
+		s.log.WarnContext(r.Context(), "scim request stopped by the database", "method", r.Method, "path",
 			r.URL.Path, "err", err)
 		w.Header().Set("Retry-After", "5")
 		writeSCIMError(w, scimErr(http.StatusServiceUnavailable, "", "the database was busy; retry"))
+	case timedOut(r, err):
+		s.log.WarnContext(r.Context(), "scim request timed out", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", "5")
+		writeSCIMError(w, scimErr(http.StatusServiceUnavailable, "", "the request took too long and was stopped; retry"))
 	default:
 		s.log.ErrorContext(r.Context(), "scim request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeSCIMError(w, scimErr(http.StatusInternalServerError, "", "something went wrong"))

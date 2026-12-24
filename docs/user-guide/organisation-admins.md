@@ -101,6 +101,7 @@ demos: give it to the people at a session, and end it afterwards. Self sign-up i
 
 - People confirm their email address before they join (with Google sign-in, Google has confirmed it already).
 - Each person takes a seat of your plan. When the plan is full, people are told there are no free seats.
+- Everyone a link is for may use it at the same time. A person who tries it again and again is asked to wait.
 - At most 10 links work at a time. Anyone who has a link and meets its rules can join: treat it like a key.
 - People who joined only through sign-up links cannot create organisations of their own, unless the operator allows it.
 - A link made before [access became only through roles](#how-to-review-access-after-the-upgrade) with **The default

@@ -24,6 +24,7 @@ import (
 const (
 	Relay              = "relay"
 	Provisioner        = "provisioner"
+	RoleChanges        = "role_changes"
 	Purger             = "purger"
 	AuditStream        = "audit_stream"
 	Privacy            = "privacy"

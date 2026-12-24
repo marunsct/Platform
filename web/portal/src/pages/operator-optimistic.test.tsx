@@ -185,7 +185,7 @@ describe("the loaders of a record's page", () => {
       const was = seen;
       seen = calls.length;
       expect(seen).toBe(was);
-    }, { interval: 60 });
+    }, { interval: 250, timeout: 5_000 }); // longer than a page part takes to load on a slow machine
   };
 
   it.each([

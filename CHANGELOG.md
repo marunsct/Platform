@@ -20,6 +20,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
   and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
   ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
+- **Migration 0111** (three partial indexes on `binding`) runs after the others and breaks nothing. **Check the database
+  login of `matura data agent`**: one that is a superuser or has `BYPASSRLS` is refused
+  ([upgrade guide](docs/guide/upgrade.md#the-provisioners-work-migration-0111)).
 - **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
   after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
   their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
@@ -127,6 +130,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([upgrade guide](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)).
 - **Run the realm update again** (`keycloak/update_realm.py --apply`): it adds the events of connecting and
   disconnecting Google and GitHub and gives `matura-console` the account page as its home address.
+- **Migration 0114** adds a column to `invitation`, fills it and builds two indexes on it. Accepting, resending and
+  withdrawing invitations wait meanwhile, some seconds for some hundred thousand invitations; more can be prepared before
+  the upgrade
+  ([upgrade guide](docs/guide/upgrade.md#invitations-by-address-and-whole-installation-reads-migration-0114)).
 - **Migrations 0108 and 0109** build twelve indexes, and nothing that is audited can change until 0108 commits. On a
   large installation, create those on `audit_event`, `role_grant`, `role_collection_grant` and `app_user` beforehand
   ([upgrade guide](docs/guide/upgrade.md#lookup-indexes-and-audit-retention-migrations-0108-and-0109)).
@@ -278,6 +285,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
+  and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
+  ([guide](docs/guide/data-agent.md#71-the-probes)).
+- **An operator can vouch for a person's erasure only once a turn of it has stopped, or after a day**; before, the answer
+  is 409. An app that repeats `:erased` within a minute gets the same answer, and nothing more is recorded.
+- A service added to an app's manifest gets its bindings at the provisioner's next round, as before; other bindings
+  that are owed are looked for every 30 seconds instead of every two.
 - **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
   that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
   `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
@@ -532,6 +546,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
   look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
   whole log.
+- **Reads of the whole installation go in pages.** A full sync of permissions to OpenFGA, the key status and a rewrap
+  take the same small amount of memory however large the installation is. Exporting, streaming and verifying an audit log
+  read each page of it once. Exporting and erasing a person, and a first sign-in with Google or GitHub, find invitations
+  by index.
+- **Permissions of deleted organisations:** deleting one no longer reads the whole OpenFGA store. What its apps wrote
+  there goes with one pass for all organisations deleted since the last, at most once an hour; maturad refuses apps'
+  permission questions about them from the start, as before.
+- While OpenFGA is slow to take one app's authorization model, the permission checks of other apps go on, and those of the
+  app end at their own deadline.
 - **A page of an app's change feed may be short, or empty, before the feed's end**, with `has_more: true`: one page looks
   at 50,000 events of all apps at most. The SDKs read on by themselves; a client of your own must go by `has_more` and
   not by the number of items.
@@ -676,6 +699,31 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
+  installation's (agents, SCIM users, manifests) lock them in one order, as do an owner invitation sent again and its
+  acceptance. If the database still ends a change because of another one, the answer is 503 `busy` with
+  `Retry-After: 1`, not 500.
+- **Two requests to connect single sign-on at once** leave one working connection: the second answers 409. An identity
+  provider left at Keycloak by a request that did not finish does not stop the next one.
+- **`Idempotency-Key`:** after a 408, 425 or 429, or a refusal with `Retry-After`, the retry runs, where it got the
+  stored refusal for 24 hours. A response over 1 MiB is not kept for replays; its retry answers 409
+  `idempotency-not-replayable`.
+- **Sign-up links take everyone they are for.** A link takes as many people an hour as it has uses (at least 30; before,
+  30 for every link), a person's repeated calls count against that person only, and `GET …/signup-links` returns
+  `joins_per_hour`.
+- **Request bodies:** one over the limit answers 413 `too-large` with the limit, not 400; data after the JSON value is
+  400; the user import takes 8 MiB.
+- A failed domain check says "no such name", "timed out" or "the resolver did not answer"; the resolver's own words are
+  in maturad's log.
+- SCIM answers 503 with `Retry-After`, not 500, when a request runs out of time.
+- `/trust` and the Portal API's preflights answer from what they last read while one request reads the database again,
+  and count against `MATURA_RATE_LIMIT_PUBLIC`.
+- **A suspension takes effect while other work is slow.** An organisation's own login is closed, and opened again, beside
+  the provisioner's other work: another organisation's storage being made or dropped, or a long deletion, no longer
+  delays it. The metric `matura_role_change_oldest_seconds` and the alert `MaturaSuspensionNotApplied` show one that has
+  not taken effect. When one kind of the provisioner's work fails, the other kinds still have their turn in that round.
+- A failed check of an organisation's verified domain says why in general words (no such name, timed out, the resolver
+  did not answer); the resolver's own message is in the log.
 - Invitation emails name the product set in `MATURA_PRODUCT_NAME`, as the trust page does.
 - **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
   wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good
