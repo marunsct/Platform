@@ -25,7 +25,8 @@ info:
       each app has a request budget (technical specification §9.4).
 
     Errors are `application/problem+json` whose `type` is `urn:matura:problem:<name>`, a name of the `ProblemType`
-    schema. Ids of other tenants, and ids that are not UUIDs, answer 404 so they
+    schema. Each operation lists the statuses of its own; `default` stands for those any request can meet. Ids of other
+    tenants, and ids that are not UUIDs, answer 404 so they
     cannot be probed. Request bodies reject unknown fields (400). A POST under `/v1` or `/admin/v1` may carry an
     `Idempotency-Key`; a retry with the same key and body gets the stored response with `Idempotency-Replayed: true`.
     A response holding a one-time secret (`Cache-Control: no-store`) is not stored: its retry answers 409
@@ -164,6 +165,10 @@ paths:
                 type: string
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /trust.json:
     get:
       operationId: trustJSON
@@ -181,6 +186,10 @@ paths:
                 $ref: '#/components/schemas/Trust'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /.well-known/oauth-protected-resource:
     get:
       operationId: getProtectedResourceMetadata
@@ -293,6 +302,8 @@ paths:
                 $ref: '#/components/schemas/InvitationPreview'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
   /signup/preview:
     get:
       operationId: previewSignup
@@ -346,6 +357,8 @@ paths:
                       `prompt_values_supported`; true when that cannot be read). False: hide "Create an account".
         '410':
           $ref: '#/components/responses/SignupClosed'
+        default:
+          $ref: '#/components/responses/Problem'
   /portal/:
     get:
       operationId: portalApp
@@ -427,6 +440,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteMe
       x-stability: stable
@@ -449,6 +464,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/LastOwner'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/export:
     get:
       operationId: exportMe
@@ -470,6 +487,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/tokens:revoke:
     post:
       operationId: revokeMyTokens
@@ -487,6 +506,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/consent-request:
     get:
       operationId: getConsentRequest
@@ -510,12 +531,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsentRequest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/consents:
     get:
       operationId: listMyConsents
@@ -539,6 +564,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: grantConsent
       x-stability: stable
@@ -591,6 +618,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/consents/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -609,6 +638,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/tenants:
     get:
       operationId: listMyTenants
@@ -654,6 +685,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- tenants ----------------------------------------------------------------------------------------------------
   /v1/tenants:
@@ -679,6 +712,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createTenant
       x-stability: stable
@@ -747,6 +782,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -772,6 +809,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateTenant
       x-stability: stable
@@ -838,6 +877,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteTenant
       x-stability: stable
@@ -872,6 +913,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /v1/tenants/{tid}:restore:
     parameters:
@@ -899,6 +942,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/entitlements:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -921,6 +966,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/support-access:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -948,6 +995,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/support-access/{id}:approve:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -977,6 +1026,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/support-access/{id}:deny:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1004,6 +1055,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/support-access/{id}:revoke:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1031,6 +1084,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- workspaces -------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/workspaces:
@@ -1059,6 +1114,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createWorkspace
       x-stability: stable
@@ -1101,6 +1158,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/workspaces/{wid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1127,6 +1186,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateWorkspace
       x-stability: stable
@@ -1174,6 +1235,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- members ----------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/members:
@@ -1220,6 +1283,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: addMember
       x-stability: stable
@@ -1270,6 +1335,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1296,6 +1363,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateMember
       x-stability: stable
@@ -1344,6 +1413,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: removeMember
       x-stability: stable
@@ -1363,6 +1434,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- tenant apps ------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/launcher:
@@ -1405,6 +1478,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/signup-links:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1452,6 +1527,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createSignupLink
       x-stability: stable
@@ -1537,6 +1614,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/signup-links/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1581,6 +1660,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/signup-links:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1609,6 +1690,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/signup:join:
     post:
       operationId: joinBySignupLink
@@ -1673,6 +1758,8 @@ paths:
           $ref: '#/components/responses/SignupClosed'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/apps:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1694,6 +1781,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/apps/{app}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1723,6 +1812,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: disableTenantApp
       x-stability: stable
@@ -1740,6 +1831,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- grants -----------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/grants:
@@ -1788,6 +1881,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createGrant
       x-stability: stable
@@ -1835,6 +1930,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/grants/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1859,6 +1956,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- placements (tenant view) -----------------------------------------------------------------------------------
   /v1/tenants/{tid}/agents:
@@ -1888,6 +1987,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createAgent
       x-stability: stable
@@ -1957,6 +2058,8 @@ paths:
           $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1982,6 +2085,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: patchAgent
       x-stability: stable
@@ -2047,6 +2152,8 @@ paths:
           $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAgent
       x-stability: stable
@@ -2068,6 +2175,8 @@ paths:
           $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}/consents:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2110,6 +2219,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}/consents/{cid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2135,6 +2246,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}:rotate-secret:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2162,6 +2275,8 @@ paths:
           $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/placements:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2186,6 +2301,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /v1/tenants/{tid}/bindings:
     parameters:
@@ -2211,6 +2328,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- invitations ------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/invitations:
@@ -2257,6 +2376,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createInvitation
       x-stability: stable
@@ -2343,8 +2464,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/invitations:bulk:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2404,8 +2529,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/invitations/{id}:resend:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2438,6 +2567,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/invitations/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2461,6 +2594,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   # --- audit log and security policy ------------------------------------------------------------------------------
   /v1/tenants/{tid}/audit:
     parameters:
@@ -2496,6 +2633,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/audit/export:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2529,6 +2668,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/audit:verify:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2568,6 +2709,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/audit/sinks:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2590,6 +2733,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createAuditSink
       x-stability: stable
@@ -2639,6 +2784,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/audit/sinks/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2680,6 +2827,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAuditSink
       x-stability: stable
@@ -2695,6 +2844,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/security-policy:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2720,6 +2871,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: putSecurityPolicy
       x-stability: stable
@@ -2786,6 +2939,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/invitations:accept:
     post:
       operationId: acceptInvitation
@@ -2832,6 +2987,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- privacy: tenant export and audit retention -----------------------------------------------------------------
   /v1/tenants/{tid}/apps/{app}/data-export:
@@ -2901,6 +3058,8 @@ paths:
                     type: object
                     additionalProperties: true
                     description: With `empty`, what `manifest.json` of the zip would hold.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2931,6 +3090,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/exports:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2958,6 +3119,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createExport
       x-stability: stable
@@ -2989,6 +3152,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/exports/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3012,6 +3177,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/exports/{id}/download:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3045,6 +3212,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/retention:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3070,6 +3239,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: putRetention
       x-stability: stable
@@ -3122,6 +3293,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- apps and roles ---------------------------------------------------------------------------------------------
   /v1/apps:
@@ -3148,6 +3321,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{slug}/roles:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3170,6 +3345,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3217,6 +3394,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/roles:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3265,6 +3444,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/roles/{name}:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3296,6 +3477,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateAppRole
       x-stability: stable
@@ -3346,6 +3529,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAppRole
       x-stability: stable
@@ -3365,6 +3550,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- operator: app secrets and webhooks -------------------------------------------------------------------------
   /admin/v1/apps/{slug}/secrets:
@@ -3389,6 +3576,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createAppSecret
       x-stability: stable
@@ -3424,6 +3613,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/secrets/{id}:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3445,6 +3636,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/webhooks:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3467,6 +3660,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createWebhook
       x-stability: stable
@@ -3506,6 +3701,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/webhooks/{id}:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3552,6 +3749,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteWebhook
       x-stability: stable
@@ -3567,6 +3766,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/webhooks/{id}:restart:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3613,6 +3814,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/webhooks/{id}:rotate-secret:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3661,6 +3864,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/webhooks/{id}/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3688,6 +3893,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- operator: plans, database servers, users -------------------------------------------------------------------
   /admin/v1/plans:
@@ -3708,6 +3915,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/plans/{id}:
     parameters:
       - name: id
@@ -3768,6 +3977,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/db-server:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3813,6 +4024,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3858,6 +4071,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3884,6 +4099,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/grants:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3927,6 +4144,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}:approve:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3970,6 +4189,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/check:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4007,6 +4228,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAppDataCheckLogin
       x-stability: preview
@@ -4042,6 +4265,8 @@ paths:
       responses:
         '204':
           description: Removed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4050,6 +4275,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/check/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4083,6 +4310,8 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/delete:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4121,6 +4350,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAppDataDeleteLogin
       x-stability: preview
@@ -4132,12 +4363,16 @@ paths:
       responses:
         '204':
           description: Removed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/delete/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4163,6 +4398,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/export:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4200,6 +4439,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAppDataExportLogin
       x-stability: preview
@@ -4211,12 +4452,16 @@ paths:
       responses:
         '204':
           description: Removed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/export/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4242,6 +4487,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/isolation-runs:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4275,6 +4524,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/isolation:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -4312,6 +4563,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/data-export:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4375,6 +4628,8 @@ paths:
                     type: object
                     additionalProperties: true
                     description: With `empty`, what `manifest.json` of the zip would hold.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4405,6 +4660,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4451,6 +4708,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     get:
       operationId: listBindingDataRuns
       x-stability: preview
@@ -4487,6 +4746,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/data-runs:
     get:
       operationId: listDataRuns
@@ -4538,6 +4799,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/data-runs/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -4560,6 +4823,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/data-runs/{id}:vouch:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -4606,6 +4871,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/apps/{app}/data:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4632,6 +4899,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/apps/{app}/data/runs/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4658,6 +4927,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4724,6 +4995,8 @@ paths:
                     $ref: '#/components/schemas/Binding'
                   detail:
                     type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4734,6 +5007,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/service-instances:
     get:
       operationId: listServiceInstances
@@ -4761,6 +5036,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createServiceInstance
       x-stability: stable
@@ -4825,6 +5102,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/service-instances/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -4874,6 +5153,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteServiceInstance
       x-stability: stable
@@ -4893,6 +5174,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/service-instances/{id}/test:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -4919,6 +5202,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/db-servers:
     get:
       operationId: listDBServers
@@ -4937,6 +5222,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createDBServer
       x-stability: stable
@@ -4992,6 +5279,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/db-servers/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -5041,6 +5330,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteDBServer
       x-stability: stable
@@ -5060,6 +5351,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/db-servers/{id}/test:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -5084,6 +5377,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/audit:
     get:
       operationId: adminListAudit
@@ -5115,6 +5410,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/audit:verify:
     get:
       operationId: adminVerifyAudit
@@ -5150,6 +5447,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/audit/export:
     get:
       operationId: adminExportAudit
@@ -5179,6 +5478,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/audit/sinks:
     get:
       operationId: listInstallationAuditSinks
@@ -5197,6 +5498,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createInstallationAuditSink
       x-stability: stable
@@ -5243,6 +5546,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/audit/sinks/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -5283,6 +5588,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteInstallationAuditSink
       x-stability: stable
@@ -5298,6 +5605,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/operator-tokens:
     get:
       operationId: listOperatorTokens
@@ -5318,6 +5627,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createOperatorToken
       x-stability: stable
@@ -5366,6 +5677,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/operator-tokens/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -5386,6 +5699,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants:
     get:
       operationId: adminListTenants
@@ -5426,6 +5741,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5458,6 +5775,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}:suspend:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5506,6 +5825,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}:resume:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5542,6 +5863,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}:restore:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5578,6 +5901,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/plan:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5621,6 +5946,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/owner-invitation:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5645,6 +5972,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: sendOwnerInvitation
       x-stability: stable
@@ -5686,6 +6015,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/support-access:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5710,6 +6041,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: requestSupportAccess
       x-stability: stable
@@ -5758,6 +6093,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/support-access/{id}:end:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5785,6 +6122,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/stats:
     get:
       operationId: adminStats
@@ -5803,6 +6142,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   # --- the in-product assistant (docs/review/2026-11-29-assistant.md §11.4, §12.1) ------------------------------------
   /v1/assistant:
     get:
@@ -5835,6 +6176,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5866,6 +6209,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: startAssistantConversation
       x-stability: preview
@@ -5886,12 +6231,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssistantConversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAssistantConversations
       x-stability: preview
@@ -5915,6 +6264,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5941,6 +6292,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteAssistantConversation
       x-stability: preview
@@ -5956,6 +6309,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/turns:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6073,6 +6428,8 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/turn:stop:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6098,12 +6455,16 @@ paths:
                   stopped:
                     type: boolean
                     description: false when no answer was running in this conversation.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/options:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6160,6 +6521,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/tasks:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6207,6 +6570,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:submit:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6274,6 +6639,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:cancel:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6300,6 +6667,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssistantFormWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6308,6 +6677,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/actions/{id}:confirm:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6340,6 +6711,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssistantOutcome'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6352,6 +6725,8 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/actions/{id}:cancel:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6369,6 +6744,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssistantAction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6379,6 +6756,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/actions:confirm:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6432,6 +6811,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/assistant:
     get:
       operationId: getAssistantSettings
@@ -6459,6 +6840,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateAssistantSettings
       x-stability: preview
@@ -6499,6 +6882,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/assistant:test:
     post:
       operationId: testAssistantSettings
@@ -6535,6 +6920,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/readiness:
     get:
       operationId: getReadiness
@@ -6558,6 +6945,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/readiness/controls/{id}/tenants:
     get:
       operationId: listControlTenants
@@ -6605,6 +6994,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/evidence:
     get:
       operationId: listEvidence
@@ -6640,6 +7031,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: recordEvidence
       x-stability: stable
@@ -6688,6 +7081,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/users:
     get:
       operationId: listUsers
@@ -6723,6 +7118,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/billing:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6744,6 +7141,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: putBillingCustomer
       x-stability: stable
@@ -6779,8 +7178,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/billing/exports:
     get:
       operationId: listBillingExports
@@ -6822,6 +7225,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/billing/exports/{provider}:rewind:
     parameters:
       - name: provider
@@ -6879,6 +7284,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/billing/dead-letters:
     get:
       operationId: listBillingDeadLetters
@@ -6942,6 +7349,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/billing/dead-letters:replay:
     post:
       operationId: replayBillingDeadLetters
@@ -6968,6 +7377,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/billing/dead-letters/{id}:replay:
     parameters:
       - name: id
@@ -7001,6 +7412,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/users:import:
     post:
       operationId: importUsers
@@ -7136,6 +7549,8 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/keys:
     get:
       operationId: getKeys
@@ -7193,7 +7608,9 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '501':
-          description: This server's keys are not a key ring.
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/keys:rewrap:
     post:
       operationId: rewrapKeys
@@ -7234,6 +7651,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/jobs:
     get:
       operationId: listJobs
@@ -7264,6 +7685,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/jobs/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -7295,6 +7718,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/users/{uid}/data-erasures:
     parameters:
       - $ref: '#/components/parameters/uid'
@@ -7327,6 +7752,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/users/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/uid'
@@ -7345,6 +7772,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/users/{uid}:
     parameters:
       - $ref: '#/components/parameters/uid'
@@ -7388,6 +7817,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateUser
       x-stability: stable
@@ -7425,6 +7856,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteUser
       x-stability: stable
@@ -7442,6 +7875,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/LastOwner'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- app backends -----------------------------------------------------------------------------------------------
   /v1/apps/{app}/changes:
@@ -7499,6 +7934,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/Gone'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/revocations:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7539,6 +7976,10 @@ paths:
                     type: integer
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/data-keys:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7575,8 +8016,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/Gone'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
         '503':
           $ref: '#/components/responses/TenantKeyUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/data-keys:unwrap:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7626,8 +8071,12 @@ paths:
           $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
         '503':
           $ref: '#/components/responses/TenantKeyUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/usage:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7686,6 +8135,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/quota:consume:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7739,6 +8190,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/entitlements:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7792,6 +8245,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/oversight:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7860,6 +8315,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/snapshot:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7924,6 +8381,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/bindings:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -7969,6 +8428,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/data/erasures:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8024,6 +8485,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/data/erasures/{run}:report:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8079,6 +8542,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/users/{uid}:erased:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8133,6 +8598,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/data:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8179,6 +8646,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/bindings/{service}:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8212,6 +8681,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: registerAppBinding
       x-stability: stable
@@ -8246,6 +8717,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/bindings/{service}:ready:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8286,6 +8759,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/bindings/{service}:deleted:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8338,6 +8813,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/bindings/{service}/credentials:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8382,6 +8859,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/placements/{tid}:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8406,6 +8885,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: registerAppPlacement
       x-stability: stable
@@ -8439,6 +8920,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/placements/{tid}:ready:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8468,6 +8951,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/placements/{tid}:deleted:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8491,12 +8976,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Placement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/placements/{tid}/credentials:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8549,6 +9038,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- internal (Keycloak) ----------------------------------------------------------------------------------------
   # --- sessions and second factors (TS12) -------------------------------------------------------------------------
@@ -8576,8 +9067,16 @@ paths:
                       $ref: '#/components/schemas/Session'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: signOutEverywhere
       x-stability: stable
@@ -8596,10 +9095,18 @@ paths:
           description: Signed out.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/sessions/{id}:
     parameters:
       - $ref: '#/components/parameters/sessionId'
@@ -8613,10 +9120,16 @@ paths:
           description: Ended.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/mfa:
     get:
       operationId: getMyMFA
@@ -8662,8 +9175,16 @@ paths:
                       type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}/sessions:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8697,8 +9218,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}:sign-out:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8718,8 +9243,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8753,6 +9282,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: startAccessReview
       x-stability: stable
@@ -8801,8 +9334,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8828,6 +9365,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews/{id}:complete:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8867,6 +9406,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews/{id}:cancel:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8885,6 +9426,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews/{id}/items:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8921,6 +9466,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access-reviews/{id}/items/{item}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8968,6 +9515,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/keys:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -8991,7 +9540,9 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '501':
-          description: Tenant keys are not enabled on this server.
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/keys:rotate:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9016,10 +9567,16 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/keys/provider:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9065,10 +9622,16 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteTenantKeyProvider
       x-stability: stable
@@ -9088,6 +9651,10 @@ paths:
           $ref: '#/components/responses/TenantKeyUnavailable'
         '409':
           $ref: '#/components/responses/Conflict'
+        '501':
+          $ref: '#/components/responses/KeysNotEnabled'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9113,6 +9680,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}:reset-mfa:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9145,8 +9714,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- enterprise SSO (TS13) --------------------------------------------------------------------------------------
   /v1/tenants/{tid}/domains:
@@ -9184,6 +9757,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: addDomain
       x-stability: stable
@@ -9223,6 +9798,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/domains/{domain}:verify:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9253,6 +9830,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/domains/{domain}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9277,6 +9856,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/sso:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9301,6 +9882,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createSSO
       x-stability: stable
@@ -9340,8 +9923,12 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: replaceSSO
       x-stability: stable
@@ -9383,9 +9970,11 @@ paths:
         '422':
           $ref: '#/components/responses/Unprocessable'
         '502':
-          description: Keycloak refused the request.
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateSSO
       x-stability: stable
@@ -9438,9 +10027,11 @@ paths:
         '422':
           $ref: '#/components/responses/Unprocessable'
         '502':
-          description: Keycloak refused the request.
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteSSO
       x-stability: stable
@@ -9456,8 +10047,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/sso:refresh:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -9488,9 +10083,11 @@ paths:
         '422':
           $ref: '#/components/responses/Unprocessable'
         '502':
-          description: Keycloak refused the request.
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/sso/discover:
     get:
       operationId: discoverSSO
@@ -9526,6 +10123,8 @@ paths:
                     type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /v1/launch:
     get:
@@ -9574,6 +10173,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /v1/apps/{app}/tenants/{tid}/relations:
     parameters:
@@ -9639,6 +10240,8 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}:check:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -9688,6 +10291,8 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}:batch-check:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -9755,6 +10360,8 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}:list-objects:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -9818,6 +10425,8 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}:list-users:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -9881,6 +10490,8 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /internal/v1/tenant-choices:
     post:
       operationId: getTenantChoices
@@ -9959,6 +10570,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /internal/v1/token-context:
     post:
       operationId: getTokenContext
@@ -10037,12 +10650,18 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
         '403':
           description: No token may be issued.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenRefusal'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /internal/v1/mfa-policy:
     post:
@@ -10088,6 +10707,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Problem'
   /internal/v1/sign-in-policy:
     post:
       operationId: checkSignInPolicy
@@ -10152,6 +10773,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenRefusal'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /internal/v1/sso-login:
     post:
@@ -10210,6 +10833,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenRefusal'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /internal/v1/social-login:
     post:
@@ -10260,6 +10887,10 @@ paths:
                 $ref: '#/components/schemas/TokenRefusal'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /internal/v1/operator-second-factor:
     post:
       operationId: getOperatorSecondFactor
@@ -10294,6 +10925,10 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
 
   /internal/v1/sign-in-events:
     post:
@@ -10352,6 +10987,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/scim/tokens:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10383,6 +11020,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createSCIMToken
       x-stability: stable
@@ -10436,6 +11075,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/scim/tokens/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10460,6 +11101,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/scim/group-mappings:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10488,6 +11131,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createSCIMGroupMapping
       x-stability: stable
@@ -10552,6 +11197,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/scim/group-mappings/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10581,6 +11228,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /scim/v2/tenants/{tid}/ServiceProviderConfig:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10603,6 +11252,12 @@ paths:
                 type: object
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
+          $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/ResourceTypes:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10624,6 +11279,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/SCIMListResponse'
         '401':
+          $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/ResourceTypes/{id}:
     parameters:
@@ -10653,7 +11314,11 @@ paths:
                 type: object
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Schemas:
     parameters:
@@ -10676,6 +11341,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/SCIMListResponse'
         '401':
+          $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Schemas/{id}:
     parameters:
@@ -10705,7 +11376,11 @@ paths:
                 type: object
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Users:
     parameters:
@@ -10740,6 +11415,10 @@ paths:
         '401':
           $ref: '#/components/responses/SCIMError'
         '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     post:
       operationId: scimCreateUser
@@ -10789,9 +11468,15 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '403':
           $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
         '409':
           $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
         '503':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Users/{id}:
     parameters:
@@ -10824,7 +11509,11 @@ paths:
           description: Not modified.
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     put:
       operationId: scimReplaceUser
@@ -10864,13 +11553,19 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '409':
           $ref: '#/components/responses/SCIMError'
         '412':
           $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
         '503':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     patch:
       operationId: scimPatchUser
@@ -10909,13 +11604,19 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '409':
           $ref: '#/components/responses/SCIMError'
         '412':
           $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
         '503':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     delete:
       operationId: scimDeleteUser
@@ -10939,6 +11640,8 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '409':
@@ -10946,6 +11649,8 @@ paths:
         '412':
           $ref: '#/components/responses/SCIMError'
         '503':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Bulk:
     parameters:
@@ -10988,7 +11693,13 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
         '413':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Groups:
     parameters:
@@ -11021,6 +11732,12 @@ paths:
         '400':
           $ref: '#/components/responses/SCIMError'
         '401':
+          $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     post:
       operationId: scimCreateGroup
@@ -11059,7 +11776,15 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
         '409':
+          $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Groups/{id}:
     parameters:
@@ -11091,7 +11816,11 @@ paths:
           description: Not modified.
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     put:
       operationId: scimReplaceGroup
@@ -11126,11 +11855,17 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '409':
           $ref: '#/components/responses/SCIMError'
         '412':
+          $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     patch:
       operationId: scimPatchGroup
@@ -11174,11 +11909,17 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '401':
           $ref: '#/components/responses/SCIMError'
+        '403':
+          $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '409':
           $ref: '#/components/responses/SCIMError'
         '412':
+          $ref: '#/components/responses/SCIMError'
+        '413':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
     delete:
       operationId: scimDeleteGroup
@@ -11193,11 +11934,17 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '204':
           description: Deleted.
+        '400':
+          $ref: '#/components/responses/SCIMError'
         '401':
+          $ref: '#/components/responses/SCIMError'
+        '403':
           $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
         '412':
+          $ref: '#/components/responses/SCIMError'
+        default:
           $ref: '#/components/responses/SCIMError'
   # --- an organisation's portal (docs/review/2026-11-30-portals-roles-linking.md §1) -------------------------------
   /o/{slug}:
@@ -11253,6 +12000,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     put:
       operationId: putPortalSettings
       x-stability: stable
@@ -11311,10 +12060,18 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/portal:rotate-secret:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11343,6 +12100,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/portal/external:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11363,6 +12126,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /admin/v1/tenants/{tid}/portal/external:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11381,6 +12146,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/portal/{org}:
     parameters:
       - $ref: '#/components/parameters/org'
@@ -11411,6 +12178,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     options:
       operationId: preflightPortal
       x-stability: stable
@@ -11424,6 +12193,10 @@ paths:
       responses:
         '204':
           description: The preflight's answer.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/portal/{org}/apps:
     parameters:
       - $ref: '#/components/parameters/org'
@@ -11448,6 +12221,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     options:
       operationId: preflightPortalApps
       x-stability: stable
@@ -11458,6 +12233,10 @@ paths:
       responses:
         '204':
           description: The preflight's answer.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- role collections (docs/review/2026-11-30-portals-roles-linking.md §2) -----------------------------------------
   /v1/tenants/{tid}/role-collections:
@@ -11488,6 +12267,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createRoleCollection
       x-stability: stable
@@ -11549,6 +12330,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/role-collections/{id}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11575,6 +12358,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     patch:
       operationId: updateRoleCollection
       x-stability: stable
@@ -11644,6 +12429,8 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
     delete:
       operationId: deleteRoleCollection
       x-stability: stable
@@ -11665,6 +12452,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/role-collections/{id}/assignments:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11703,6 +12492,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: assignRoleCollection
       x-stability: stable
@@ -11754,6 +12545,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/role-collections/{id}/assignments:bulk:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11808,6 +12601,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11838,6 +12633,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/members/{uid}/access:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11864,6 +12661,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/grants:revoke:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11932,6 +12731,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/access:keep:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11962,6 +12765,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
 
   # --- sign-in methods (docs/review/2026-11-30-portals-roles-linking.md §3) ------------------------------------------
   /v1/me/identities:
@@ -11987,8 +12792,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/identities:sync:
     post:
       operationId: syncMyIdentities
@@ -12010,8 +12821,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/identities/{alias}:
     parameters:
       - name: alias
@@ -12041,8 +12858,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/IdentityRefused'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
 
 components:
   securitySchemes:
@@ -12332,6 +13153,15 @@ components:
         type: string
 
   responses:
+    Problem:
+      description: |
+        Any other error: `type` names it (`ProblemType`). Among them, wherever they are not listed: 413 `too-large`,
+        429 `rate-limited`, 500 `internal`, 503 `timeout` or `busy` (with `Retry-After`) and, for a request with an
+        `Idempotency-Key`, 409 `idempotency-in-flight`, `idempotency-unknown` or `idempotency-not-replayable`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     JobAccepted:
       description: The work was queued as a job; follow it at `Location` (`GET /admin/v1/jobs/{id}`).
       headers:
@@ -12504,6 +13334,14 @@ components:
                     type: integer
                   used:
                     type: integer
+    KeysNotEnabled:
+      description: |
+        This server's keys do not allow it: tenant keys are not enabled (`tenant-keys-off`) or, for the installation's
+        keys, they are not a key ring (`keys-not-a-ring`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     TenantKeyUnavailable:
       description: The tenant's own key-encryption key refused or could not be reached (`tenant-key-unavailable`).
       content:
