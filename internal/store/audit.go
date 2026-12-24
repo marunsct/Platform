@@ -501,22 +501,22 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 		return nil, err
 	}
 	read := func(events string, last int64, limit int) ([]AuditEvent, error) {
-		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+events+` AND id <= $3 AND seq > $4
+		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+events+` AND id <= $4 AND seq > $2
 			AND ($6::timestamptz IS NULL OR time >= $6) AND ($7::timestamptz IS NULL OR time < $7)
-			ORDER BY tenant_id, id LIMIT $5`, tenantID, first, last, after, limit, from, to)
+			ORDER BY tenant_id, id LIMIT $5`, tenantID, after, first, last, limit, from, to)
 		if err != nil {
 			return nil, err
 		}
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEvent, error) { return scanAudit(r) })
 	}
 	if from != nil || to != nil { // how far such a page reaches is not known
-		return read(chainAfter(tenantID, "$2"), math.MaxInt64, limit)
+		return read(chainAfter(tenantID, "$3"), math.MaxInt64, limit)
 	}
 	// Where the page ends is looked up too: with the limit alone, Postgres may read and sort the rest of the chain. One
 	// turn fills the page unless events are missing from the chain.
-	between := `tenant_id = $1 AND id > $2`
+	between := `tenant_id = $1 AND id > $3`
 	if tenantID == uuid.Nil {
-		between = chainAfter(tenantID, "$2")
+		between = chainAfter(tenantID, "$3")
 	}
 	var out []AuditEvent
 	for len(out) < limit {
