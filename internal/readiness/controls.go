@@ -5,6 +5,7 @@ package readiness
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,12 +19,15 @@ type Control struct {
 	ID       string
 	Title    string
 	Scope    string // installation or tenant
+	Kind     Kind   // "" counts as Required
 	Public   bool   // shown on the trust page
 	Optional bool   // only counted when configured
 	Fix      string
 	Refs     []Ref
-	install  func(Facts) (Status, string)
-	tenant   func(Facts, Tenant) (Status, string)
+	// share is what the trust page says of a public CustomerChoice control; %s is the percentage
+	share   string
+	install func(Facts) (Status, string)
+	tenant  func(Facts, Tenant) (Status, string)
 }
 
 const (
@@ -186,7 +190,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-token-lifetime", Title: "Access tokens are short-lived", Scope: scIns,
+		ID: "install-token-lifetime", Title: "Access tokens are short-lived", Scope: scIns, Kind: Informational,
 		Fix: "Set the access token lifespan of the realm, and of any client that overrides it, to at most " +
 			"MATURA_MAX_TOKEN_LIFETIME, and leave that at 10 minutes or less.",
 		Refs:    refs(soc2, "CC6.1", iso, "A.8.5"),
@@ -255,6 +259,7 @@ var Catalogue = []Control{
 	},
 	{
 		ID: "install-trusted-proxies", Title: "Client addresses behind a proxy are the clients' own", Scope: scIns,
+		Kind: Informational,
 		Fix: "Set MATURA_TRUSTED_PROXIES (the chart's trustedProxies) to the addresses or CIDR ranges your reverse " +
 			"proxy or ingress controller connects from.",
 		Refs:    refs(soc2, "CC6.6", iso, "A.8.15"),
@@ -301,7 +306,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-restore-test", Title: "Backups are restored and checked regularly", Scope: scIns, Public: true,
+		ID: "install-restore-test", Title: "A restored backup passed its check in the last 35 days", Scope: scIns, Public: true,
 		Fix:  "Run scripts/backup.sh restore-test <dir> --report <maturad URL> weekly (MATURA_TOKEN set to an operator token).",
 		Refs: refs(soc2, "A1.3", iso, "A.8.13", gdpr, "Art. 32(1)(c)", gdpr, "Art. 32(1)(d)"),
 		install: func(f Facts) (Status, string) {
@@ -309,8 +314,8 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-app-isolation", Title: "Apps' databases are checked for the separation of organisations", Scope: scIns,
-		Public: true,
+		ID: "install-app-isolation", Title: "Databases of the apps registered for it are checked for the separation of organisations",
+		Scope: scIns, Public: true,
 		Fix: "Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): " +
 			"each finding says what to change in the app's database or in its data map. Then run the check again " +
 			"(matura data isolation --app NAME --run).",
@@ -348,7 +353,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-access-review", Title: "Access is reviewed at least quarterly", Scope: scIns, Public: true,
+		ID: "install-access-review", Title: "A review of who has access was recorded in the last 92 days", Scope: scIns, Public: true,
 		Fix:  "Review operators, tenant owners and admins, then record it: POST /admin/v1/evidence {\"kind\":\"access-review\",\"passed\":true,\"details\":{...}}.",
 		Refs: refs(soc2, "CC6.2", soc2, "CC6.3", iso, "A.5.18"),
 		install: func(f Facts) (Status, string) {
@@ -356,7 +361,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-vulnerability-scan", Title: "Images and dependencies are scanned for vulnerabilities", Scope: scIns, Public: true,
+		ID: "install-vulnerability-scan", Title: "A passed vulnerability scan was recorded in the last 35 days", Scope: scIns, Public: true,
 		Fix:  "Scan the deployed images (e.g. Trivy or Grype) monthly or on release, then record it: POST /admin/v1/evidence {\"kind\":\"vulnerability-scan\",...}.",
 		Refs: refs(soc2, "CC7.1", iso, "A.8.8"),
 		install: func(f Facts) (Status, string) {
@@ -372,7 +377,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-access-review", Title: "Organisations review who has access at least quarterly", Scope: scTen,
+		ID: "tenant-access-review", Title: "Organisations review who has access at least quarterly", Scope: scTen, Kind: CustomerChoice,
 		Fix:  "Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
 		Refs: refs(soc2, "CC6.2", soc2, "CC6.3", iso, "A.5.18"),
 		tenant: func(f Facts, t Tenant) (Status, string) {
@@ -388,9 +393,11 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-agent-accountability", Title: "Every AI agent has a person accountable for it", Scope: scTen, Public: true,
-		Fix:  "Give each agent an owner who is an active member: PATCH /v1/tenants/{tid}/agents/{id} {\"owner_id\": …}.",
-		Refs: refs(aiAct, "Art. 26(2)", iso42, "A.3.2"),
+		ID: "tenant-agent-accountability", Title: "Every AI agent has a person accountable for it",
+		Scope: scTen, Kind: CustomerChoice, Public: true,
+		share: "so for %s of the organisations that have AI agents",
+		Fix:   "Give each agent an owner who is an active member: PATCH /v1/tenants/{tid}/agents/{id} {\"owner_id\": …}.",
+		Refs:  refs(aiAct, "Art. 26(2)", iso42, "A.3.2"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
 			if t.Agents == 0 {
 				return NotApplicable, "no agents"
@@ -400,9 +407,11 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-agent-oversight", Title: "People oversee what AI agents do, and it is recorded", Scope: scTen, Public: true,
-		Fix:  "Have the app record approvals, rejections, overrides and stops with POST /v1/apps/{app}/tenants/{tid}/oversight, and require consent for delegated agents.",
-		Refs: refs(aiAct, "Art. 14", aiAct, "Art. 26(5)", iso42, "A.9.2"),
+		ID: "tenant-agent-oversight", Title: "People oversee what AI agents do, and it is recorded",
+		Scope: scTen, Kind: CustomerChoice, Public: true,
+		share: "recorded in the last 90 days for %s of the organisations that have AI agents",
+		Fix:   "Have the app record approvals, rejections, overrides and stops with POST /v1/apps/{app}/tenants/{tid}/oversight, and require consent for delegated agents.",
+		Refs:  refs(aiAct, "Art. 14", aiAct, "Art. 26(5)", iso42, "A.9.2"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
 			if t.Agents == 0 {
 				return NotApplicable, "no agents"
@@ -412,7 +421,8 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-agent-logs", Title: "AI agent activity is logged and kept at least six months", Scope: scTen, Public: true,
+		ID: "tenant-agent-logs", Title: "Changes AI agents make in Matura are logged and kept at least six months",
+		Scope: scTen, Kind: Informational,
 		Fix:  "Keep audit_retention at 183 days or more (maturad does not purge earlier for tenants with agents).",
 		Refs: refs(aiAct, "Art. 12", aiAct, "Art. 26(6)", iso42, "A.6.2.8"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
@@ -420,11 +430,12 @@ var Catalogue = []Control{
 				return NotApplicable, "no agents"
 			}
 			days := max(t.RetentionDays, 183)
-			return Pass, fmt.Sprintf("agents' own and delegated actions are in the tamper-evident audit log, kept %d days", days)
+			return Pass, fmt.Sprintf("the changes agents make in Matura, on their own or for a person, are in the hash-chained "+
+				"audit log, kept %d days", days)
 		},
 	},
 	{
-		ID: "tenant-security-policy", Title: "Each organisation has a security policy", Scope: scTen,
+		ID: "tenant-security-policy", Title: "Each organisation has a security policy", Scope: scTen, Kind: CustomerChoice,
 		Fix:  "Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
 		Refs: refs(soc2, "CC6.1"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
@@ -435,9 +446,11 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-mfa", Title: "Organisations require multi-factor authentication", Scope: scTen, Public: true,
-		Fix:  "Set require_mfa: true in the tenant's security policy.",
-		Refs: refs(soc2, "CC6.1", iso, "A.8.5"),
+		ID: "tenant-mfa", Title: "Organisations require multi-factor authentication",
+		Scope: scTen, Kind: CustomerChoice, Public: true,
+		share: "required by %s of organisations (personal ones are not counted)",
+		Fix:   "Set require_mfa: true in the tenant's security policy.",
+		Refs:  refs(soc2, "CC6.1", iso, "A.8.5"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
 			if t.Kind == "personal" {
 				return NotApplicable, "personal tenant"
@@ -447,7 +460,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-session-limits", Title: "Organisations limit session length and idle time", Scope: scTen,
+		ID: "tenant-session-limits", Title: "Organisations limit session length and idle time", Scope: scTen, Kind: CustomerChoice,
 		Fix:  "Set session_max_age and idle_timeout in the tenant's security policy.",
 		Refs: refs(soc2, "CC6.1", iso, "A.8.5"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
@@ -460,7 +473,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-invite-domains", Title: "Company invitations are limited to the company's domains", Scope: scTen,
+		ID: "tenant-invite-domains", Title: "Company invitations are limited to the company's domains", Scope: scTen, Kind: CustomerChoice,
 		Fix:  "Set allowed_email_domains in the tenant's security policy.",
 		Refs: refs(soc2, "CC6.2", iso, "A.5.16"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
@@ -472,7 +485,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-audit-streaming", Title: "Company audit logs stream to the company's own systems", Scope: scTen,
+		ID: "tenant-audit-streaming", Title: "Company audit logs stream to the company's own systems", Scope: scTen, Kind: CustomerChoice,
 		Fix:  "Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
 		Refs: refs(soc2, "CC7.2", iso, "A.8.15"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
@@ -517,7 +530,7 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "tenant-ip-allowlist", Title: "Organisations restrict API access by network (optional)", Scope: scTen,
+		ID: "tenant-ip-allowlist", Title: "Organisations restrict API access by network (optional)", Scope: scTen, Kind: CustomerChoice,
 		Optional: true,
 		Fix:      "Optional: set ip_allowlist in the tenant's security policy to its office or VPN ranges.",
 		Refs:     refs(soc2, "CC6.6", iso, "A.8.20"),
@@ -543,12 +556,18 @@ func evidenceStatus(f Facts, kind, name string) (Status, string) {
 	case f.Now.Sub(e.RecordedAt) > window:
 		return Fail, fmt.Sprintf("last %s passed on %s, more than %d days ago", name, day, int(window/(24*time.Hour)))
 	}
-	return Pass, fmt.Sprintf("%s passed on %s (%d in the last 90 days)", name, day, f.Recent[kind])
+	return Pass, fmt.Sprintf("%s passed on %s (%d recorded in the last 90 days)", name, day, f.Recent[kind])
 }
 
+// failingListed is how many failing organisations a report names per control; TenantResults has them all.
+const failingListed = 20
+
 func (c Control) evaluate(f Facts) Result {
-	res := Result{ID: c.ID, Title: c.Title, Scope: c.Scope, Fix: c.Fix, Docs: DocsBase + "#" + c.ID,
+	res := Result{ID: c.ID, Title: c.Title, Scope: c.Scope, Kind: c.Kind, Fix: c.Fix, Docs: DocsBase + "#" + c.ID,
 		Public: c.Public, Optional: c.Optional, Refs: c.Refs}
+	if res.Kind == "" {
+		res.Kind = Required
+	}
 	if res.Refs == nil {
 		res.Refs = []Ref{}
 	}
@@ -556,36 +575,84 @@ func (c Control) evaluate(f Facts) Result {
 		res.Status, res.Evidence = c.install(f)
 		return res
 	}
-	var failed []string
-	applicable := 0
+	var passing, total int
 	for _, t := range f.Tenants {
 		if t.Status != "active" {
 			continue
 		}
 		st, ev := c.tenant(f, t)
-		res.Tenants = append(res.Tenants, TenantResult{TenantID: t.ID, Slug: t.Slug, Status: st, Evidence: ev})
 		switch st {
 		case Pass:
-			applicable++
+			passing++
+			total++
 		case Fail:
-			applicable++
-			failed = append(failed, t.Slug)
+			total++
+			if len(res.Tenants) < failingListed {
+				res.Tenants = append(res.Tenants, TenantResult{TenantID: t.ID, Slug: t.Slug, Status: st, Evidence: ev})
+			}
 		}
 	}
+	res.Passing, res.Total = &passing, &total
 	switch {
-	case applicable == 0:
+	case total == 0:
 		res.Status, res.Evidence = NotApplicable, "no active tenant this control applies to"
-	case len(failed) == 0:
-		res.Status, res.Evidence = Pass, fmt.Sprintf("%d of %d tenants", applicable, applicable)
-	default:
-		names := failed
-		if len(names) > 5 {
-			names = append(names[:5:5], fmt.Sprintf("and %d more", len(failed)-5))
-		}
-		res.Status = Fail
-		res.Evidence = fmt.Sprintf("%d of %d tenants fail: %s", len(failed), applicable, strings.Join(names, ", "))
+		return res
+	case passing == total:
+		res.Status, res.Evidence = Pass, fmt.Sprintf("%d of %d tenants", passing, total)
+		return res
 	}
+	failing := total - passing
+	var names []string
+	for _, t := range res.Tenants[:min(len(res.Tenants), 5)] {
+		names = append(names, t.Slug)
+	}
+	if failing > len(names) {
+		names = append(names, fmt.Sprintf("and %d more", failing-len(names)))
+	}
+	if res.Kind == CustomerChoice {
+		res.Status = ByChoice
+		res.Evidence = fmt.Sprintf("%d of %d tenants (%s); without: %s", passing, total, percent(passing, total),
+			strings.Join(names, ", "))
+		return res
+	}
+	res.Status = Fail
+	res.Evidence = fmt.Sprintf("%d of %d tenants fail: %s", failing, total, strings.Join(names, ", "))
 	return res
+}
+
+// TenantResults evaluates one tenant control for every active tenant, by slug; false when no tenant control has the id.
+func TenantResults(f Facts, id string) ([]TenantResult, bool) {
+	for _, c := range Catalogue {
+		if c.ID != id || c.tenant == nil {
+			continue
+		}
+		out := []TenantResult{}
+		for _, t := range f.Tenants {
+			if t.Status == "active" {
+				st, ev := c.tenant(f, t)
+				out = append(out, TenantResult{TenantID: t.ID, Slug: t.Slug, Status: st, Evidence: ev})
+			}
+		}
+		slices.SortFunc(out, func(a, b TenantResult) int { return strings.Compare(a.Slug, b.Slug) })
+		return out, true
+	}
+	return nil, false
+}
+
+// percent is part of whole as a whole percentage, rounded down: 100% means all of them.
+func percent(part, whole int) string {
+	p := sharePercent(part, whole)
+	if p == 0 && part > 0 {
+		return "less than 1%"
+	}
+	return fmt.Sprintf("%d%%", p)
+}
+
+func sharePercent(part, whole int) int {
+	if whole == 0 {
+		return 0
+	}
+	return 100 * part / whole
 }
 
 // chainFailure says why a chain control fails. A chain no check has reached the end of is not known to be broken.

@@ -292,7 +292,7 @@ operator roles for people later.
 | Sessions and MFA | `GET /v1/me/sessions`, `DELETE /v1/me/sessions[?keep_current=true]`, `DELETE /v1/me/sessions/{id}`, `GET /v1/me/mfa`; owners and admins: `GET /v1/tenants/{tid}/members/{uid}/sessions`, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa` (§16) |
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
 | Privacy | `GET/POST /v1/tenants/{tid}/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` (§14.1); `GET/PUT /v1/tenants/{tid}/retention` (§14.4) |
-| Readiness | operators: `GET /admin/v1/readiness`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
+| Readiness | operators: `GET /admin/v1/readiness`, `GET /admin/v1/readiness/controls/{id}/tenants`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
 | Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?, session_id?}` → `{mode, items, preselected, chosen?, chosen_at?}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
 
@@ -2686,9 +2686,13 @@ Readiness evaluates controls against the installation's real state and reports g
   evidence kind the newest
   record and the count in the last 90 days. The report, but not the trust page, adds `store.KeyStatus` (§9.1).
 - **Evaluation.** Installation controls return `pass`, `fail` or `not-applicable` with an evidence string. Tenant
-  controls run per active tenant (returning `not-applicable` for kinds they do not cover, e.g. personal tenants) and
-  pass only when every applicable tenant passes; the result lists each tenant. `score` = passed ÷ (passed + failed)
-  × 100, one decimal; 0 when nothing applies. `summary` holds the counts and dates policy templates are filled from.
+  controls run per active tenant (returning `not-applicable` for kinds they do not cover, e.g. personal tenants); the
+  result has `passing`, `total` and the first 20 tenants that fail, and
+  `GET /admin/v1/readiness/controls/{id}/tenants` pages through every tenant's result. Each control has a `kind`:
+  `required` (fails when one tenant fails), `customer-choice` (never fails: `by-choice` until every tenant it applies to
+  passes) or `informational` (not scored: what one replica has seen, or a property of Matura). `score` = (passed + the sum
+  of `passing` ÷ `total` of the `by-choice` controls) ÷ (passed + failed + by choice) × 100, one decimal; 0 when nothing
+  applies, 100 only when all pass. `summary` holds the counts and dates policy templates are filled from.
 - **Audit chains.** The report walks no chain. A chain's control passes only when a check reached its head within the
   last 24 hours and found no break; a known break fails it however old the check is, and otherwise it fails as "not yet
   verified".
@@ -2714,10 +2718,11 @@ again in full (`UPDATE fga_state SET cursor = NULL`, §18).
 `cmd/matura` reads the report with `MATURA_TOKEN` (or `X-Matura-Dev-*` headers from `MATURA_DEV_USER` on development
 installs) from `MATURA_URL`/`--url`. Output: a table and the gaps with fix, docs link and references (default),
 `--json` (the report), or `--oscal`: OSCAL 1.1.2 assessment results with one result, an observation per control and a
-finding per applicable control (`satisfied` / `not-satisfied`), UUIDv5 derived from `generated_at` and the control
+finding per control that applies and counts (`satisfied` / `not-satisfied`), UUIDv5 derived from `generated_at` and the control
 id so the same report gives the same document. `--min-score N` exits 1 below N; usage and connection errors exit 2.
 `--policies DIR --out DIR --set k=v` fills `{{placeholder}}`s in every `*.md` template except `README.md` from the
-report's summary and `--set`, and lists the ones left. Golden files in `cmd/matura/testdata` pin the three outputs.
+report's summary and `--set`, and lists the ones left. Golden files in `cmd/matura/testdata` pin the three outputs
+and the filled templates.
 
 `cmd/matura` also has `app apply [--dry-run] [--json] FILE…` (RL-1): each file is a manifest in YAML or JSON (`-`:
 standard input; one document, with `slug`), all read and checked for a distinct slug before the first is sent to
@@ -2729,8 +2734,9 @@ no tenant commands (plan 23, D9).
 ### 15.4 Trust page
 
 `GET /trust` and `GET /trust.json` (no authentication) serve `readiness.Public(report)`: public controls only, each
-`in-place`, `not-in-place` or `not-applicable` with its references, plus the product name, totals, optional security
-contact and the notice; never evidence text or tenant data. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
+`in-place`, `not-in-place`, `not-applicable` or, for a `customer-choice` control, `available` with the percentage of
+organisations that chose it, with its references, plus the product name, totals, optional security
+contact and the notice; never evidence text, tenant names or counts. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
 renders on request and caches both forms for 5 minutes (`Cache-Control: public, max-age=300`); recording evidence
 clears the cache on that replica. A rendering has 20 s; when it fails, the previous page is served (an error when
 there is none) and the next attempt is a minute later. The HTML has no scripts, one inline stylesheet, and

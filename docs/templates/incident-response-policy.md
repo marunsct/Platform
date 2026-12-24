@@ -32,16 +32,19 @@ report to the same address.
 
 ## 4. Steps
 
-1. **Contain**: deactivate affected accounts (`PATCH /admin/v1/users/{uid}`), revoke app secrets, tighten a
-   tenant's IP allow-list, rotate keys.
-2. **Investigate**: export the affected audit chains (`GET /v1/tenants/{tid}/audit/export`) and verify them
-   (`audit:verify`) before relying on them; audit integrity on {{generated_at}}: {{audit_chains_verified}} of
-   {{audit_chains}} chains verified.
-3. **Recover**: restore from backup if data was changed (last restore test {{last_restore_test}}:
-   {{last_restore_test_result}}).
-4. **Notify**: where personal data is involved, the controller notifies the supervisory authority within 72 hours
-   of becoming aware (GDPR Art. 33) and the people affected when the risk is high (Art. 34). Processors tell their
-   controllers without undue delay.
+1. **Contain**: deactivate affected accounts (`PATCH /admin/v1/users/{uid}`), revoke application secrets
+   (`DELETE /admin/v1/apps/{slug}/secrets/{id}`), have an organisation's owner narrow its IP allow-list, rotate keys. An
+   application may accept a deactivated person's token until it expires, minutes later.
+2. **Investigate**: export the affected audit logs (an organisation's owner or admin:
+   `GET /v1/tenants/{tid}/audit/export`; the installation's: `GET /admin/v1/audit/export`) and verify them
+   (`audit:verify?full=true`) before relying on them. A check finds events changed or removed in place, not a log that
+   someone in control of the database rebuilt in full: compare with a streamed or exported copy. On {{generated_at}},
+   {{audit_chains_verified}} of {{audit_chains}} logs had passed a check in the 24 hours before.
+3. **Recover**: restore from backup if data was changed. On {{generated_at}} the installation's record said:
+   {{restore_test}}.
+4. **Notify**: after a personal data breach the controller notifies the supervisory authority without undue delay and,
+   where feasible, within 72 hours of becoming aware, unless a risk to people is unlikely (GDPR Art. 33), and tells the
+   people affected when the risk to them is high (Art. 34). Processors tell their controllers without undue delay.
 5. **Review**: a blameless review within {{review_window}}, with actions tracked to closure.
 
 ## 5. Records

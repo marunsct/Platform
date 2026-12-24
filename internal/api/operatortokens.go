@@ -35,6 +35,7 @@ var operatorTokenRoutes = map[string]string{
 	"POST /admin/v1/apps/{slug}/webhooks/{id}/test":                      "apps:write",
 	"POST /admin/v1/evidence":                                            "evidence:write", // scripts/backup.sh --report; app-conformance:<slug> for the kit (operatorTokenAlso)
 	"GET /admin/v1/readiness":                                            "readiness:read", // matura check
+	"GET /admin/v1/readiness/controls/{id}/tenants":                      "readiness:read",
 	"GET /admin/v1/evidence":                                             "readiness:read",
 	"GET /admin/v1/stats":                                                "readiness:read",
 	"GET /admin/v1/tenants":                                              "tenants:read",

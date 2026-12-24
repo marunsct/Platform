@@ -13,23 +13,28 @@
 
 ## 1. What is backed up
 
-- Matura's control-plane database and the identity provider's database.
-- The key-encryption key (`MATURA_KEK`), kept apart from the database backups; without it, stored secrets cannot be
-  read.
-- Each application's own data, under that application's backup procedure.
+- Three databases: Matura's own (`matura`), Keycloak's (`keycloak`) and, where fine-grained permissions are used,
+  OpenFGA's (`openfga`). `scripts/backup.sh` dumps those it finds.
+- The key-encryption key, kept apart from the database backups; without it, stored secrets cannot be read. It is the
+  value of `MATURA_KEK` or, where a key service holds it, the key in that service, which is protected there against
+  deletion.
+- Each application's own data, under that application's backup procedure. This includes databases Matura created for
+  applications on other database servers: `scripts/backup.sh` does not dump them.
 
 ## 2. How often and where
 
 - Backups run {{backup_frequency}} and are kept for {{backup_retention}}.
-- Copies are stored in {{backup_location}}, encrypted, with write-once retention where the storage offers it.
+- Copies are stored in {{backup_location}}. Encryption and protection against change: {{backup_protection}}.
+- What an organisation or a person had deleted stays in earlier backups until those expire.
 - Recovery objectives: data loss of at most {{rpo}}, service back within {{rto}}.
 
 ## 3. Restore tests
 
-- A restore test (`scripts/backup.sh restore-test <dir> --report <maturad URL>`) restores the newest backup into
-  throwaway databases, compares row counts and records the result as evidence in the audit log.
-- Restore tests run at least {{restore_test_frequency}}. Last recorded: {{last_restore_test}}
-  ({{last_restore_test_result}}); {{restore_tests_90d}} in the 90 days before {{generated_at}}.
+- A restore test (`scripts/backup.sh restore-test <dir> --report <maturad URL>`) restores the backup it is given into
+  throwaway databases, compares row counts and records the result as evidence in the installation's audit log. It does
+  not start the services on the restored data. The newest backup is the one tested.
+- Restore tests run at least {{restore_test_frequency}}. On {{generated_at}} the installation's record said:
+  {{restore_test}}.
 - A failed restore test is handled as a severity 2 incident.
 
 ## 4. Access

@@ -6,7 +6,7 @@ state each time it is asked for, not from a questionnaire.
 
 **What it is not.** Readiness is not an audit, a certification or an attestation. A passing control means a setting
 is in place and Matura could see evidence for it; it does not mean a framework's requirement is met. The framework
-references (SOC 2, ISO/IEC 27001:2022, GDPR) are indicative pointers to where a control helps, kept deliberately
+references (SOC 2, ISO/IEC 27001:2022, GDPR, EU AI Act, ISO/IEC 42001) are indicative pointers to where a control helps, kept deliberately
 narrow. Organisational controls (training, vendor management, HR, risk assessment) are outside what software can
 see, and an auditor decides.
 
@@ -33,7 +33,16 @@ On a development install (`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID i
 | 1 | score below `--min-score` |
 | 2 | usage error, maturad unreachable, or not signed in as an operator |
 
-The **score** is passed controls ÷ applicable controls, in percent with one decimal. A control is *not applicable*
+### Kinds of control and the score
+
+| Kind | Meaning | In the score |
+|---|---|---|
+| `required` | the installation answers for it; a tenant control fails when one organisation fails it | 1 when it passes, 0 when it fails |
+| `customer-choice` | each organisation decides for itself, such as whether to require a second factor. It never fails: with some or none of the organisations it reads `by-choice` | the share of organisations that chose it |
+| `informational` | what one replica has seen since it started, or a property of Matura | not counted; `matura check` shows it in brackets |
+
+The **score** is the sum of those ÷ the number of controls that apply, in percent with one decimal. It reads 100 only
+when every control that applies passes, in every organisation. A control is *not applicable*
 when there is nothing for it to check (no tenants yet, no webhook endpoints, a personal tenant) and does not count
 either way. Optional controls count only once configured.
 
@@ -47,10 +56,10 @@ MATURA_URL=$STAGING_URL MATURA_TOKEN=$OPERATOR_TOKEN matura check --min-score 90
 
 Each report re-reads: maturad's configuration (`MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK`, `MATURA_SMTP_ADDR`,
 `MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`, `MATURA_KEK_PROVIDER`, `MATURA_TENANT_KEYS`,
-`MATURA_OPERATOR_SECOND_FACTOR`, `MATURA_OPERATOR_SERVICE_ACCOUNTS`); every active tenant's security policy and audit destinations; every
-audit hash chain, recomputed from the first event (the installation chain and one per active tenant); the app
-webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
-a large installation takes a while; the trust page keeps its result for five minutes.
+`MATURA_OPERATOR_SECOND_FACTOR`, `MATURA_OPERATOR_SERVICE_ACCOUNTS`); every active tenant's security policy, audit retention and audit destinations; the
+stored result of the background check of every audit hash chain (the installation chain and one per active tenant); the app
+webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. The trust page keeps its
+result for five minutes.
 
 ## Controls
 
@@ -71,15 +80,15 @@ a large installation takes a while; the trust page keeps its result for five min
 | [install-metrics](#install-metrics) | Metrics are exported for monitoring | installation | | CC7.2 | A.8.16 | | | |
 | [install-audit-chain](#install-audit-chain) | The installation audit log verifies | installation | yes | CC7.2 | A.8.15 | | | |
 | [install-webhooks](#install-webhooks) | Webhook deliveries to apps are healthy | installation | | | | | | |
-| [install-restore-test](#install-restore-test) | Backups are restored and checked regularly | installation | yes | A1.3 | A.8.13 | Art. 32(1)(c), 32(1)(d) | | |
-| [install-app-isolation](#install-app-isolation) | Apps' databases are checked for the separation of organisations | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
-| [install-access-review](#install-access-review) | Access is reviewed at least quarterly | installation | yes | CC6.2, CC6.3 | A.5.18 | | | |
-| [install-vulnerability-scan](#install-vulnerability-scan) | Images and dependencies are scanned for vulnerabilities | installation | yes | CC7.1 | A.8.8 | | | |
+| [install-restore-test](#install-restore-test) | A restored backup passed its check in the last 35 days | installation | yes | A1.3 | A.8.13 | Art. 32(1)(c), 32(1)(d) | | |
+| [install-app-isolation](#install-app-isolation) | Databases of the apps registered for it are checked for the separation of organisations | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
+| [install-access-review](#install-access-review) | A review of who has access was recorded in the last 92 days | installation | yes | CC6.2, CC6.3 | A.5.18 | | | |
+| [install-vulnerability-scan](#install-vulnerability-scan) | A passed vulnerability scan was recorded in the last 35 days | installation | yes | CC7.1 | A.8.8 | | | |
 | [tenant-audit-chain](#tenant-audit-chain) | Every tenant's audit log verifies | tenant | yes | CC7.2 | A.8.15 | | | |
 | [tenant-access-review](#tenant-access-review) | Organisations review who has access at least quarterly | tenant | | CC6.2, CC6.3 | A.5.18 | | | |
 | [tenant-agent-accountability](#tenant-agent-accountability) | Every AI agent has a person accountable for it | tenant | yes | | | | Art. 26(2) | A.3.2 |
 | [tenant-agent-oversight](#tenant-agent-oversight) | People oversee what AI agents do, and it is recorded | tenant | yes | | | | Art. 14, Art. 26(5) | A.9.2 |
-| [tenant-agent-logs](#tenant-agent-logs) | AI agent activity is logged and kept at least six months | tenant | yes | | | | Art. 12, Art. 26(6) | A.6.2.8 |
+| [tenant-agent-logs](#tenant-agent-logs) | Changes AI agents make in Matura are logged and kept at least six months | tenant | | | | | Art. 12, Art. 26(6) | A.6.2.8 |
 | [tenant-security-policy](#tenant-security-policy) | Each organisation has a security policy | tenant | | CC6.1 | | | | |
 | [tenant-mfa](#tenant-mfa) | Organisations require multi-factor authentication | tenant | yes | CC6.1 | A.8.5 | | | |
 | [tenant-session-limits](#tenant-session-limits) | Organisations limit session length and idle time | tenant | | CC6.1 | A.8.5 | | | |
@@ -88,8 +97,14 @@ a large installation takes a while; the trust page keeps its result for five min
 | [tenant-sso-identity-provider](#tenant-sso-identity-provider) | Single sign-on keeps working: certificate and domains current | tenant | | CC6.1 | A.8.5 | | | |
 | [tenant-ip-allowlist](#tenant-ip-allowlist) | Organisations restrict API access by network (optional) | tenant | | CC6.6 | A.8.20 | | | |
 
-Tenant controls are evaluated for every **active** tenant they apply to and pass only when all of them pass; the
-report lists each tenant's result, and the evidence names up to five failing tenants. The catalogue is
+Tenant controls are evaluated for every **active** tenant they apply to. The report gives how many pass (`passing`) of
+how many (`total`), and in `tenants` the first 20 that do not; the evidence names up to five. The result of every tenant
+is at `GET /admin/v1/readiness/controls/{id}/tenants?status=&cursor=&limit=` (`status`: `pass`, `fail` or
+`not-applicable`), for operators and operator tokens with the scope `readiness:read`.
+
+Of the tenant controls, `tenant-audit-chain` and `tenant-sso-identity-provider` are `required`, `tenant-agent-logs` is
+`informational` and the others are `customer-choice`. Of the installation controls, `install-token-lifetime` and
+`install-trusted-proxies` are `informational` and the others are `required`. The catalogue is
 `internal/readiness/controls.go`.
 
 ### install-kek
@@ -127,7 +142,7 @@ Passes when `MATURA_AUTH=oidc`. `dev` trusts `X-Matura-Dev-*` headers. Fix: `MAT
 
 ### install-token-lifetime
 
-Passes when maturad verifies access tokens, accepts none that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
+Informational: not counted in the score. Passes when maturad verifies access tokens, accepts none that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
 10m) and that limit is at most 10 minutes. Fails when the limit is longer (apps' SDKs forget a revocation after 15
 minutes), or when the replica answering has refused a token for living too long since it started. Not applicable with
 development sign-in, or before it has verified a token (a report asked for with an operator token only). It sees the
@@ -162,7 +177,7 @@ that does, and set the public URL to that address. This checks the configured ad
 
 ### install-trusted-proxies
 
-Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names at least one address range; the evidence counts the
+Informational: not counted in the score. Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names at least one address range; the evidence counts the
 requests whose `X-Forwarded-For` came from elsewhere. Fails when none is named and the replica answering has had a
 request with `X-Forwarded-For`: behind a proxy, every client then has the proxy's address. Not applicable when none is
 named and no such request arrived: maturad cannot see a proxy that sends no header, and a single client that sends the
@@ -179,9 +194,11 @@ Passes when `MATURA_METRICS_ADDR` is not empty. Scrape `/metrics` and alert on t
 
 ### install-audit-chain
 
-Recomputes every hash of the installation chain (apps, roles, plans, operator actions, evidence) and checks the
-links and the head (technical specification §13.2). A failure names the first break; history was changed outside
-maturad, which only a database superuser or the owner role can do.
+Passes when the background check of the installation chain (apps, roles, plans, operator actions, evidence), which
+recomputes the hashes and checks the links and the head (technical specification §13.2), reached the end of the chain in
+the last 24 hours and found no break. A failure names the first break, or says that the chain is not yet verified. A break
+means history was changed outside maturad, which only a database superuser or the owner role can do; one who rebuilds
+the whole chain is not found out this way.
 
 ### install-webhooks
 
@@ -252,8 +269,9 @@ rejection, override, intervention or stop. Requiring consent for delegated agent
 
 ### tenant-agent-logs
 
-Not applicable without agents. Passes while agents are active: their own and delegated actions are in the
-tamper-evident audit log, and a tenant with agents keeps it at least 183 days whatever its retention setting (Art.
+Informational: a property of Matura, not a check, so it is not counted and not on the trust page. Not applicable without
+agents. The changes agents make in Matura, on their own or for a person, are in the hash-chained audit log (what an
+agent does inside an app is the app's to record), and a tenant with agents keeps it at least 183 days whatever its retention setting (Art.
 26(6) of the EU AI Act asks deployers to keep logs at least six months).
 
 ### tenant-security-policy
@@ -310,8 +328,9 @@ records it only for the manifest it holds (409 otherwise) and within 6 hours of 
 ## OSCAL and JSON export
 
 `matura check --oscal` writes a minimal OSCAL 1.1.2 *assessment results* document: one result, one observation per
-control (its evidence, status and framework references as props, a link to this guide) and one finding per applicable
-control with target status `satisfied` or `not-satisfied`. UUIDs are derived from the report, so the same report
+control (its evidence, status, kind and framework references as props, a link to this guide) and one finding per control
+that applies and counts, with target status `satisfied` or `not-satisfied`. A `by-choice` control is `not-satisfied` with
+the reason `other` and a remark with the number of organisations; the fix is named only where a control is not satisfied. UUIDs are derived from the report, so the same report
 gives the same document. The output validates against NIST's published JSON schema for assessment results; it has
 not yet been imported into each GRC tool (Vanta, Drata, Comp AI, Probo, CISO Assistant), and its `import-ap` points
 to this guide rather than a full OSCAL assessment plan. `--json` is the report exactly as the API returns it.
@@ -319,7 +338,10 @@ to this guide rather than a full OSCAL assessment plan. `--json` is the report e
 ## Trust page
 
 maturad can serve a public trust page at `/trust` (and `/trust.json`) showing the installation's posture from the
-controls marked *public* above: each one's title, whether it is in place, and its framework references.
+controls marked *public* above: each one's title, whether it is in place, and its framework references. A public
+`customer-choice` control reads **Available** with the percentage of organisations that chose it, rounded down (for
+example "required by 99% of organisations"), and is not counted among the controls in place. With only a few
+organisations such a percentage says something about each of them: consider that before you turn the page on.
 
 It is **off by default** (privacy: a public page tells anyone which controls are missing). Turn it on with:
 
@@ -329,7 +351,7 @@ It is **off by default** (privacy: a public page tells anyone which controls are
 | `MATURA_PRODUCT_NAME` | name on the page and in reports (default `Matura`) |
 | `MATURA_SECURITY_CONTACT` | optional address shown for security reports |
 
-What it never shows: evidence text, tenant names or slugs, per-tenant results, settings values, non-public controls.
+What it never shows: evidence text, tenant names or slugs, numbers of tenants, per-tenant results, settings values, non-public controls.
 The page is plain HTML with no scripts, one inline stylesheet allowed by its hash in a strict
 Content-Security-Policy (`default-src 'none'`, `script-src 'none'`, `frame-ancestors 'none'`), light and dark
 themes from the system setting, and `Cache-Control: public, max-age=300`. maturad renders it on the first request
@@ -349,7 +371,10 @@ placeholders it can from the report and leaves the rest:
 ```
 
 It writes each filled template to `--out` (default `./policies`) and lists the placeholders still open per file.
-`--set key=value` supplies or overrides any placeholder.
+`--set key=value` supplies or overrides any placeholder; what you set is not checked against the installation.
+
+The fixed sentences describe what Matura does with any setting, and say where a limit is; what depends on a setting is a
+placeholder filled from the report. No document names a tenant. Fill them again after a change of settings.
 
 | Placeholder | Filled from |
 |---|---|
@@ -357,11 +382,14 @@ It writes each filled template to `--out` (default `./policies`) and lists the p
 | `generated_at`, `readiness_score` | the report |
 | `sign_in_method` | `MATURA_AUTH` |
 | `mfa_requirement`, `tenants`, `tenants_mfa`, `tenants_session_limits`, `tenants_domain_restricted`, `tenants_ip_allowlist`, `tenants_audit_streaming` | active tenants' security policies and audit destinations |
-| `audit_chains`, `audit_chains_verified`, `audit_retention` | audit verification |
+| `audit_chains`, `audit_chains_verified` | the audit chains of the installation and the active tenants, and those whose check passed in the last 24 hours |
+| `audit_retention` | active tenants' retention settings and legal holds |
+| `operator_sign_in`, `tenant_keys` | sentences on what `install-operator-sign-in` and `install-tenant-keys` found |
+| `restore_test`, `access_review`, `vulnerability_scan` | the evidence of `install-restore-test`, `install-access-review` and `install-vulnerability-scan` |
 | `last_restore_test`, `last_restore_test_result`, `restore_tests_90d` | restore-test evidence |
 | `last_access_review`, `last_vulnerability_scan` | evidence |
-| `control_<id>` (dashes as underscores, e.g. `control_tenant_mfa`) | each control's status |
-| `organisation`, `policy_owner`, `approver`, `effective_date`, `review_cycle`, `leaver_sla`, `access_review_cycle`, `incident_contact`, `incident_lead`, `communications_lead`, `sev1_response`, `sev2_response`, `review_window`, `record_retention`, `backup_frequency`, `backup_retention`, `backup_location`, `rpo`, `rto`, `restore_test_frequency`, `backup_admins`, `security_contact`, `hosting_provider`, `hosting_region`, `kek_location`, `storage_encryption`, `data_location`, `subprocessors`, `patch_sla`, `pen_test`, `customer_notification_window`, `independent_audits`, `change_process`, `policy_set`, `hr_controls`, `network_controls`, `endpoint_controls`, `vendor_review` | `--set` only: organisational choices |
+| `control_<id>` (dashes as underscores, e.g. `control_tenant_mfa`) | each control's status; for one that is `by-choice`, "N of M organisations" |
+| `organisation`, `policy_owner`, `approver`, `effective_date`, `review_cycle`, `leaver_sla`, `access_review_cycle`, `incident_contact`, `incident_lead`, `communications_lead`, `sev1_response`, `sev2_response`, `review_window`, `record_retention`, `backup_frequency`, `backup_retention`, `backup_location`, `backup_protection`, `rpo`, `rto`, `restore_test_frequency`, `backup_admins`, `security_contact`, `hosting_provider`, `hosting_region`, `kek_location`, `storage_encryption`, `internal_encryption`, `data_location`, `subprocessors`, `patch_sla`, `pen_test`, `customer_notification_window`, `independent_audits`, `change_process`, `policy_set`, `hr_controls`, `network_controls`, `endpoint_controls`, `vendor_review` | `--set` only: organisational choices |
 
 ## Not built yet
 

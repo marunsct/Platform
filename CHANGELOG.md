@@ -288,6 +288,20 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **The readiness report counts what organisations choose by share.** Each control has a `kind`. A `customer-choice`
+  control (second-factor rule, security policy, session limits, invitation domains, access reviews, audit streaming, IP
+  allow-list, agents' owners and oversight) no longer fails the installation when one organisation lacks it: it has the
+  new status `by-choice` and scores by the share that has it. `install-token-lifetime`, `install-trusted-proxies` and
+  `tenant-agent-logs` are `informational` and not scored. Scores change, mostly upwards: check your `--min-score`. A
+  control's `tenants` holds only the first 20 organisations that fail, with the new `passing` and `total`
+  ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)).
+- **The trust page shows such controls as "Available"** with the percentage of organisations that chose them (status
+  `available` with `detail` and `share_percent` in `/trust.json`); `in_place` and `applicable` count only what the
+  installation answers for. `tenant-agent-logs` is no longer on it, and four controls have more exact titles.
+- **The policy templates say what the installation does**: audit retention and legal holds from the organisations'
+  settings, operators' second factor and keys per organisation as they are set, and the limits of deletion, revocation,
+  isolation and backups. Fill yours again. New placeholders of your own: `backup_protection`, `internal_encryption`.
+- In OSCAL a finding names a fix only when its control is not satisfied; informational controls have no finding.
 - **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
   and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
   ([guide](docs/guide/data-agent.md#71-the-probes)).
@@ -886,6 +900,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- `GET /admin/v1/readiness/controls/{id}/tenants` (operators, or an operator token with `readiness:read`): the result of
+  one tenant control for every active organisation, in pages, with `?status=`.
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;
   [data map guide §18](docs/guide/data-map.md#18-erasing-a-person-inside-your-app)). Erasing a person
   (`DELETE /v1/me`, `DELETE /admin/v1/users/{uid}`, a directory's delete) now makes one erase run per organisation the

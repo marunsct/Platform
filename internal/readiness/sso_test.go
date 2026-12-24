@@ -28,9 +28,9 @@ func TestSSOIdentityProviderControl(t *testing.T) {
 	} {
 		f := prodFacts()
 		f.Tenants[0].SSOCertificateExpiresAt, f.Tenants[0].DomainsFailingCheck = tc.expires, tc.domains
-		got := byID(Evaluate(f))["tenant-sso-identity-provider"]
-		if len(got.Tenants) != 1 || got.Tenants[0].Status != tc.want || !strings.Contains(got.Tenants[0].Evidence, tc.says) {
-			t.Errorf("%s: %+v", tc.name, got.Tenants)
+		got, _ := TenantResults(f, "tenant-sso-identity-provider")
+		if len(got) != 1 || got[0].Status != tc.want || !strings.Contains(got[0].Evidence, tc.says) {
+			t.Errorf("%s: %+v", tc.name, got)
 		}
 	}
 }

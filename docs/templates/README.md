@@ -15,7 +15,7 @@ reviewing it, changing it to match how it works, approving it and following it.
 ## Filling them
 
 `{{placeholder}}` marks a value. `matura check --policies docs/templates --out policies` fills the ones that come
-from the installation's readiness report (sign-in method, MFA coverage, audit integrity, last restore test, …) and
+from the installation's readiness report (sign-in method, MFA coverage, audit retention, last restore test, …) and
 lists the rest, which are organisational choices only you can make. Supply those with `--set`:
 
 ```sh
@@ -24,5 +24,6 @@ matura check --policies docs/templates --out policies \
   --set backup_frequency=daily --set incident_contact=security@acme.example
 ```
 
-Re-run it after changing settings so the filled values stay true. See [the readiness guide](../guide/readiness.md)
+The fixed text says what Matura does whatever its settings, limits included; what a setting decides comes from the report.
+What you add with `--set` or by hand is yours to check. Re-run it after changing settings so the filled values stay true. See [the readiness guide](../guide/readiness.md)
 for every placeholder.

@@ -497,6 +497,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access/{id}", s.endSupportAccess) // {id}:end
 	s.handle(api, "GET /admin/v1/stats", s.stats)
 	s.handle(api, "GET /admin/v1/readiness", s.getReadiness)
+	s.handle(api, "GET /admin/v1/readiness/controls/{id}/tenants", s.listControlTenants)
 	s.handle(api, "GET /admin/v1/evidence", s.listEvidence)
 	s.handle(api, "POST /admin/v1/evidence", s.recordEvidence)
 	s.registerAssistant(api)
