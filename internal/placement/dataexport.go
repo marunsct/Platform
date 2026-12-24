@@ -29,12 +29,16 @@ func (zipEntry) Close() error { return nil }
 
 // ExportToZip writes the organisation's rows of the mapped tables, with the registered export login, as a zip of one
 // file per table and a manifest.json (ADR 0012 §4.9). Nothing is stored: the caller sends w's content to the person
-// who asked, and drops it when an error comes back. maxBytes zero means datamap.DefaultExportMaxBytes.
+// who asked, and drops it when an error comes back. maxBytes zero means datamap.DefaultExportMaxBytes. sample are other
+// live organisations of the app, for the proof that the login reads the tables (datamap.ExportUnprovenError without).
 //
 // The statements are written by internal/datamap; this function only connects (as the registered login, with every
-// address checked as for a count) and looks at the login's powers again, as every job does.
-func ExportToZip(ctx context.Context, t store.ExportTarget, tenant uuid.UUID, maxBytes int64, w io.Writer) (
-	datamap.ExportManifest, error) {
+// address checked as for a count) and looks at the approval and the login's powers again, as every job does.
+func ExportToZip(ctx context.Context, t store.ExportTarget, tenant uuid.UUID, sample []uuid.UUID, maxBytes int64,
+	w io.Writer) (datamap.ExportManifest, error) {
+	if t.ApprovedHash == "" {
+		return datamap.ExportManifest{}, store.ErrExportUnapproved
+	}
 	ctx, cancel := context.WithTimeout(ctx, DefaultExportTimeout)
 	defer cancel()
 	conn, err := connectDataAs(ctx, t.Access, "matura export")
@@ -45,6 +49,9 @@ func ExportToZip(ctx context.Context, t store.ExportTarget, tenant uuid.UUID, ma
 	plan, err := datamap.Compile(ctx, conn, t.Map, datamap.LoginExport)
 	if err != nil {
 		return datamap.ExportManifest{}, errors.Join(ErrExportLogin, err)
+	}
+	if plan.Hash != t.ApprovedHash {
+		return datamap.ExportManifest{}, store.ErrExportMapChanged
 	}
 	plan.App, plan.Service = t.App.Slug, t.Access.Service
 	if plan.Who.Superuser || plan.Who.BypassRLS || len(loginPowers(ctx, conn, plan, store.DataLoginExport)) > 0 {
@@ -59,10 +66,18 @@ func ExportToZip(ctx context.Context, t store.ExportTarget, tenant uuid.UUID, ma
 		f, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Now().UTC()})
 		return zipEntry{f}, err
 	}
-	man, err := plan.Export(ctx, conn, tenant, datamap.ExportOptions{Options: datamap.Options{Runner: "matura"},
-		MaxBytes: maxBytes}, sink)
+	man, err := plan.Export(ctx, conn, tenant, datamap.ExportOptions{Options: datamap.Options{Runner: "matura",
+		Sample: sample}, MaxBytes: maxBytes}, sink)
 	if err != nil {
 		return man, err
+	}
+	if man.Empty && t.OwnStorage {
+		// the rows of an organisation with storage of its own may be where this login does not look
+		none := &datamap.ExportUnprovenError{}
+		for _, et := range man.Tables {
+			none.Tables = append(none.Tables, et.Table)
+		}
+		return man, none
 	}
 	return man, zw.Close()
 }

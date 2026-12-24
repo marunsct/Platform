@@ -352,8 +352,13 @@ func TestAssistantSettingsAPI(t *testing.T) {
 	}
 
 	// the connection test: the stored configuration, then a candidate, without a body or the model's words
-	box.set(fake.New(call(prov.ProbeTool, map[string]any{"ok": true}), say("secret model words")))
+	probed := fake.New(call(prov.ProbeTool, map[string]any{"ok": true}), say("secret model words"))
+	box.set(probed)
 	res := op.must(http.StatusOK, "POST", "/admin/v1/assistant:test", nil)
+	// with the tools of the configured level, so that a server that refuses one fails the test
+	if tools := probed.Requests()[0].Tools; len(tools) < 2 || tools[0].Name != "search_docs" || tools[len(tools)-1].Name != prov.ProbeTool {
+		t.Fatalf("the test sent the tools %+v", tools)
+	}
 	if res["reachable"] != true || res["ok"] != true || res["tool_calling"] != true {
 		t.Fatalf("test: %v", res)
 	}
@@ -623,7 +628,8 @@ func TestAssistantConfirmation(t *testing.T) {
 		t.Fatal("a member's proposal of an admin change ran")
 	}
 
-	// a batch of change proposals of one turn
+	// a batch of change proposals of one turn, in a conversation that has read nothing of the organisation's
+	conv = e.conversation(e.owner)
 	e.model.set(fake.New(prov.Reply{ToolCalls: []prov.ToolCall{
 		{ID: "1", Name: "create_workspace", Input: json.RawMessage(`{"name":"North","reason":"r"}`)},
 		{ID: "2", Name: "create_workspace", Input: json.RawMessage(`{"name":"South","reason":"r"}`)}}}, say("Two cards.")))

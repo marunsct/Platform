@@ -146,6 +146,24 @@ planted in a name or a description cannot slip through unnoticed.
 A confirmed change is the same API call the portal makes and writes the same audit event, with the person as the
 actor, marked **via assistant**. The audit log can be filtered on that mark.
 
+### What the assistant will not do after reading your data
+
+Once a conversation has read text written in the organisation (names, descriptions, audit data), maturad applies
+these rules until the conversation ends, whatever the model says:
+
+- **It proposes these only when the person named the target**: a sensitive change; one whose effect leaves the
+  organisation (an invitation, a destination for data, a sign-up link); and one that can give more access (an app
+  role, a role collection, a member's role, a group mapping, an agent, enabling an app). What counts is what the
+  person typed: the email address, the id, a name of two words or more, or a single name of at least five letters
+  that is not an everyday word. A clicked choice and the label of a question do not count.
+- **A change without a target** (the security policy, a setting) needs a request to change it in the person's own
+  message. A question about it is not one.
+- **A portal page is offered without values.** The person types them, and the button says why.
+- **Its cards are confirmed one by one**, never several with one press.
+
+In every conversation, a proposal needs its record: when the member, app or other record does not exist in the
+organisation, or cannot be looked up at that moment, no card is made.
+
 ## Task forms
 
 For the tasks it knows end to end, the assistant shows a form instead of asking question after question. maturad
@@ -179,7 +197,7 @@ is the server's, never the model's. Offered to owners and admins, at level `all`
 ## Limits
 
 Per person: 10 messages a minute and 200 a day, one answer at a time. Per answer: 12 tool calls, 3 proposals, 120
-seconds, 4,000 output tokens. Per installation: an optional daily token budget. All are settings of maturad:
+seconds, 4,000 output tokens. Input tokens include those the provider read from or wrote to its prompt cache. Per installation: an optional daily token budget. All are settings of maturad:
 [the table](kubernetes.md#the-in-product-assistant). Per organisation: the plan's `max_assistant_tokens_month`
 ([above](#which-organisations-get-it)). After three failures in a row the assistant says it is unavailable for a
 minute; the rest of the portal is not affected. The page's **Use today** shows messages, tool calls and tokens across
@@ -212,7 +230,8 @@ connection:
 
 ## When the connection test fails
 
-**Test connection** shows a title, one sentence of advice, the server's own short message and a code.
+**Test connection** sends the tools of the chosen level, as a real question does, so a server that refuses one of
+them fails the test. It shows a title, one sentence of advice, the server's own short message and a code.
 
 | Code | What to check |
 |---|---|

@@ -143,6 +143,24 @@ func (s *Server) revoked(ctx context.Context, p Principal) (bool, error) {
 	return false, nil
 }
 
+// revokedIn says whether the tenant revoked the person's tokens after the caller's was issued. A person's token is
+// good in every organisation of theirs, whichever it names, so the organisation's routes ask this besides revoked.
+func (s *Server) revokedIn(ctx context.Context, p Principal, tid uuid.UUID) (bool, error) {
+	if p.IssuedAt.IsZero() {
+		return false, nil
+	}
+	list, err := s.revocations.get(ctx, s.store.RecentRevocations)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range list {
+		if r.RevokesInTenant(p.UserID, tid, p.IssuedAt) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // revokeTokens records a revocation and makes this replica see it at once.
 // A revocation everywhere also forgets the organisations launches recorded for the ended session, or for every session
 // of the person (launch.go).
@@ -173,8 +191,8 @@ func (s *Server) appRevocations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(list), "window_seconds": int(s.store.RevocationRetention().Seconds())})
 }
 
-// POST /v1/tenants/{tid}/members/{uid}:revoke-tokens: owners and admins make every token of a member for this
-// tenant stop at once (their sessions elsewhere are not touched).
+// POST /v1/tenants/{tid}/members/{uid}:revoke-tokens: owners and admins make every token of a member stop at once
+// for this tenant (their sessions elsewhere are not touched).
 func (s *Server) revokeMemberTokens(w http.ResponseWriter, r *http.Request, tid, uid uuid.UUID) {
 	sc, me, err := s.tenantAccess(r, tid, true)
 	if err != nil {

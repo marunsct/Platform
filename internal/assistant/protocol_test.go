@@ -193,14 +193,15 @@ func TestAnswerTurn(t *testing.T) {
 			users = append(users, m)
 		}
 	}
-	want := "Member: Mia Member (" + miaID.String() + ")\nRole: Admin"
+	chosen := "Member: Mia Member (" + miaID.String() + ")\nRole: Admin"
+	want := chosen + "\nNote: typed below" // the header is the model's word: only the answer is stored as typed
 	if len(users) != 3 || users[1].Content != want || users[1].Origin != store.AssistantOriginChoice ||
-		users[2].Content != "Note: from today\nand tell them" || users[2].Origin != store.AssistantOriginTyped {
+		users[2].Content != "from today\nand tell them" || users[2].Origin != store.AssistantOriginTyped {
 		t.Fatalf("stored: %+v", users)
 	}
 	reqs := model.Requests()
 	last := reqs[len(reqs)-1].Messages
-	if got := last[len(last)-1].Text; got != want+"\nNote: from today\nand tell them" {
+	if got := last[len(last)-1].Text; got != chosen+"\nNote: from today\nand tell them" {
 		t.Fatalf("the model was sent %q", got)
 	}
 	// one turn, not two, against the conversation's limit

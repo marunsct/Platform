@@ -364,6 +364,9 @@ var (
 	// role collections: one a sign-up link may give, one that gives full access to an app
 	salesID = uuid.MustParse("0190a000-0000-7000-8000-0000000000c1")
 	keysID  = uuid.MustParse("0190a000-0000-7000-8000-0000000000c2")
+	// an agent, and a member's consent for it
+	botID     = uuid.MustParse("0190a000-0000-7000-8000-0000000000d1")
+	consentID = uuid.MustParse("0190a000-0000-7000-8000-0000000000d2")
 )
 
 func newFakeAPI(t *testing.T, tenant uuid.UUID, role string) *fakeAPI {
@@ -471,6 +474,11 @@ func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 				"items": []map[string]any{{"app": "notes", "role": "editor", "full_access": false}}},
 			{"id": keysID.String(), "tenant_id": f.tenant.String(), "name": "Full control", "description": "Everything in Notes",
 				"on_join": false, "items": []map[string]any{{"app": "notes", "role": "owner", "full_access": true}}}}}, false), nil
+	case "listAgents":
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"id": botID.String(), "name": "Report bot", "client_id": "agent-report"}}}, false), nil
+	case "listMyConsents", "listAgentConsents":
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"id": consentID.String(), "agent_id": botID.String(),
+			"user_id": miaID.String(), "agent_name": "Report bot"}}}, false), nil
 	case "removeMember", "updateMember", "putSecurityPolicy", "enableTenantApp", "createGrant", "revokeGrant", "assignRoleCollection":
 		if !admin {
 			return forbidden(), nil

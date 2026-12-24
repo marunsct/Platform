@@ -14,6 +14,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Update the SDKs of your apps first, then maturad.** SDKs from before this release cannot read large snapshots
   (they do not page) and compare problem types as the earlier URIs (see lists, snapshots and problem types
   below).
+- **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
+  map: until an operator approves it, the answer is 409 `export-unapproved`
+  ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
 - **Migration 0105** (erasing a person inside apps: two nullable columns on `data_run`, `subject_id` and
   `next_attempt_at`, and two partial indexes) runs after the others and breaks nothing. **Maps that mark person
   columns now erase.** A `person` mark was stored and did nothing; after the upgrade, erasing a person erases their
@@ -474,6 +477,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **SDKs:** TypeScript and Python gain `poll`; Python keeps the last good signing keys through a JWKS outage and
   refetches at most every `jwks_refetch_min_seconds`; TypeScript times out the JWKS fetch (`jwksTimeoutSeconds`);
   revocation stays per process and fail-open, bounded by the access-token lifetime (5 minutes in the shipped realm).
+- **An app data export without rows is JSON, not a zip:** `{"format", "empty": true, "detail", "manifest"}`. Exports that
+  are refused for the map or fail are in the organisation's audit log as `app.data.export_refused`.
+- `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
+  the tables.
 
 ### Security
 
@@ -499,6 +506,22 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   hold's back-off; overriding a hold and the login's connection test were open to a broad token scope; a large
   database was scanned in full every hour within a fixed minute; the password fingerprint of a check login went to the
   audit log; identifiers could hold invisible format characters.
+- **`GET /v1/apps` answers by who asks.** Operators get every app with its whole manifest. Anyone else gets the apps
+  that organisations they are an active member of have enabled or turned off, with the public part of the manifest
+  (names, roles, permissions, launch, `owner_role`, `default_role`, `tenancy.workspace_scoped`, `integration.profile`)
+  and an empty `client_id`; an agent's token gets those of its organisation. Owners and admins also get the names of
+  the other apps, to enable them. `GET /v1/apps/{app}/roles` answers 404 for apps no organisation of the caller's has
+  or had, and the portal's Roles page lists only those the organisation has or had.
+- **A sign-up link gives no full access through "everyone who joins" collections.** One that holds an app's owner role
+  or a role with every permission is left out of such a join and audited; while a link works, such a collection cannot
+  be made or changed to be given to everyone who joins, and while there is one no link can be made (422). The same
+  holds for the default roles of a link with `grant_defaults`. Other ways of joining give them as before.
+- **An organisation's revocation of a member's tokens covers all its routes:** `/v1/tenants/{tid}…` and `/v1/portal/{org}` refuse the member's
+  older tokens whichever organisation they name (401 `token-revoked`). `/v1/me` and other organisations take them.
+- **Apps get profile changes of members only.** `matura.user.*` events and a snapshot's `users` leave out people who
+  left the organisation; `matura.user.deleted` still reaches the apps of organisations they left. When someone comes
+  back, `matura.user.updated` follows `matura.membership.added` with their profile as it is.
+- The audit event `app.data_login.tested` no longer carries the password's fingerprint. Events already stored keep it.
 - Erasure left a person's SCIM records (userName, externalId, addresses, names, enterprise attributes) and group
   memberships behind, and the audit log still showed their userName and externalId. Both are removed, also for people
   erased before this release (migration 0099).
@@ -526,6 +549,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   proposal in a turn that had read organisation-written text. Injected text could thus get past that check with one
   click (the card's warning and confirmation still held). maturad now records whether a message was typed or a
   choice, recognising choices from those it stored with the question, and only typed text counts (migration 0090).
+- **The assistant after it has read the organisation's data** offers portal pages without values, proposes changes
+  that can give more access only for a target the person named, takes only whole words, addresses, ids and
+  distinctive names as naming one, never the label of its own question, needs a request to change a setting rather
+  than a question about it, and has its cards confirmed one by one
+  ([assistant guide](docs/guide/assistant.md#what-the-assistant-will-not-do-after-reading-your-data)).
+- The assistant makes no card for a record that does not exist in the organisation or cannot be looked up.
 - SCIM answers no longer pass on what Keycloak said; it goes to the operator's log.
 - Erasing a person whose Keycloak account could not be deleted at that moment left the account there for good: the
   deletion is now queued and retried until it succeeds (migration 0068), also for accounts maturad made and could not
@@ -563,9 +592,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The Helm chart's ingress published `/internal/v1`, Keycloak's API into maturad, protected by its bearer token
   alone. It now has a listener and Service of its own that no ingress reaches, opened to Keycloak only.
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
+- An app data export now needs the approved data map, as deletion does, and is refused when Matura cannot show that the
+  export login reads the organisation's rows.
 
 ### Fixed
 
+- The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
+  limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
+  refuses them fails the test.
+- With Anthropic, the assistant's input tokens include those read from and written to the prompt cache, so plan
+  limits and the daily budget count the same thing for every provider. Recorded use rises accordingly.
+- `DELETE /v1/tenants/{tid}/grants/{id}` refuses a grant a directory group's mapping made (409), as revoking several
+  does. A role cannot be granted to a member while they are being removed. Ending one's own session can be asked again
+  when storing its revocation failed.
 - **`TestInvitationsPaged` failed now and then** because it compared the invitations' `created_at` as strings, and
   times are written with trailing zeros left off (`…05.123Z` is earlier than `…05.1231Z` but sorts after it). The list
   itself was already in a fixed order (created time, then id, newest first, in the query and in the cursor); the test now
@@ -669,6 +708,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - maturad's connection pool now has room beside the background leaders. Each leader holds a connection for as long
   as it leads, and pgx's default of max(4, CPUs) left none for requests on a small machine: sign-in hung on the MFA
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
+- An app data export asks the app's database for a row's size first and never loads a row larger than what is left of the
+  size cap.
+- `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
+- The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
+  as a login's purpose, and says what Matura does with the delete login.
 
 ### Added
 

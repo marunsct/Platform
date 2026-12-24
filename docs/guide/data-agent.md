@@ -64,7 +64,8 @@ matura data grants --manifest manifest.json --purpose delete --role matura_agent
 The statements it prints give the role `SELECT` on the key columns of the mapped tables and on the columns that name the
 app's folders (`files[].column`), `DELETE` on the mapped tables, and `DELETE` on Matura's contract tables when they are
 there. Run them yourself as the owner of the tables, set the password, and put the address in `DATABASE_URL` (or a file
-named by `--database-url-file`). The agent cannot update, insert, truncate or drop anything. Keep row-level security on:
+named by `--database-url-file`). The agent cannot insert, truncate or drop anything; it can update, and read, only the
+columns a `person.clear` list names ([section 18.4](data-map.md#184-the-delete-login)). Keep row-level security on:
 the map's `session` settings are set in every transaction, so the database refuses another organisation's rows even if the
 map names a wrong column.
 

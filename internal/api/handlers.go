@@ -615,7 +615,28 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 
 // --- apps ---------------------------------------------------------------------------------------------------------
 
+// appsOf are the apps a caller who is not an operator sees: those the organisations they belong to have or had, for an
+// owner or admin also the names of the others, and for an agent's token, its own or one delegated to it, those of the
+// organisation it was issued for alone (§20.3).
+func (s *Server) appsOf(r *http.Request, p Principal) ([]store.PublicApp, error) {
+	var in *uuid.UUID
+	if !p.isPerson() {
+		in = &p.TokenTenant
+	}
+	return s.store.ListAppsFor(r.Context(), p.UserID, in)
+}
+
+// listApps lists every app, whole, to operators, and to anyone else the public part of those appsOf gives.
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
+	if p := principalFrom(r.Context()); !p.Operator {
+		apps, err := s.appsOf(r, p)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(apps)})
+		return
+	}
 	apps, err := s.store.ListApps(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -833,7 +854,18 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request) {
 
 // --- app roles (ADR 0008) ----------------------------------------------------------------------------------------
 
+// listRoles lists an app's roles; an app no organisation of the caller's has or had is answered like a missing one.
 func (s *Server) listRoles(w http.ResponseWriter, r *http.Request) {
+	if p := principalFrom(r.Context()); !p.Operator {
+		apps, err := s.appsOf(r, p)
+		if err == nil && !slices.ContainsFunc(apps, func(a store.PublicApp) bool { return a.Used && a.Slug == r.PathValue("slug") }) {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	out, err := s.store.ListRoles(r.Context(), r.PathValue("slug"))
 	if err != nil {
 		s.fail(w, r, err)

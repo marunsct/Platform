@@ -275,12 +275,13 @@ export function Conversation({
     );
   };
 
-  /** The changes of one answer that may be confirmed with one press, listed after the last of them. */
+  /** The changes of one answer that may be confirmed with one press, listed after the last of them. A change proposed
+   * after the conversation read the organisation's data is confirmed on its own card (the server refuses it in a batch). */
   const batch = (item: Item): ReactNode => {
     if (item.kind !== "action" || inForm(item)) return null;
     const open = items.filter(
       (i): i is Extract<Item, { kind: "action" }> =>
-        i.kind === "action" && !inForm(i) && i.action.turn_seq === item.action.turn_seq && i.action.class === "change" && i.action.state === "proposed" && Date.parse(i.action.expires_at) > Date.now(),
+        i.kind === "action" && !inForm(i) && i.action.turn_seq === item.action.turn_seq && i.action.class === "change" && !i.action.card.tainted && i.action.state === "proposed" && Date.parse(i.action.expires_at) > Date.now(),
     );
     if (open.length < 2 || open.at(-1) !== item) return null;
     const some = open.slice(0, 10);

@@ -415,7 +415,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 |---|---|
 | `matura.tenant.created`, `.updated`, `.suspended`, `.reactivated`, `.deleting`, `.deleted` | tenant lifecycle; a tenant waiting out its deletion grace period arrives as `suspended` with `purge_after` set (it can still be restored: keep its data until `.deleting`) |
 | `matura.workspace.created`, `.updated`, `.archived`, `.deleted` | workspaces |
-| `matura.user.created`, `.updated`, `.deactivated`, `.deleted` | profile changes (sent to every app the user's tenants use) |
+| `matura.user.created`, `.updated`, `.deactivated`, `.deleted` | profile changes (sent to every app that a tenant the user is a member of uses; `.deleted` also to the apps of tenants the user has left, so that they erase the person). After the `matura.membership.added` of a person who comes back, `.updated` brings their profile as it is, with the version it has |
 | `matura.membership.added`, `.updated`, `.removed` | members |
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
 | `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |
@@ -494,7 +494,7 @@ current state for bootstrap. Each item carries `sequence`, its position in the f
 (every live role, on every page), the ids of the tenants that have the app enabled (`tenants`) and the tenants that had
 it and turned it off, or are being or were deleted (`tenants_left`: each tenant's row with `app_status` and
 `app_version`, as they are now). With `tenant` it is that tenant and its workspaces, memberships, users, grants and
-placement, in that order; a tenant that turned the app off answers its row only, with `app_status: "disabled"`, and one
+placement, in that order (`users` leaves out people who left; their memberships, `removed`, are there); a tenant that turned the app off answers its row only, with `app_status: "disabled"`, and one
 that never had the app answers 404. `limit` (at most 5,000) rows come per page and `next_page` continues it, passed
 back as `page`; apply each page as it comes, in a transaction of its own, and continue the feed from the `cursor` of
 the index's first page. Without `limit` the whole snapshot comes in one answer, or `422 too-many-rows` when it holds

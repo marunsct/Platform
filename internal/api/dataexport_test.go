@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/ids"
 )
@@ -123,6 +124,12 @@ GRANT SELECT (id, notebook_id, title) ON note TO `+role+`;`); err != nil {
 		t.Fatalf("test: %v", res)
 	}
 
+	// tested, and nobody approved the map
+	if code, out := alice.do("POST", exportPath, nil); code != http.StatusConflict || problemType(out) != "export-unapproved" {
+		t.Fatalf("a map nobody approved: %d %v", code, out)
+	}
+	approveMap(op, "xnotes")
+
 	get := func(c client, path string) (int, string, []byte) {
 		code, typ, body := rawBody(t, c, "POST", path)
 		return code, typ, []byte(body)
@@ -200,6 +207,7 @@ GRANT SELECT (id, notebook_id, title) ON note TO `+role+`;`); err != nil {
 		t.Fatal(err)
 	}
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/xnotes", exportManifestOf(true))
+	approveMap(op, "xnotes")
 	_, _, body = get(alice, exportPath)
 	zr, _ = zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	for _, f := range zr.File {
@@ -215,4 +223,211 @@ GRANT SELECT (id, notebook_id, title) ON note TO `+role+`;`); err != nil {
 func toJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// approveMap approves the app's map of the service main as it is now.
+func approveMap(op client, app string) {
+	op.t.Helper()
+	data := op.must(http.StatusOK, "GET", "/admin/v1/apps/"+app+"/data", nil)
+	hash := data["services"].([]any)[0].(map[string]any)["hash"].(string)
+	op.must(http.StatusOK, "POST", "/admin/v1/apps/"+app+"/data/main:approve", map[string]any{"map_hash": hash})
+}
+
+// exportWorld is an app with a database of its own that holds rows of two organisations, and a third that uses the
+// app and has none. The export login is registered, tested and may read everything; no map is approved.
+type exportWorld struct {
+	op, alice, bob, carol client
+	acme, globex, empty   string
+	app                   *pgx.Conn // the app's own database
+	matura                *pgxpool.Pool
+	manifest              map[string]any
+}
+
+// mp is the map in the manifest, for a test to change.
+func (w *exportWorld) mp() map[string]any {
+	return w.manifest["data"].(map[string]any)["services"].(map[string]any)["main"].(map[string]any)
+}
+
+func (w *exportWorld) apply() {
+	w.op.t.Helper()
+	w.op.must(http.StatusOK, "PUT", "/admin/v1/apps/xnotes", w.manifest)
+}
+
+func newExportWorld(t *testing.T) *exportWorld {
+	t.Helper()
+	admin := os.Getenv("MATURA_TEST_DATABASE_URL")
+	if admin == "" {
+		t.Skip("MATURA_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	srv, _, _, pool := setupPool(t)
+	w := &exportWorld{matura: pool, op: client{t: t, srv: srv, user: ids.New(), op: true}, alice: client{t: t, srv: srv, user: ids.New()},
+		bob: client{t: t, srv: srv, user: ids.New()}, carol: client{t: t, srv: srv, user: ids.New()}}
+	w.manifest = exportManifestOf(false)
+	w.mp()["tables"] = []map[string]any{{"name": "notebook", "column": "org_id"}}
+	w.apply()
+	for _, o := range []struct {
+		c    client
+		slug string
+		id   *string
+	}{{w.alice, "acme", &w.acme}, {w.bob, "globex", &w.globex}, {w.carol, "initech", &w.empty}} {
+		*o.id = o.c.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": o.slug, "name": o.slug})["id"].(string)
+		o.c.must(http.StatusOK, "PUT", "/v1/tenants/"+*o.id+"/apps/xnotes", nil)
+	}
+	su, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { su.Close(context.Background()) })
+	db := "api_export_" + strings.ReplaceAll(ids.New().String(), "-", "")[:10]
+	if _, err := su.Exec(ctx, "CREATE DATABASE "+db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = su.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db+" WITH (FORCE)")
+		_, _ = su.Exec(context.Background(), "DROP ROLE IF EXISTS "+db)
+	})
+	u, _ := url.Parse(admin)
+	u.Path = "/" + db
+	if w.app, err = pgx.Connect(ctx, u.String()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.app.Close(context.Background()) })
+	if _, err := w.app.Exec(ctx, `
+CREATE TABLE settings (k text);
+CREATE TABLE notebook (id uuid PRIMARY KEY, org_id uuid NOT NULL, assigned_org uuid NOT NULL, title text);
+CREATE INDEX notebook_org ON notebook (org_id);
+CREATE INDEX notebook_assigned ON notebook (assigned_org);
+INSERT INTO notebook SELECT gen_random_uuid(), '`+w.acme+`', '`+w.acme+`', 'of acme' FROM generate_series(1, 3);
+INSERT INTO notebook SELECT gen_random_uuid(), '`+w.globex+`', '`+w.acme+`', 'of globex' FROM generate_series(1, 4);
+CREATE ROLE `+db+` LOGIN PASSWORD 'export-pw' NOSUPERUSER NOBYPASSRLS NOINHERIT;
+GRANT USAGE ON SCHEMA public TO `+db+`;
+GRANT SELECT ON notebook TO `+db+`;`); err != nil {
+		t.Fatal(err)
+	}
+	port := 5432
+	if p := u.Port(); p != "" {
+		port, _ = strconv.Atoi(p)
+	}
+	path := "/admin/v1/apps/xnotes/data/main/logins/export"
+	w.op.must(http.StatusOK, "PUT", path, map[string]any{"host": u.Hostname(), "port": port, "database": db,
+		"username": db, "password": "export-pw", "sslmode": "disable"})
+	if res := w.op.must(http.StatusOK, "POST", path+"/test", nil); res["result"].(map[string]any)["ok"] != true {
+		t.Fatalf("test: %v", res)
+	}
+	return w
+}
+
+// export asks for an organisation's export by its own route.
+func (w *exportWorld) export(c client, tid string) (int, http.Header, []byte) {
+	return c.raw("POST", "/v1/tenants/"+tid+"/apps/xnotes/data-export", nil)
+}
+
+// refused checks that a call answered the problem and nothing else, and that the organisation's log says so.
+func (w *exportWorld) refused(c client, tid, name string, status int, code string) {
+	w.op.t.Helper()
+	got, head, body := w.export(c, tid)
+	if got != status || !strings.Contains(string(body), code) || bytes.Contains(body, []byte("PK")) ||
+		!strings.HasPrefix(head.Get("Content-Type"), "application/problem+json") {
+		w.op.t.Fatalf("%s: %d %v %q, want %d %s", name, got, head, body, status, code)
+	}
+	log := toJSON(c.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/audit", nil))
+	if !strings.Contains(log, "app.data.export_refused") || !strings.Contains(log, `"`+code+`"`) {
+		w.op.t.Errorf("%s: the log does not have the refusal: %s", name, log)
+	}
+}
+
+// TestDataExportNeedsTheApprovedMap: the map says whose rows are whose, so an export reads by no map but the one an
+// operator approved, on the organisation's route and on the operator's.
+func TestDataExportNeedsTheApprovedMap(t *testing.T) {
+	w := newExportWorld(t)
+	adminPath := "/admin/v1/tenants/" + w.acme + "/apps/xnotes/data-export"
+	w.refused(w.alice, w.acme, "never approved", http.StatusConflict, "export-unapproved")
+	approveMap(w.op, "xnotes")
+	if code, head, _ := w.export(w.alice, w.acme); code != http.StatusOK || head.Get("Content-Type") != "application/zip" {
+		t.Fatalf("approved: %d %v", code, head)
+	}
+
+	// a map with another column, which names acme on globex's rows
+	w.mp()["tables"] = []map[string]any{{"name": "notebook", "column": "assigned_org"}}
+	w.apply()
+	w.refused(w.alice, w.acme, "changed", http.StatusConflict, "export-unapproved")
+	if code, _, body := w.op.raw("POST", adminPath, nil); code != http.StatusConflict || !strings.Contains(string(body), "export-unapproved") {
+		t.Fatalf("changed, the operator's route: %d %s", code, body)
+	}
+
+	w.mp()["tables"] = []map[string]any{{"name": "notebook", "column": "org_id"}}
+	w.apply()
+	approveMap(w.op, "xnotes")
+	if code, head, _ := w.export(w.alice, w.acme); code != http.StatusOK || head.Get("Content-Type") != "application/zip" {
+		t.Fatalf("approved again: %d %v", code, head)
+	}
+	if code, _, _ := w.op.raw("POST", adminPath, nil); code != http.StatusOK {
+		t.Fatalf("approved again, the operator's route: %d", code)
+	}
+}
+
+// TestDataExportUnproven: policies that hide the rows from the login end the export; they are not "no rows".
+func TestDataExportUnproven(t *testing.T) {
+	w := newExportWorld(t)
+	approveMap(w.op, "xnotes")
+	if _, err := w.app.Exec(context.Background(), `
+ALTER TABLE notebook ENABLE ROW LEVEL SECURITY; ALTER TABLE notebook FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON notebook USING (org_id = nullif(current_setting('app.tenant', true), '')::uuid);`); err != nil {
+		t.Fatal(err)
+	}
+	w.refused(w.alice, w.acme, "hidden rows", http.StatusBadGateway, "export-unproven")
+	log := toJSON(w.alice.must(http.StatusOK, "GET", "/v1/tenants/"+w.acme+"/audit", nil))
+	if strings.Contains(log, "app.data.exported") {
+		t.Error("the log says the data was exported")
+	}
+}
+
+// TestDataExportEmpty: an organisation with no rows is told so, in JSON; one whose rows are kept in storage of its own
+// is not, because the registered login may not reach them.
+func TestDataExportEmpty(t *testing.T) {
+	w := newExportWorld(t)
+	approveMap(w.op, "xnotes")
+	code, head, body := w.export(w.carol, w.empty)
+	var out struct {
+		Format, Detail string
+		Empty          bool
+		Manifest       struct {
+			Empty  bool
+			Totals struct{ Rows int }
+		}
+	}
+	if err := json.Unmarshal(body, &out); err != nil || code != http.StatusOK || !out.Empty || !out.Manifest.Empty ||
+		out.Format != "matura.app-export/v1" || !strings.HasPrefix(head.Get("Content-Type"), "application/json") ||
+		head.Get("Cache-Control") != "no-store" {
+		t.Fatalf("empty: %d %v %s %v", code, head, body, err)
+	}
+	if s := string(body); strings.Contains(s, w.acme) || strings.Contains(s, w.globex) {
+		t.Errorf("the answer names another organisation: %s", s)
+	}
+	if log := toJSON(w.carol.must(http.StatusOK, "GET", "/v1/tenants/"+w.empty+"/audit", nil)); !strings.Contains(log, "app.data.exported") {
+		t.Errorf("the log does not have the export: %s", log)
+	}
+
+	execAsOperator(t, w.matura, `UPDATE binding SET mode = 'database' WHERE tenant_id = $1`, w.empty)
+	w.refused(w.carol, w.empty, "storage of its own", http.StatusBadGateway, "export-unproven")
+}
+
+// TestDataExportChunkedEmptyBody: a client that streams sends no length, even for nothing.
+func TestDataExportChunkedEmptyBody(t *testing.T) {
+	w := newExportWorld(t)
+	approveMap(w.op, "xnotes")
+	req, _ := http.NewRequest("POST", w.alice.srv.URL+"/v1/tenants/"+w.acme+"/apps/xnotes/data-export", io.MultiReader())
+	req.Header.Set("X-Matura-Dev-User", w.alice.user.String())
+	req.Header.Set("X-Matura-Dev-Email", w.alice.user.String()[24:]+"@example.test")
+	req.ContentLength = -1
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(res.Body)
+		t.Errorf("data-export with an empty chunked body: %d %s", res.StatusCode, b)
+	}
 }

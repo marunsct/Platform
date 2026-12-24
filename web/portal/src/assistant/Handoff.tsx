@@ -5,6 +5,7 @@ import { ExternalLink } from "lucide-react";
 import { portalPath, webAddress } from "./links";
 import type { Handoff as Said } from "./types";
 import { prefill, type PrefillKind } from "../lib/prefill";
+import { InlineAlert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { CopyField } from "../ui/Copy";
@@ -30,7 +31,10 @@ const human = (name: string) => {
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-export function Handoff({ handoff: h, tid, go }: { handoff: Said; tid: string; go: (path: string, search?: object) => void }) {
+/** tainted: the conversation read the organisation's data, so the server sent no values. */
+type Props = Said & { tainted?: boolean };
+
+export function Handoff({ handoff: h, tid, go }: { handoff: Props; tid: string; go: (path: string, search?: object) => void }) {
   // a page address with something left to fill in leads to the list above it
   const path = h.kind === "page" ? portalPath((h.page ?? "").replace(/\/\$.*$/, ""), tid) : null;
   const fields = h.fields ?? {};
@@ -42,6 +46,11 @@ export function Handoff({ handoff: h, tid, go }: { handoff: Said; tid: string; g
     <Card role="group" aria-label={`Done on a page: ${h.label}`} className="flex flex-col items-start gap-2 p-3">
       <p className="text-caption font-medium text-fg-muted">Done on a page</p>
       {h.why ? <p>{WHY[h.why]}</p> : null}
+      {h.tainted ? (
+        <InlineAlert tone="warning">
+          This suggestion came after reading content from your organisation's data, so nothing is filled in for you. Check that it is what you asked for.
+        </InlineAlert>
+      ) : null}
       {path ? (
         <Button size="sm" variant="primary" onClick={() => go(path, open ? { ...open, ...filled?.values } : undefined)}>
           Open {h.label}

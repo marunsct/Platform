@@ -62,8 +62,8 @@ func (s *Service) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResul
 }
 
 // ConfirmBatch executes several change proposals of one turn together, with one press (§5.3): at most MaxBatch,
-// all of class change, all of one turn of one conversation, and all still waiting. Sensitive proposals are always
-// confirmed one by one. The results are in the order of ids; one that fails does not stop the others.
+// all of class change, all of one turn of one conversation, and all still waiting. Sensitive proposals, and those
+// of a tainted turn, are always confirmed one by one. The results are in the order of ids; one that fails does not stop the others.
 func (s *Service) ConfirmBatch(ctx context.Context, p Principal, ids []uuid.UUID, d Dispatcher) ([]ConfirmResult, error) {
 	st, err := s.require(ctx, p)
 	if err != nil {
@@ -89,6 +89,10 @@ func (s *Service) ConfirmBatch(ctx context.Context, p Principal, ids []uuid.UUID
 		}
 		if a.Class != "change" {
 			return nil, problem(http.StatusBadRequest, CodeNotBatchable, "sensitive proposals are confirmed one by one")
+		}
+		if a.Tainted {
+			return nil, problem(http.StatusBadRequest, CodeNotBatchable,
+				"proposals made after reading your organisation's data are confirmed one by one")
 		}
 		if turn >= 0 && (a.ConversationID != conv || a.TurnSeq != turn) {
 			return nil, problem(http.StatusBadRequest, CodeNotBatchable, "only the proposals of one turn are confirmed together")

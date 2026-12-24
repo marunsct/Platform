@@ -3,7 +3,7 @@
 // Package anthropic talks to Anthropic's Messages API through the official Go SDK (owner decision A4; the SDK is
 // Apache-2.0, which docs/adr/0002 allows). It follows the current API: it always streams; it sends no sampling
 // parameters and no thinking budget (current models think adaptively, and effort sets how deep); tool choice is
-// auto, with strict tool schemas; all tool results of one model message go back in one user message; within a turn
+// auto, with strict tool schemas (the first maxStrictTools of a request); all tool results of one model message go back in one user message; within a turn
 // the model's content blocks, thinking blocks included, are passed back unchanged; a refusal is a normal outcome;
 // the cache marker sits on the fixed prefix (tools and instructions), with everything that varies after it; and the
 // server-side refusal fallback is on with Anthropic's own endpoint.
@@ -48,14 +48,19 @@ func New(cfg provider.Config, hc *http.Client) *Client {
 	)}
 }
 
-// tool turns a provider tool into a strict SDK tool. The schema's properties and required list go in their fields,
+// maxStrictTools is how many strict tools one request may have for Claude 5.5 and earlier (later models take more).
+// Tools that are not strict do not count; the orchestrator checks every tool's input itself either way.
+const maxStrictTools = 20
+
+// tool turns a provider tool into an SDK tool. The schema's properties and required list go in their fields,
 // and every other keyword (additionalProperties first of all) in the extra fields.
-func tool(t provider.Tool) (anthropic.BetaToolUnionParam, error) {
+func tool(t provider.Tool, strict bool) (anthropic.BetaToolUnionParam, error) {
 	var schema map[string]any
 	if len(t.Schema) > 0 {
 		if err := json.Unmarshal(t.Schema, &schema); err != nil {
 			return anthropic.BetaToolUnionParam{}, err
 		}
+		normalise(schema)
 	}
 	in := anthropic.BetaToolInputSchemaParam{Properties: schema["properties"], ExtraFields: map[string]any{}}
 	if req, ok := schema["required"].([]any); ok {
@@ -73,7 +78,10 @@ func tool(t provider.Tool) (anthropic.BetaToolUnionParam, error) {
 	if in.Properties == nil {
 		in.Properties = map[string]any{}
 	}
-	p := anthropic.BetaToolParam{Name: t.Name, InputSchema: in, Strict: anthropic.Bool(true)}
+	p := anthropic.BetaToolParam{Name: t.Name, InputSchema: in}
+	if strict {
+		p.Strict = anthropic.Bool(true)
+	}
 	if t.Description != "" {
 		p.Description = anthropic.String(t.Description)
 	}
@@ -87,8 +95,8 @@ func (c *Client) params(req provider.Request) (anthropic.BetaMessageNewParams, e
 		max = c.cfg.MaxOutputTokens
 	}
 	p := anthropic.BetaMessageNewParams{Model: anthropic.Model(c.cfg.Model), MaxTokens: int64(max)}
-	for _, t := range req.Tools {
-		u, err := tool(t)
+	for i, t := range req.Tools {
+		u, err := tool(t, i < maxStrictTools)
 		if err != nil {
 			return p, err
 		}
@@ -241,8 +249,10 @@ func (st *stream) finish() {
 		stop = provider.StopRefusal
 	}
 	u := st.acc.Usage
+	// Anthropic counts the input read from and written to the cache apart; InputTokens is all of it, as with OpenAI
 	st.queue = append(st.queue, provider.Event{Kind: provider.EventDone, Stop: stop, Message: msg,
-		Model: string(st.acc.Model), Usage: provider.Usage{InputTokens: int(u.InputTokens), OutputTokens: int(u.OutputTokens),
+		Model: string(st.acc.Model), Usage: provider.Usage{
+			InputTokens: int(u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens), OutputTokens: int(u.OutputTokens),
 			CacheReadTokens: int(u.CacheReadInputTokens), CacheWriteTokens: int(u.CacheCreationInputTokens)}})
 }
 

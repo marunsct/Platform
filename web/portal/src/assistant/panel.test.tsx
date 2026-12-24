@@ -736,6 +736,18 @@ describe("proposed changes", () => {
     expect(bodies).toEqual([{ ids: ["w1", "w2"] }]);
   });
 
+  it("proposed after reading the organisation's data are confirmed one by one", async () => {
+    const list = ["t1", "t2"].map((id) => {
+      const a = action(id);
+      return { ...a, card: { ...a.card, tainted: true } };
+    });
+    const view = await openPanel(proposing(list));
+    ask(view.box, "Create the workspaces it names");
+    await screen.findByRole("group", { name: /t2$/ });
+    expect(screen.getAllByRole("button", { name: "Confirm" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Confirm all/ })).toBeNull();
+  });
+
   it("expire", async () => {
     const view = await openPanel(proposing([action("e1", { expires_at: new Date(Date.now() + 50).toISOString() })]));
     ask(view.box, "Create a workspace");

@@ -250,6 +250,43 @@ func checkSignupRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles 
 	return nil
 }
 
+// checkSignupJoinRules refuses a sign-up link while what everyone who joins by it would get, besides what it names,
+// holds full access: a collection given to everyone who joins, or with grant_defaults an app's default role.
+func checkSignupJoinRules(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in NewSignupLink) error {
+	var name string
+	err := tx.QueryRow(ctx, `SELECT c.name FROM role_collection c WHERE c.tenant_id = $1 AND c.on_join
+		AND `+collectionFullAccess+` ORDER BY lower(c.name) LIMIT 1`, tenantID).Scan(&name)
+	if err == nil {
+		return invalid("the role collection %q is given to everyone who joins and holds an app's owner role or a role "+
+			"that holds every permission, which a sign-up link cannot give; stop giving it to everyone who joins, or "+
+			"take the role out of it, then make the link", name)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !in.GrantDefaults {
+		return nil
+	}
+	named := []string{}
+	for _, r := range in.AppRoles {
+		named = append(named, r.App)
+	}
+	var app, role string
+	err = tx.QueryRow(ctx, `SELECT a.slug, r.name FROM tenant_app ta
+		JOIN app a ON a.id = ta.app_id AND a.status = 'active'
+		JOIN app_role r ON r.app_id = a.id AND r.is_default
+		WHERE ta.tenant_id = $1 AND ta.status = 'enabled' AND NOT a.slug = ANY($2) AND `+roleFullAccess+`
+		ORDER BY a.slug LIMIT 1`, tenantID, named).Scan(&app, &role)
+	if err == nil {
+		return invalid("a sign-up link cannot give %s's default role %q: it is the app's owner role or holds every "+
+			"permission; make the link without grant_defaults, or name another role of %s", app, role, app)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return nil
+}
+
 // CreateSignupLink makes a sign-up link (owners and admins; the API checks who). At most MaxActiveSignupLinks usable
 // links per organisation.
 func (s *Store) CreateSignupLink(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewSignupLink) (SignupLink, error) {
@@ -276,6 +313,9 @@ func (s *Store) CreateSignupLink(ctx context.Context, sc Scope, tenantID uuid.UU
 			return err
 		}
 		if err := checkJoinCollections(ctx, tx, tenantID, in.Collections, true); err != nil {
+			return err
+		}
+		if err := checkSignupJoinRules(ctx, tx, tenantID, in); err != nil {
 			return err
 		}
 		v, err := nextVersion(ctx, tx)

@@ -187,6 +187,20 @@ func (s *Service) toolsFor(level string) []*tool {
 	return out
 }
 
+// ProviderTools are the tools a model is given with the settings, as every turn sends them: what the connection test
+// sends too, so that a server that refuses one of them fails the test.
+func (s *Service) ProviderTools(st provider.Settings) []provider.Tool {
+	return defs(s.toolsFor(level(st)))
+}
+
+func defs(tools []*tool) []provider.Tool {
+	out := make([]provider.Tool, len(tools))
+	for i, t := range tools {
+		out[i] = provider.Tool{Name: t.name, Description: t.description, Schema: t.schema}
+	}
+	return out
+}
+
 // run runs one tool call. A tool the level does not offer, or input that is not JSON, is an error for the model.
 func (ts *turnState) run(c provider.ToolCall) provider.ToolResult {
 	ts.toolCalls++
@@ -315,6 +329,9 @@ func (ts *turnState) handoff(in json.RawMessage) outcome {
 		return failf("that page is for operators of the installation")
 	}
 	fields := map[string]string{}
+	if ts.tainted {
+		a.Fields = nil // what the organisation's data may have put there is not filled into a form (§6)
+	}
 	for _, f := range a.Fields {
 		name := strings.TrimSpace(f.Name)
 		if name == "" || catalogue.NameLooksSecret(name) || len(fields) >= 20 {
@@ -322,9 +339,15 @@ func (ts *turnState) handoff(in json.RawMessage) outcome {
 		}
 		fields[clip(name, 64)] = clip(redact.Text(f.Value), 300)
 	}
-	ts.addWidget(WidgetHandoff, map[string]any{"kind": "page", "page": ts.fillPage(page), "label": sc.Title, "fields": fields,
-		"why": ts.handoffWhy(op, sc.Area), "prefill": slices.Contains(prefillPages, page)}, nil)
-	return outcome{content: map[string]string{"status": "a button to " + sc.Title + " is shown to the person"}, summary: "handoff " + page}
+	w := map[string]any{"kind": "page", "page": ts.fillPage(page), "label": sc.Title, "fields": fields,
+		"why": ts.handoffWhy(op, sc.Area), "prefill": slices.Contains(prefillPages, page)}
+	status := "a button to " + sc.Title + " is shown to the person"
+	if ts.tainted {
+		w["tainted"] = true
+		status += "; the page is offered without values, because this conversation read the organisation's data: the person types them"
+	}
+	ts.addWidget(WidgetHandoff, w, nil)
+	return outcome{content: map[string]string{"status": status}, summary: "handoff " + page}
 }
 
 // fillPage puts the conversation's organisation into a page path.

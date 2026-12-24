@@ -29,7 +29,9 @@ import (
 // see. A manifest.json beside the files names, per table, the rows, the bytes and a SHA-256 of the file.
 //
 // It reads in one REPEATABLE READ READ ONLY transaction with the map's session settings, so the files agree with each
-// other and, where the app has row-level security, the database itself shows only the organisation's rows.
+// other and, where the app has row-level security, the database itself shows only the organisation's rows. A table
+// without a row is no evidence by itself: the engine then looks for one row of another live organisation
+// (Options.Sample), as a check does, and an export in which nothing was shown to be readable is an error.
 
 // Export constants.
 const (
@@ -73,6 +75,11 @@ type ExportManifest struct {
 	Tables      []ExportTable   `json:"tables"`
 	Skipped     []ExportSkipped `json:"skipped,omitempty"`
 	Totals      ExportTotals    `json:"totals"`
+	// UnprovenTables are the tables of the export with no row in it where row-level security applies to the login and
+	// nothing showed that the login reads the table: their zero may be the policies'.
+	UnprovenTables []string `json:"unproven_tables,omitempty"`
+	// Empty is true when the organisation has no row in any table of the export.
+	Empty bool `json:"empty,omitempty"`
 	// Link is set instead of files when the app deletes its own data and has an export of its own: the engine writes
 	// no file and reads nothing, and the person is sent there.
 	Link string `json:"link,omitempty"`
@@ -106,6 +113,14 @@ type ExportTooLargeError struct {
 
 func (e *ExportTooLargeError) Error() string {
 	return fmt.Sprintf("the export is larger than %d bytes (reached in %s)", e.MaxBytes, e.Table)
+}
+
+// ExportUnprovenError ends an export in which no table could be shown to be readable: every row the login did not see
+// may be there. No manifest was written; the caller discards the files.
+type ExportUnprovenError struct{ Tables []string }
+
+func (e *ExportUnprovenError) Error() string {
+	return "nothing showed that the export login reads the organisation's rows in: " + strings.Join(e.Tables, ", ")
 }
 
 // ExportLoginError says the login cannot read columns the export needs; it names tables and columns only.
@@ -281,7 +296,7 @@ func (p *Plan) Export(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o Expo
 		}
 		h := sha256.New()
 		cw := &countingWriter{w: w, h: h, total: &total, limit: limit, table: ep.t.Name}
-		err = copyRows(ctx, tx, s, id, cw, &et.Rows)
+		err = copyRows(ctx, tx, s, id, limit-total, cw, &et.Rows)
 		if cerr := w.Close(); err == nil {
 			err = cerr
 		}
@@ -294,6 +309,14 @@ func (p *Plan) Export(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o Expo
 		man.Totals.Bytes += et.Bytes
 	}
 	man.Totals.Tables = len(man.Tables)
+	man.Empty = man.Totals.Rows == 0
+	// the snapshot has given all it has; the search below opens transactions of its own on the same connection
+	if err := tx.Rollback(ctx); err != nil {
+		return man, err
+	}
+	if man.UnprovenTables, err = p.proveExport(ctx, c, tenant, o.Options, read, man); err != nil {
+		return man, err
+	}
 	mw, err := sink(ExportManifestFile)
 	if err != nil {
 		return man, err
@@ -307,19 +330,80 @@ func (p *Plan) Export(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o Expo
 	return man, err
 }
 
-// copyRows writes a statement's rows, one line each.
-func copyRows(ctx context.Context, tx pgx.Tx, s stmt, tenant string, w io.Writer, rows *int64) error {
-	rs, err := tx.Query(ctx, s.SQL, s.values(tenant)...)
+// proveExport names the exported tables whose zero rows are not shown to be the organisation's: row-level security
+// applies to the login there, and neither a row of the export nor one of the sampled organisations was seen. It is an
+// ExportUnprovenError when that is so of every such table, and, where row-level security applies to none, when no
+// table gave a row of anybody: the login may be looking at another database than the app's live one.
+func (p *Plan) proveExport(ctx context.Context, c *pgx.Conn, tenant uuid.UUID, o Options, read []exportPlan,
+	man ExportManifest) ([]string, error) {
+	subject := slices.ContainsFunc(read, func(ep exportPlan) bool { return ep.t.RLSSubject })
+	if len(read) == 0 || (!subject && !man.Empty) {
+		return nil, nil
+	}
+	var unproven []string
+	shown := false
+	for i, ep := range read {
+		if subject && !ep.t.RLSSubject {
+			continue
+		}
+		ok := man.Tables[i].Rows > 0
+		if !ok {
+			var err error
+			if ok, err = p.proveTable(ctx, c, ep.t, tenant, o); err != nil {
+				return nil, err
+			}
+		}
+		if ok {
+			shown = true
+		} else {
+			unproven = append(unproven, ep.t.Name)
+		}
+		if shown && !subject {
+			return nil, nil
+		}
+	}
+	if !shown {
+		return nil, &ExportUnprovenError{Tables: unproven}
+	}
+	return unproven, nil
+}
+
+// proveTable looks for one row of a sampled organisation in a table, with that organisation's settings, stopping at
+// the first; the organisation of the export is never its own proof.
+func (p *Plan) proveTable(ctx context.Context, c *pgx.Conn, t PlanTable, tenant uuid.UUID, o Options) (bool, error) {
+	for _, org := range o.Sample {
+		if org == tenant {
+			continue
+		}
+		var n int64
+		if err := p.one(ctx, c, org.String(), o, t.exists, &n); err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// copyRows writes a statement's rows, one line each. A row of more than left bytes is not sent by the server: only its
+// size is, and the export ends as too large.
+func copyRows(ctx context.Context, tx pgx.Tx, s stmt, tenant string, left int64, w *countingWriter, rows *int64) error {
+	rs, err := tx.Query(ctx, s.SQL, s.bind(tenant, left)...)
 	if err != nil {
 		return err
 	}
 	defer rs.Close()
 	for rs.Next() {
-		var line string
-		if err := rs.Scan(&line); err != nil {
+		var size int64
+		var line *string
+		if err := rs.Scan(&size, &line); err != nil {
 			return err
 		}
-		if _, err := io.WriteString(w, line+"\n"); err != nil {
+		if line == nil {
+			return &ExportTooLargeError{Table: w.table, MaxBytes: w.limit}
+		}
+		if _, err := io.WriteString(w, *line+"\n"); err != nil {
 			return err
 		}
 		*rows++

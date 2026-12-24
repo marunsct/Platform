@@ -10,8 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // memSink keeps an export's files in memory.
@@ -280,5 +284,114 @@ func TestExportRefusals(t *testing.T) {
 	if man, err = compile(t, sup, linked, LoginOwner).Export(ctx, sup, orgA, ExportOptions{Even: true}, sink.open); err != nil ||
 		man.Link != "" || len(man.Tables) != 2 {
 		t.Fatalf("linked, exported anyway: %v %s", err, jsonText(man))
+	}
+}
+
+const itemSchema = `CREATE TABLE item (id uuid PRIMARY KEY, org_id uuid NOT NULL, content text);
+CREATE INDEX item_org ON item (org_id);
+ALTER TABLE item ENABLE ROW LEVEL SECURITY; ALTER TABLE item FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON item USING (org_id = nullif(current_setting('app.tenant', true), '')::uuid);
+CREATE TABLE tag (id uuid PRIMARY KEY, org_id uuid NOT NULL);
+CREATE INDEX tag_org ON tag (org_id);
+ALTER TABLE tag ENABLE ROW LEVEL SECURITY; ALTER TABLE tag FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON tag USING (org_id = nullif(current_setting('app.tenant', true), '')::uuid);`
+
+func itemMap(t *testing.T, setting string) Map {
+	t.Helper()
+	return mapOf(t, `{"session": {"`+setting+`": "{tenant_id}"}, "protection": "rls",
+		"tables": [{"name": "item", "column": "org_id"}, {"name": "tag", "column": "org_id"}]}`)
+}
+
+// TestExportUnprovenUnderForcedRLS: rows that the database's policies hide are not "no rows". An export in which no
+// table could be shown to be readable ends with an error and without a manifest; an organisation that has none, with
+// a login that is shown to read, gets an export that says it is empty.
+func TestExportUnprovenUnderForcedRLS(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	d.exec(t, itemSchema)
+	d.exec(t, "INSERT INTO item VALUES (gen_random_uuid(), '"+orgA.String()+"', 'x'), (gen_random_uuid(), '"+
+		orgB.String()+"', 'y')")
+	right, wrong := itemMap(t, "app.tenant"), itemMap(t, "app.tenant_id")
+	c := d.connect(t, exportLogin(t, d, right), "pw")
+	none := uuid.MustParse("6b1f0e1a-0000-4000-8000-0000000000ff")
+	sample := []uuid.UUID{orgA, orgB}
+
+	unproven := func(name string, m Map, org uuid.UUID, sample []uuid.UUID) {
+		t.Helper()
+		var sink memSink
+		_, err := compile(t, c, m, LoginExport).Export(ctx, c, org, ExportOptions{Options: Options{Sample: sample}}, sink.open)
+		var ue *ExportUnprovenError
+		if !errors.As(err, &ue) || !slices.Contains(ue.Tables, "public.item") {
+			t.Errorf("%s: %v, want ExportUnprovenError", name, err)
+		}
+		if sink.files[ExportManifestFile] != nil {
+			t.Errorf("%s: a manifest was written", name)
+		}
+	}
+	unproven("settings the policies do not take", wrong, orgA, sample)
+	unproven("no row and nothing to compare with", right, none, nil)
+	unproven("only the organisation itself in the sample", right, none, []uuid.UUID{none})
+
+	var sink memSink
+	man, err := compile(t, c, right, LoginExport).Export(ctx, c, orgA, ExportOptions{Options: Options{Sample: sample}}, sink.open)
+	if err != nil || man.Totals.Rows != 1 || man.Empty || strings.Join(man.UnprovenTables, ",") != "public.tag" {
+		t.Fatalf("A's export: %v %s", err, jsonText(man))
+	}
+	if !strings.Contains(sink.files[ExportManifestFile].String(), `"unproven_tables"`) {
+		t.Errorf("manifest.json does not name the unproven table: %s", sink.files[ExportManifestFile])
+	}
+	sink = memSink{}
+	man, err = compile(t, c, right, LoginExport).Export(ctx, c, none, ExportOptions{Options: Options{Sample: sample}}, sink.open)
+	if err != nil || !man.Empty || man.Totals.Rows != 0 {
+		t.Fatalf("an organisation with no row: %v %s", err, jsonText(man))
+	}
+	for name, f := range sink.files {
+		if strings.Contains(f.String(), orgA.String()) || strings.Contains(f.String(), orgB.String()) {
+			t.Errorf("%s names an organisation of the sample", name)
+		}
+	}
+}
+
+// TestExportEmptyWithoutRLS: where the app's own code separates organisations, no row at all, of anybody, does not
+// say that the login looks at the app's live database.
+func TestExportEmptyWithoutRLS(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	d.exec(t, vaultSchema)
+	m := mapOf(t, vaultMap)
+	c := d.connect(t, exportLogin(t, d, m), "pw")
+	none := uuid.MustParse("6b1f0e1a-0000-4000-8000-0000000000ff")
+	export := func(sample ...uuid.UUID) (ExportManifest, error) {
+		var sink memSink
+		return compile(t, c, m, LoginExport).Export(ctx, c, none, ExportOptions{Options: Options{Sample: sample}}, sink.open)
+	}
+	if _, err := export(); !errors.As(err, new(*ExportUnprovenError)) {
+		t.Errorf("nothing seen: %v", err)
+	}
+	if man, err := export(orgB); err != nil || !man.Empty {
+		t.Errorf("B's rows seen: %v %s", err, jsonText(man))
+	}
+}
+
+// TestExportRowOverCap: a row larger than what is left of the cap ends the export before the server sends it.
+func TestExportRowOverCap(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	d.exec(t, `CREATE TABLE doc (id int PRIMARY KEY, org_id uuid NOT NULL, body text);
+CREATE INDEX doc_org ON doc (org_id);
+INSERT INTO doc VALUES (1, '`+orgA.String()+`', 'small'), (2, '`+orgA.String()+`', repeat('x', 70 << 20));`)
+	m := mapOf(t, `{"protection": "app", "tables": [{"name": "doc", "column": "org_id"}]}`)
+	c := d.connect(t, exportLogin(t, d, m), "pw")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var sink memSink
+	_, err := compile(t, c, m, LoginExport).Export(ctx, c, orgA, ExportOptions{}, sink.open)
+	runtime.ReadMemStats(&after)
+	var big *ExportTooLargeError
+	if !errors.As(err, &big) || big.Table != "public.doc" || big.MaxBytes != DefaultExportMaxBytes {
+		t.Fatalf("a row over the cap: %v", err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+		t.Errorf("the export allocated %d MiB for a row it refuses", got>>20)
 	}
 }
