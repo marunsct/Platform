@@ -2154,6 +2154,10 @@ paths:
         invited roles; it works for 72 hours, is in this response only (`Cache-Control: no-store`) and is emailed to
         `deliver_to` when given. Operators may use it for any address, others only for one in a domain the tenant
         verified (403 `domain-not-verified`; send a link instead). An address that already has an account answers 409 `account-exists`.
+        An organisation may make and resend so many invitations a day (UTC; 200 unless configured, 50 until it has
+        verified a domain, or the plan's `max_invitations_per_day`) and have so many open at once (500): 402
+        `plan-limit` with `limit` `invitations_per_day` or `pending_invitations`, and in `detail` what the admin can do.
+        Operators are not limited.
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2216,6 +2220,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -2234,7 +2240,8 @@ paths:
       description: |
         Owners and admins. A header row naming `email` and optionally `tenant_role`, `app_roles` (`app:role`
         separated by `;`), `collections` (role collections' names separated by `;`) and `deliver_to`, then up to 500 rows (1 MB). Each row becomes a link invitation or an
-        error of its own, so one bad row does not stop the rest.
+        error of its own, so one bad row does not stop the rest. Rows past the organisation's limits on invitations
+        (see createInvitation) are errors that say so; the rows before them are sent.
       tags: [invitations]
       requestBody:
         required: true
@@ -2294,7 +2301,8 @@ paths:
       summary: Resend an invitation
       description: |
         Owners and admins. Issues a new token and expiry (the old link stops working); works on pending and expired
-        invitations. An invitation to be an owner is resent by owners only (403).
+        invitations. An invitation to be an owner is resent by owners only (403). It counts as one of the day's
+        invitations (402 `plan-limit`, `invitations_per_day`).
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2307,6 +2315,8 @@ paths:
                 $ref: '#/components/schemas/InvitationWithLink'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -7111,6 +7121,7 @@ paths:
       summary: Read the app's change feed
       description: |
         CloudEvents for tenants that enabled the app, in sequence order. Pass `next_cursor` back as `cursor`.
+        A page may be short, or empty, before the feed's end: read on while `has_more` is true.
         410 when the cursor is older than the feed keeps; start again from a snapshot.
       tags: [app-backend]
       security:
@@ -11968,8 +11979,9 @@ components:
     PlanLimit:
       description: |
         The tenant's plan does not allow it (`plan-limit`): `limit` names it (`max_members`, `max_workspaces`,
-        `max_agents` or `apps`; `max_tenants` when the caller owns as many organisations as one account may), with
-        `max` and `used` for counted limits.
+        `max_agents` or `apps`; `max_tenants` when the caller owns as many organisations as one account may;
+        `invitations_per_day` or `pending_invitations` for the limits on invitations), with `max` and `used` for
+        counted limits.
       content:
         application/problem+json:
           schema:
@@ -11980,7 +11992,7 @@ components:
                 properties:
                   limit:
                     type: string
-                    enum: [max_members, max_workspaces, max_agents, apps, max_tenants]
+                    enum: [max_members, max_workspaces, max_agents, apps, max_tenants, invitations_per_day, pending_invitations]
                   max:
                     type: integer
                   used:
@@ -13206,6 +13218,11 @@ components:
         max_agents:
           type: integer
           description: Service accounts and AI agents that are not deleted.
+        max_invitations_per_day:
+          type: integer
+          description: |
+            Invitations made and resent in a day (UTC). Missing: the installation's numbers
+            (`MATURA_INVITATIONS_PER_DAY`, `MATURA_INVITATIONS_PER_DAY_UNVERIFIED`).
         apps:
           type: array
           items:
@@ -14378,6 +14395,8 @@ components:
           enum: [current, out_of_date, failed, other_version, incomplete, none, app_protected, not_applicable, unchecked,
             leak]
           description: |
+            `incomplete`: the kit run passed and left something out: it never asked for another organisation's records of
+            some kind by id, was made with a kit before 1.3.0, or did not try an endpoint the manifest declares.
             `unchecked`: a kit run recorded before Matura checked the manifest and who recorded it. `leak`: the kit run
             found one organisation reaching another's records; the level is Door only while it is the latest run for
             this manifest.
@@ -14388,6 +14407,11 @@ components:
         reason:
           type: string
           description: Why the mark is not held, in plain words.
+        fix:
+          type: string
+          description: |
+            Probes, with the status `incomplete`. What to do so that a kit run counts: the endpoints the app's manifest
+            must declare, and the kit to run.
         kinds:
           type: integer
           description: Probes. How many kinds of record the kit tested across organisations.
@@ -16807,6 +16831,22 @@ components:
           type: integer
         skipped:
           type: integer
+        coverage:
+          type: object
+          description: |
+            How the checks of each group (`authentication`, `isolation`, `probes` and others) ended. The counts add up to
+            `passed`, `failed` and `skipped`. Sent by kit 1.3.0 and later.
+          additionalProperties:
+            type: object
+            required: [passed, failed, skipped]
+            additionalProperties: false
+            properties:
+              passed:
+                type: integer
+              failed:
+                type: integer
+              skipped:
+                type: integer
     Evidence:
       type: object
       required: [id, kind, passed, details, recorded_at, recorded_by, seq, hash]

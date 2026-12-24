@@ -353,7 +353,9 @@ access**, and in one line on the app's tile in the organisation's portal. The fi
 *Verified by probes (reported)*, *Database-enforced* and *Separate storage*. Evidence older than 30 days, for another
 version of the manifest or of the data map, or with a failed check does not count: the level falls back, and the page
 says why; a kit run that found one organisation reaching another's records keeps the app at *Door only* until a later
-run passes. To raise a level, run the kit with `--report-to` and a token of the scope `app-conformance:<app slug>` (see
+run passes, and a run that never asked for another organisation's records by id does not count: the page then says, after
+**To make it count**, what the app's maker must declare in the manifest
+([the steps](../guide/isolation-levels.md#when-a-kit-run-is-incomplete)). To raise a level, run the kit with `--report-to` and a token of the scope `app-conformance:<app slug>` (see
 [Recording the result in Matura](../guide/conformance.md#recording-the-result-in-matura)) and register and test the
 check login. A kit result is your report about the copy of the app you tested, and customers are told so; the page
 shows who recorded it.

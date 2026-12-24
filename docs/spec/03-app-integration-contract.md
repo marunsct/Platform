@@ -489,6 +489,8 @@ person is not found by any map. Nothing in the contract tables changes beyond wh
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
 current state for bootstrap. Each item carries `sequence`, its position in the feed, and cursors are such positions.
+A page may be short, or empty, before the feed's end, because it looks at a bounded part of the feed (50,000 events of
+all apps): ask again with `next_cursor` while `has_more` is true.
 
 **A snapshot comes a page at a time.** `GET /v1/apps/{app}/snapshot` without `tenant` is the index: the app's roles
 (every live role, on every page), the ids of the tenants that have the app enabled (`tenants`) and the tenants that had
@@ -709,12 +711,14 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
 - refuses a token that names no tenant;
 - refuses to create, list or read when that endpoint's permission is missing from `perms`;
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
-  manifest's `conformance` section, then reads them as B) and, for the `update` and `delete` endpoints the manifest
-  lists, lets B neither change nor delete them, while A still can;
-- accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones. With
-  `enforces_membership` in the manifest, it also removes a member by a signed event and expects their still valid token
-  to be refused. Checking that events are applied in version order and that the app catches up from the change feed is
-  **planned**;
+  manifest's `conformance` section, then lists them and, with the `read` endpoint the manifest gives, reads them by id
+  as B) and, for the `update` and `delete` endpoints the manifest lists, lets B neither change nor delete them, while A
+  still can. An endpoint the manifest does not give is reported as not tested, and without `read` for every resource the
+  run does not count for the isolation level;
+- accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones and ones dated
+  in the future. With `enforces_membership` in the manifest, it also removes a member by a signed event, expects their
+  still valid token to be refused, and expects the same after an older event of that membership arrives late. Checking
+  the version order of other objects, and that the app catches up from the change feed, is **planned**;
 - with a throw-away Valkey (`--valkey`) and `cache` or `tasks` in the manifest (level 3): answers the app's bindings
   calls as Matura does and watches what the app sends the server. Every key and channel of a tenant's requests and tasks
   is under its `key_prefix` (or Celery's own in the broker); a tenant does not read what another cached under the same

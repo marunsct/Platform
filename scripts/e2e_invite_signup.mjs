@@ -100,7 +100,7 @@ async function mailTo(addr, subjectPart) {
   }
   throw new Error("no email to " + addr + " about " + subjectPart);
 }
-const invMail = await mailTo(bobEmail, "invited you to Acme");
+const invMail = await mailTo(bobEmail, "You are invited to join an organisation");
 const linkIn = (text, prefix) => text.split(/\s+/).find((w) => w.startsWith(prefix));
 const link = linkIn(invMail.Text, API + "/invitations/accept?token=");
 if (link !== inv.accept_url) throw new Error("email link differs from accept_url");

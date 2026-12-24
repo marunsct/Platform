@@ -51,9 +51,10 @@ func kit(app App, ago time.Duration, mutate func(*kitRun)) *kitRun {
 	h := ManifestHash(app.Manifest)
 	k := &kitRun{Passed: true, RecordedAt: levelNow.Add(-ago), Matura: &KitRecorded{ManifestHash: h, RecordedBy: `operator token "ci"`},
 		Details: evidence.Details{App: app.Slug, ManifestHash: "sha256:" + strings.Repeat("0", 64),
-			RegisteredHash: h, KitVersion: "1.0.0", Build: "v1", Time: levelNow.Add(-ago),
+			RegisteredHash: h, KitVersion: evidence.LevelKitVersion, Build: "v1", Time: levelNow.Add(-ago),
 			Checks: []evidence.Check{{ID: "isolation/notes/create", Status: "pass"}, {ID: "isolation/notes/list-other", Status: "pass"},
-				{ID: "isolation/tags/list-other", Status: "pass"}, {ID: "auth/notes/id-token", Status: "pass"}}, Passed: 4}}
+				{ID: "isolation/tags/list-other", Status: "pass"}, {ID: "auth/notes/id-token", Status: "pass"},
+				{ID: "isolation/notes/read-other", Status: "pass"}, {ID: "isolation/tags/read-other", Status: "pass"}}, Passed: 6}}
 	if mutate != nil {
 		mutate(k)
 	}
@@ -71,7 +72,7 @@ func TestIsolationLevelRule(t *testing.T) {
 	conf.Manifest.Conformance = json.RawMessage(`{"resources":[]}`)
 	rls := withMap(shared, datamap.ProtectionRLS, orgTable)
 	leak := func(k *kitRun) {
-		k.Passed, k.Details.Failed, k.Details.Passed = false, 1, 3
+		k.Passed, k.Details.Failed, k.Details.Passed = false, 1, 5
 		k.Details.Checks[1].Status = "fail"
 	}
 	verdictThen := func(failedAgo time.Duration) IsolationService {
@@ -95,7 +96,7 @@ func TestIsolationLevelRule(t *testing.T) {
 		{name: "a kit run of 29 days counts", in: levelInput{App: shared, Kit: kit(shared, 29*24*time.Hour, nil)}, want: LevelProbes, probes: true},
 		{name: "a kit run of 31 days does not", in: levelInput{App: shared, Kit: kit(shared, 31*24*time.Hour, nil)}, want: LevelDoorOnly, note: "more than 30 days"},
 		{name: "a failing kit run does not", in: levelInput{App: shared, Kit: kit(shared, time.Hour, func(k *kitRun) {
-			k.Passed, k.Details.Failed, k.Details.Passed = false, 1, 3
+			k.Passed, k.Details.Failed, k.Details.Passed = false, 1, 5
 			k.Details.Checks[3].Status = "fail"
 		})}, want: LevelDoorOnly, note: "failed a check"},
 		{name: "a kit run for another manifest, as Matura checked when it recorded it", in: levelInput{App: shared, Kit: kit(shared, time.Hour, func(k *kitRun) {
@@ -122,10 +123,10 @@ func TestIsolationLevelRule(t *testing.T) {
 			k.Matura.ManifestHash = "sha256:" + strings.Repeat("c", 64)
 		})}, want: LevelDatabase, db: true},
 		{name: "a skipped probe", in: levelInput{App: shared, Kit: kit(shared, time.Hour, func(k *kitRun) {
-			k.Details.Checks[2].Status, k.Details.Passed, k.Details.Skipped = "skipped", 3, 1
+			k.Details.Checks[2].Status, k.Details.Passed, k.Details.Skipped = "skipped", 5, 1
 		})}, want: LevelDoorOnly, note: "did not test"},
 		{name: "no cross-organisation check at all", in: levelInput{App: shared, Kit: kit(shared, time.Hour, func(k *kitRun) {
-			k.Details.Checks = k.Details.Checks[3:]
+			k.Details.Checks = k.Details.Checks[3:4]
 			k.Details.Passed = 1
 		})}, want: LevelDoorOnly, note: "did not test"},
 		{name: "the database check passes", in: levelInput{App: rls, Iso: dbIso(passedAgo(time.Hour))}, want: LevelDatabase, db: true},
@@ -236,7 +237,7 @@ func TestIsolationLevelWords(t *testing.T) {
 	}
 	// what an organisation reads holds neither the build nor the kit's version nor a hash
 	raw, _ := json.Marshal(probes.Public())
-	for _, banned := range []string{"v1", "1.0.0", "sha256", "build", "kit_version"} {
+	for _, banned := range []string{"v1", evidence.LevelKitVersion, "sha256", "build", "kit_version", "fix"} {
 		if strings.Contains(string(raw), banned) {
 			t.Errorf("the public level holds %q: %s", banned, raw)
 		}
@@ -263,5 +264,119 @@ func TestManifestHashIsStable(t *testing.T) {
 	a.Name = "Other"
 	if ManifestHash(a) == h {
 		t.Fatal("a changed manifest has the same hash")
+	}
+}
+
+// kitApp is an app whose manifest gives the kit these resources (the text of conformance.resources).
+func kitApp(resources string) App {
+	a := levelApp(true)
+	a.Manifest.Conformance = json.RawMessage(`{"resources":[` + resources + `]}`)
+	return a
+}
+
+const (
+	epCreateList = `"create":{"path":"/api/x"},"list":{"path":"/api/x?limit=100","permission":"x.read"}`
+	epRead       = `,"read":{"path":"/api/x/{id}"}`
+	epWrites     = `,"update":{"path":"/api/x/{id}"},"delete":{"path":"/api/x/{id}"}`
+)
+
+func statuses(m map[string]string) func(*kitRun) {
+	return func(k *kitRun) {
+		k.Details.Checks, k.Details.Passed, k.Details.Skipped = nil, 0, 0
+		for id, s := range m {
+			k.Details.Checks = append(k.Details.Checks, evidence.Check{ID: id, Status: s})
+			if s == "pass" {
+				k.Details.Passed++
+			} else {
+				k.Details.Skipped++
+			}
+		}
+	}
+}
+
+// A run counts only when another organisation asked for a record of every kind by id, with a kit that says what it left
+// out; what the manifest gives no endpoint to change or delete with is listed as not covered.
+func TestProbesNeedRecordsAskedForByID(t *testing.T) {
+	res := func(name, eps string) string { return `{"name":"` + name + `",` + epCreateList + eps + `}` }
+	for _, c := range []struct {
+		name       string
+		resources  string
+		checks     map[string]string
+		kitVersion string
+		held       bool
+		reason     []string // texts of the reason
+		fix        []string // texts of what to do
+		uncovered  []string // texts of what the level does not cover
+	}{
+		{name: "create and list only", resources: res("notes", ""),
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "skipped",
+				"isolation/notes/update-other": "skipped", "isolation/notes/delete-other": "skipped"},
+			reason: []string{"by id", "notes"},
+			fix: []string{"conformance.resources", `"read": {"path": "/api/x/{id}", "permission": "x.read"}`, "notes",
+				"apply the manifest", evidence.LevelKitVersion, "--report-to"}},
+		{name: "one kind of two is not asked for by id", resources: res("notes", epRead+epWrites) + "," + res("tags", ""),
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass",
+				"isolation/notes/update-other": "pass", "isolation/notes/delete-other": "pass",
+				"isolation/tags/list-other": "pass", "isolation/tags/read-other": "skipped"},
+			reason: []string{"by id (tags)"}, fix: []string{"tags"}},
+		{name: "a kit from before it listed what it left out", resources: res("notes", ""), kitVersion: "1.2.0",
+			checks: map[string]string{"isolation/notes/list-other": "pass"},
+			reason: []string{"by id (notes)"}, fix: []string{evidence.LevelKitVersion}},
+		{name: "an older kit that did ask by id", resources: res("notes", epRead), kitVersion: "1.2.0",
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass"},
+			reason: []string{"earlier version of the test kit"}, fix: []string{evidence.LevelKitVersion, "--report-to"}},
+		{name: "everything asked for", resources: res("notes", epRead+epWrites), held: true,
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass",
+				"isolation/notes/update-other": "pass", "isolation/notes/delete-other": "pass"}},
+		{name: "no endpoint to change or delete with", resources: res("entries", epRead) + "," + res("notes", epRead+`,"update":{"path":"/api/x/{id}"}`),
+			held: true, checks: map[string]string{"isolation/entries/list-other": "pass", "isolation/entries/read-other": "pass",
+				"isolation/entries/update-other": "skipped", "isolation/entries/delete-other": "skipped",
+				"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass",
+				"isolation/notes/update-other": "pass", "isolation/notes/delete-other": "skipped"},
+			uncovered: []string{"change another organisation's records (entries)", "delete another organisation's records (entries, notes)"}},
+		{name: "an update the manifest declares was not tried", resources: res("notes", epRead+epWrites),
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass",
+				"isolation/notes/update-other": "skipped", "isolation/notes/delete-other": "pass"},
+			reason: []string{"did not test every kind", "notes"}, fix: []string{"Not tested"}},
+		{name: "a read the manifest declares was not tried", resources: res("notes", epRead),
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "skipped"},
+			reason: []string{"did not test every kind", "notes"}, fix: []string{"Not tested"}},
+		{name: "a kind the manifest declares is missing from the run", resources: res("notes", epRead) + "," + res("tags", epRead),
+			checks: map[string]string{"isolation/notes/list-other": "pass", "isolation/notes/read-other": "pass"},
+			reason: []string{"did not test every kind", "tags"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			app := kitApp(c.resources)
+			got := level(levelInput{App: app, Kit: kit(app, time.Hour, func(k *kitRun) {
+				statuses(c.checks)(k)
+				if c.kitVersion != "" {
+					k.Details.KitVersion = c.kitVersion
+				}
+			})})
+			if got.Probes.Held != c.held || (got.Level == LevelProbes) != c.held {
+				t.Fatalf("held %v at level %s, want %v: %+v", got.Probes.Held, got.Level, c.held, got.Probes)
+			}
+			if !c.held && got.Probes.Status != MarkIncomplete {
+				t.Fatalf("status %s", got.Probes.Status)
+			}
+			if c.held != (got.Probes.Reason == "") || c.held != (got.Probes.Fix == "") {
+				t.Fatalf("reason %q, fix %q", got.Probes.Reason, got.Probes.Fix)
+			}
+			for text, wants := range map[string][]string{got.Probes.Reason: c.reason, got.Probes.Fix: c.fix,
+				strings.Join(got.NotCovered, "\n"): c.uncovered} {
+				for _, w := range wants {
+					if !strings.Contains(text, w) {
+						t.Errorf("no %q in %q", w, text)
+					}
+				}
+			}
+			if len(c.uncovered) == 0 && c.held && strings.Contains(strings.Join(got.NotCovered, "\n"), "another organisation's records") {
+				t.Errorf("not covered: %v", got.NotCovered)
+			}
+			// customers read why it does not count, not what the app's maker is to write
+			if raw, _ := json.Marshal(got.Public()); strings.Contains(string(raw), "conformance.resources") || strings.Contains(string(raw), "report-to") {
+				t.Errorf("the public level tells how to write a manifest: %s", raw)
+			}
+		})
 	}
 }

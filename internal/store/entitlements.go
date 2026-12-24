@@ -25,13 +25,16 @@ import (
 // key (features flag by flag).
 
 type Limits struct {
-	MaxMembers    *int                  `json:"max_members,omitempty"`
-	MaxWorkspaces *int                  `json:"max_workspaces,omitempty"`
-	MaxAgents     *int                  `json:"max_agents,omitempty"` // service accounts and AI agents (TS15)
-	Apps          *[]string             `json:"apps,omitempty"`
-	Features      map[string]bool       `json:"features,omitempty"`
-	Meters        map[string]MeterLimit `json:"meters,omitempty"` // <app>.<meter> → limit per period (§22)
-	Postgres      *PostgresLimits       `json:"postgres,omitempty"`
+	MaxMembers    *int `json:"max_members,omitempty"`
+	MaxWorkspaces *int `json:"max_workspaces,omitempty"`
+	MaxAgents     *int `json:"max_agents,omitempty"` // service accounts and AI agents (TS15)
+	// MaxInvitationsPerDay is how many invitations may be made or resent a day, in place of the installation's numbers
+	MaxInvitationsPerDay *int `json:"max_invitations_per_day,omitempty"`
+
+	Apps     *[]string             `json:"apps,omitempty"`
+	Features map[string]bool       `json:"features,omitempty"`
+	Meters   map[string]MeterLimit `json:"meters,omitempty"` // <app>.<meter> → limit per period (§22)
+	Postgres *PostgresLimits       `json:"postgres,omitempty"`
 	// Services say, per kind of service, where a plan's tenants keep their data (§7.9); plans only, not overrides.
 	Services map[string]ServiceLimit `json:"services,omitempty"`
 }
@@ -66,8 +69,8 @@ func ParseLimits(raw json.RawMessage) (Limits, error) {
 		if json.Unmarshal(raw, &obj) != nil {
 			return l, invalid("limits must be a JSON object")
 		}
-		return l, invalid("limits: max_members, max_workspaces and max_agents are whole numbers, apps a list of app slugs, " +
-			"features an object of true or false, meters an object of {limit, period, hard}, postgres an object of " +
+		return l, invalid("limits: max_members, max_workspaces, max_agents and max_invitations_per_day are whole numbers, " +
+			"apps a list of app slugs, features an object of true or false, meters an object of {limit, period, hard}, postgres an object of " +
 			"connection_limit, statement_timeout_ms and idle_in_transaction_session_timeout_ms, services an object of " +
 			"{mode, dedicated} per kind")
 	}
@@ -105,6 +108,9 @@ func (l Limits) merge(o Limits) Limits {
 	if o.MaxAgents != nil {
 		out.MaxAgents = o.MaxAgents
 	}
+	if o.MaxInvitationsPerDay != nil {
+		out.MaxInvitationsPerDay = o.MaxInvitationsPerDay
+	}
 	if o.Apps != nil {
 		out.Apps = o.Apps
 	}
@@ -134,7 +140,7 @@ func (l Limits) allowsApp(slug string) bool {
 	return l.Apps == nil || slices.Contains(*l.Apps, "*") || slices.Contains(*l.Apps, slug)
 }
 
-// LimitError is a change the tenant's plan does not allow (402 plan-limit). Max is nil for the apps list.
+// LimitError is a change the tenant's plan or the installation's limits do not allow (402 plan-limit). Max is nil for the apps list.
 type LimitError struct {
 	Limit string
 	Max   *int

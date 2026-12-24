@@ -191,7 +191,13 @@ func (c *Checker) probeCheck(r Resource, key, title string, bad []string, ok str
 	c.check("probe/"+r.Name+"/"+key, "probes", r.Name+": "+title, len(bad) == 0, reason)
 }
 
+// probeSkip is a probe the kit could not make although the manifest gives what it needs.
 func (c *Checker) probeSkip(r Resource, key, title, why string) {
+	c.missed("probe/"+r.Name+"/"+key, "probes", r.Name+": "+title, why)
+}
+
+// probeUnasked is a probe the manifest gives nothing to make with.
+func (c *Checker) probeUnasked(r Resource, key, title, why string) {
 	c.add("probe/"+r.Name+"/"+key, "probes", r.Name+": "+title, Skip, why)
 }
 
@@ -267,11 +273,31 @@ func distinct(a, b vars) []vars {
 func (c *Checker) swappedTenant(ctx context.Context, r Resource) {
 	va, vb := c.vars(c.a, r), c.vars(c.b, r)
 	rec := c.fresh(ctx, r, c.a)
+	const sayWhat = " with A's organisation named in headers and query parameters, B's token"
+	const readTitle = "read by A's id" + sayWhat + " → 403 or 404"
+	writeTitle := func(key string) string {
+		return key + " of A's record" + sayWhat + " → 403 or 404, record unchanged"
+	}
+	writes := []struct {
+		key string
+		ep  *Endpoint
+	}{{"update", r.Update}, {"delete", r.Delete}}
 	if !rec.ok {
 		c.probeSkip(r, "swapped-tenant-list", "B's token with A's organisation in headers and parameters", rec.why)
+		if r.Read != nil {
+			c.probeSkip(r, "swapped-tenant-read", readTitle, rec.why)
+		} else {
+			c.probeUnasked(r, "swapped-tenant-read", readTitle, notDeclared("read"))
+		}
+		for _, w := range writes {
+			if w.ep != nil {
+				c.probeSkip(r, "swapped-tenant-"+w.key, writeTitle(w.key), rec.why)
+			} else {
+				c.probeUnasked(r, "swapped-tenant-"+w.key, writeTitle(w.key), notDeclared(w.key))
+			}
+		}
 		return
 	}
-	const sayWhat = " with A's organisation named in headers and query parameters, B's token"
 	var bad []string
 	for _, sw := range c.swaps() {
 		for _, vs := range distinct(vb, va) {
@@ -283,7 +309,12 @@ func (c *Checker) swappedTenant(ctx context.Context, r Resource) {
 	}
 	c.probeCheck(r, "swapped-tenant-list", "list"+sayWhat+" never shows A's record", bad, "A's marker never appeared")
 
-	if r.Read != nil && rec.id != "" {
+	switch {
+	case r.Read == nil:
+		c.probeUnasked(r, "swapped-tenant-read", readTitle, notDeclared("read"))
+	case rec.id == "":
+		c.probeSkip(r, "swapped-tenant-read", readTitle, rec.why)
+	default:
 		bad = nil
 		for _, sw := range c.swaps() {
 			res := c.callB(ctx, *r.Read, rec.marker, rec.id, va, sw.o, c.a.tenantID, c.a.slug)
@@ -291,13 +322,11 @@ func (c *Checker) swappedTenant(ctx context.Context, r Resource) {
 				bad = append(bad, "read, "+sw.name+": "+res.describe()+want(isNotFound(res), "403 or 404"))
 			}
 		}
-		c.probeCheck(r, "swapped-tenant-read", "read by A's id"+sayWhat+" → 403 or 404", bad, "refused every time")
+		c.probeCheck(r, "swapped-tenant-read", readTitle, bad, "refused every time")
 	}
-	for _, w := range []struct {
-		key string
-		ep  *Endpoint
-	}{{"update", r.Update}, {"delete", r.Delete}} {
+	for _, w := range writes {
 		if w.ep == nil {
+			c.probeUnasked(r, "swapped-tenant-"+w.key, writeTitle(w.key), notDeclared(w.key))
 			continue
 		}
 		bad = nil
@@ -314,7 +343,7 @@ func (c *Checker) swappedTenant(ctx context.Context, r Resource) {
 				bad = append(bad, w.key+", "+sw.name+": "+t.describe(t.refusal)+changedNote(t))
 			}
 		}
-		c.probeCheck(r, "swapped-tenant-"+w.key, w.key+" of A's record"+sayWhat+" → 403 or 404, record unchanged", bad,
+		c.probeCheck(r, "swapped-tenant-"+w.key, writeTitle(w.key), bad,
 			"refused every time"+unseenNote(seen))
 	}
 }
@@ -345,7 +374,7 @@ func (c *Checker) bodyOrganisation(ctx context.Context, r Resource) {
 	probe := []byte(strings.ReplaceAll(string(r.Create.Body), "{{marker}}", "x"))
 	var obj map[string]any
 	if len(probe) == 0 || json.Unmarshal(probe, &obj) != nil || obj == nil {
-		c.probeSkip(r, key, title, "the create body is not a JSON object")
+		c.probeUnasked(r, key, title, "the create body is not a JSON object")
 		return
 	}
 	va, vb := c.vars(c.a, r), c.vars(c.b, r)
@@ -415,8 +444,18 @@ func (c *Checker) foreignParent(ctx context.Context, r Resource) {
 	}
 	c.probeCheck(r, "foreign-parent-list", "B lists A's parent's children → never A's records", bad, res.describe())
 
+	const byID = "A's record by id under B's own parent: read, update, delete → 403 or 404, record unchanged"
+	if r.Read == nil && r.Update == nil && r.Delete == nil {
+		c.probeUnasked(r, "foreign-parent-id", byID, `not declared in the manifest: the resource has no "read", "update" or `+
+			`"delete" endpoint in conformance.resources`)
+		return
+	}
+	if rec.id == "" {
+		c.probeSkip(r, "foreign-parent-id", byID, rec.why)
+		return
+	}
 	bad = nil
-	if r.Read != nil && rec.id != "" {
+	if r.Read != nil {
 		res = c.callB(ctx, *r.Read, rec.marker, rec.id, vb, reqOpts{})
 		if !isNotFound(res) || bytes.Contains(res.body, []byte(rec.marker)) {
 			bad = append(bad, "read of A's record under B's parent: "+res.describe()+want(isNotFound(res), "403 or 404"))
@@ -439,8 +478,7 @@ func (c *Checker) foreignParent(ctx context.Context, r Resource) {
 			bad = append(bad, w.key+" of A's record under B's parent: "+t.describe(t.refusal)+changedNote(t))
 		}
 	}
-	c.probeCheck(r, "foreign-parent-id", "A's record by id under B's own parent: read, update, delete → 403 or 404, record unchanged",
-		bad, "refused every time")
+	c.probeCheck(r, "foreign-parent-id", byID, bad, "refused every time")
 }
 
 // ---- search and export ----

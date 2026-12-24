@@ -129,7 +129,12 @@ if [ "$what" = all ] || [ "$what" = portal ]; then
   notes_pid=$!
   wait_for "$MATURA_E2E_NOTES/openapi.json"
   step "portal browser tests"
-  (cd e2e && npx playwright test "$@")
+  (cd e2e && npx playwright test "$@") || {
+    code=$?
+    # what each failed page showed; the uploaded results hold the rest
+    find e2e/test-results -name error-context.md -exec sh -c 'echo "--- $1"; head -c 6000 "$1"' _ {} \; || true
+    exit "$code"
+  }
   kill "$notes_pid" && { wait "$notes_pid" 2>/dev/null || true; }
   notes_pid=
 fi

@@ -125,6 +125,8 @@ export interface IsolationMark {
   status: "current" | "out_of_date" | "failed" | "other_version" | "incomplete" | "none" | "app_protected" | "not_applicable" | "unchecked" | "leak";
   at: string | null;
   reason?: string;
+  /** What to do so that a kit run that left something out counts. */
+  fix?: string;
   kinds?: number;
   kit_version?: string;
   build?: string;

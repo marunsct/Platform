@@ -151,7 +151,16 @@ func (s *Store) GetSCIMUser(ctx context.Context, tenantID, userID uuid.UUID) (SC
 func whereSCIM(conds []SCIMCond, cols map[string]string, args *[]any) (string, error) {
 	parts := []string{}
 	for _, c := range conds {
-		*args = append(*args, c.Value)
+		var value any = c.Value
+		if c.Attr == "id" || c.Attr == "members" { // compared as uuids, which the primary keys can look up
+			id, err := uuid.Parse(c.Value)
+			if err != nil || len(c.Value) != 36 { // Parse also takes other spellings; ids are given in this one
+				parts = append(parts, "false")
+				continue
+			}
+			value = id
+		}
+		*args = append(*args, value)
 		n := len(*args)
 		switch c.Attr {
 		case "emails":
@@ -160,7 +169,7 @@ func whereSCIM(conds []SCIMCond, cols map[string]string, args *[]any) (string, e
 				WHERE lower(e->>'value') = lower($%d) AND ($%d = '' OR lower(e->>'type') = lower($%d)))`, n, n+1, n+1))
 		case "members":
 			parts = append(parts, fmt.Sprintf(`EXISTS (SELECT 1 FROM scim_group_member m WHERE m.tenant_id = g.tenant_id
-				AND m.group_id = g.id AND m.user_id::text = lower($%d))`, n))
+				AND m.group_id = g.id AND m.user_id = $%d)`, n))
 		case "active":
 			parts = append(parts, fmt.Sprintf(`u.active = (lower($%d) = 'true')`, n))
 		default:
@@ -178,7 +187,7 @@ func whereSCIM(conds []SCIMCond, cols map[string]string, args *[]any) (string, e
 }
 
 var scimUserFilterCols = map[string]string{
-	"id":         `u.user_id::text = lower($%d)`,
+	"id":         `u.user_id = $%d`,
 	"username":   `lower(u.user_name) = lower($%d)`,
 	"externalid": `u.external_id = $%d`,
 }

@@ -218,6 +218,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	st.SetReadyGrace(cfg.AppReadyGrace)
 	st.SetDatabaseLimits(cfg.DBStatementTimeout, cfg.DBLockTimeout)
 	st.SetSelfServiceTenants(cfg.DefaultPlan, cfg.MaxTenantsPerUser)
+	st.SetInvitationLimits(store.InvitationLimits{PerDay: cfg.InvitationsPerDay,
+		PerDayUnverified: cfg.InvitationsPerDayUnverified, Pending: cfg.PendingInvitations})
 	if err := st.CheckDefaultPlan(ctx); err != nil {
 		return fmt.Errorf("MATURA_DEFAULT_PLAN: %w", err)
 	}
@@ -334,7 +336,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	server.RequireOperatorSecondFactor(secondFactor)
 	server.SetInvitations(api.Invitations{AcceptURL: cfg.InviteAcceptURL, PublicURL: cfg.PublicURL,
-		Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
+		Product: cfg.ProductName,
+		Issuer:  cfg.Issuer, ClientID: cfg.PortalClientID})
 	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
 	server.SetReadiness(readiness.Install{Product: cfg.ProductName, Env: cfg.Env, Auth: cfg.Auth,
 		KEKConfigured: cfg.KEK != "" || (cfg.KEKProvider != "" && cfg.KEKProvider != "local"), KEKProvider: cfg.KEKProvider,
@@ -344,8 +347,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		TrustedProxies: len(cfg.TrustedProxies), MaxTokenLifetime: maxLifetime, TokenLifetimes: lifetimes.Seen,
 		IsolationEvery: cfg.IsolationCheckEvery})
 	if cfg.SMTPAddr != "" {
-		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
-			User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
+		mailer := &mail.Mailer{Store: st, Log: log, GiveUp: cfg.MailGiveUp, Sender: mail.SMTP{Addr: cfg.SMTPAddr,
+			From: cfg.SMTPFrom, Helo: cfg.SMTPHelo, User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
 		go mailer.Run(background)
 	} else {
 		log.Warn("MATURA_SMTP_ADDR is not set: invitation emails are queued but not sent; " +
@@ -358,7 +361,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	// which the jobs use
 	go server.RunJobs(background)
 	reg := metrics.New()
-	reg.Backlog, reg.Pools, reg.PermissionSync = st.Backlog, pools, cfg.OpenFGAURL != ""
+	reg.Backlog, reg.Ping = metrics.Cached(metrics.BacklogAge, st.Backlog), pool.Ping
+	reg.Pools, reg.PermissionSync = pools, cfg.OpenFGAURL != ""
 	schema := &schemaWatch{check: st.CheckCompatible, log: log, incompatible: func() {
 		server.DrainOutdated() // readiness fails, so load balancers send nothing more
 		stopLoops()

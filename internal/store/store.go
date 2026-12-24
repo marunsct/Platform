@@ -63,10 +63,13 @@ type Store struct {
 	// self-service organisations (SetSelfServiceTenants): their plan, and how many one account may own (0: any)
 	defaultPlan       string
 	maxTenantsPerUser int
-	billingProvider   string // where usage is exported to (SetBillingProvider), for Backlog
+	invitationLimits  InvitationLimits // SetInvitationLimits
+	billingProvider   string           // where usage is exported to (SetBillingProvider), for Backlog
 }
 
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func New(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, invitationLimits: DefaultInvitationLimits}
+}
 
 // SetDatabaseLimits sets how long a statement may run (MATURA_DB_STATEMENT_TIMEOUT) and wait for a lock
 // (MATURA_DB_LOCK_TIMEOUT); zero is no limit. Call it before the store is used. Every transaction of the store sets

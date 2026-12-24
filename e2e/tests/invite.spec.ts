@@ -26,7 +26,7 @@ test("owner invites a person, who creates an account from the email and joins", 
   await sent.getByRole("button", { name: "Done" }).click();
   const row = page.getByRole("row", { name: new RegExp(email) });
   await expect(row).toContainText("pending");
-  expect(linkIn(await mailTo(email, "invited you to"), `${MATURA}/invitations/accept`)).toBe(link);
+  expect(linkIn(await mailTo(email, "You are invited to join an organisation"), `${MATURA}/invitations/accept`)).toBe(link);
 
   const invitee = await fresh();
   await invitee.goto(link);

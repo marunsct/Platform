@@ -17,6 +17,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
+  after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
+  their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
+- **Run the conformance kit again for apps shown as "Verified by probes (reported)".** A run now counts only when it was
+  made with kit 1.3.0 or later and asked for another organisation's records of every kind by id; until then the app is
+  shown as *Door only*, to its customers too, unless its database or its storage holds a higher level. Give every entry of
+  the manifest's `conformance.resources` a `read` endpoint with `{id}`, apply it, and run the kit with `--report-to`. The
+  app's page says what is missing ([steps](docs/guide/isolation-levels.md#when-a-kit-run-is-incomplete)). **Migration
+  0107** (an index on `audit_event` for the kit's results) holds writes to the audit log while it is built: on a large
+  log create it beforehand ([upgrade guide](docs/guide/upgrade.md#the-conformance-kits-evidence-migration-0107)).
 - **Migration 0105** (erasing a person inside apps: two nullable columns on `data_run`, `subject_id` and
   `next_attempt_at`, and two partial indexes) runs after the others and breaks nothing. **Maps that mark person
   columns now erase.** A `person` mark was stored and did nothing; after the upgrade, erasing a person erases their
@@ -114,6 +124,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([upgrade guide](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)).
 - **Run the realm update again** (`keycloak/update_realm.py --apply`): it adds the events of connecting and
   disconnecting Google and GitHub and gives `matura-console` the account page as its home address.
+- **Migrations 0108 and 0109** build twelve indexes, and nothing that is audited can change until 0108 commits. On a
+  large installation, create those on `audit_event`, `role_grant`, `role_collection_grant` and `app_user` beforehand
+  ([upgrade guide](docs/guide/upgrade.md#lookup-indexes-and-audit-retention-migrations-0108-and-0109)).
 - **Migrations 0061 to 0064, 0068 and 0090** run at start or in the chart's Job. 0061 builds three indexes on
   `audit_event`, and nothing that is audited can change until it commits; 0062 builds one on `usage_event`, and usage
   reports wait for it. On a large audit log, create 0061's indexes beforehand with `CREATE INDEX CONCURRENTLY`
@@ -168,6 +181,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation, search and export, one person in two organisations, expired tokens on every verb, what refusals say);
   a manifest that already lists `read`, `update` and `delete` is probed on those too. The kit's own check ids are
   stable; the new ones start with `probe/`.
+- **Conformance kit 1.3.0** says what it did not test: checks of endpoints the manifest does not declare are listed as
+  skipped, the report ends with a block `Not tested`, and the last line reads `PASSED, NOT TESTED: n (...)` when anything
+  was left out. New `--strict`, on by default with `--report-to`: exit code 3 when a check the manifest asks for was not
+  made (`cache` or `tasks` without `--valkey`, say). New checks: an event signature dated in the future is refused, and an
+  older membership event that arrives late changes nothing (with `enforces_membership`). The evidence carries `coverage`,
+  which an older maturad refuses: upgrade maturad before the kit ([guide](docs/guide/conformance.md#reading-the-report)).
+- **Isolation levels:** kinds of record with no `update` or `delete` endpoint declared to the kit are named under *Not
+  covered*. What organisations are shown may be up to a minute old.
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
   ([Send real email](docs/user-guide/getting-started.md#send-real-email)); without them mail still goes to Mailpit.
   Each start now sets the realm's mail server from these settings, replacing one entered by hand in Keycloak.
@@ -254,6 +275,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Invitations have limits per organisation:** 200 a day made or resent, 50 until the organisation has verified an
+  email domain, and 500 open at once. Past one, the answer is 402 `plan-limit` (`limit` `invitations_per_day` or
+  `pending_invitations`; an error per row in a bulk upload) and says what the admin can do. Settings
+  `MATURA_INVITATIONS_PER_DAY`, `MATURA_INVITATIONS_PER_DAY_UNVERIFIED`, `MATURA_PENDING_INVITATIONS`; per plan or
+  organisation `max_invitations_per_day`. Operators are not limited.
+- **The subject of an invitation** of an organisation without a verified domain is "You are invited to join an
+  organisation on Matura"; the text still names the inviter and the organisation.
 - **Storage an app keeps in shared tables is ready as soon as an organisation enables the app.** A new manifest
   setting `ready: auto | app` (on `tenancy` and on each Postgres service) says who confirms that storage is ready. The
   default is `auto` for exactly the combination Postgres, mode `shared`, manager `app` (also with no `tenancy`
@@ -482,8 +510,23 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
   the tables.
 
+- **Performance on large installations.** A person's export of their data, adding someone by address, sign-in through an
+  organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
+  look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
+  whole log.
+- **A page of an app's change feed may be short, or empty, before the feed's end**, with `has_more: true`: one page looks
+  at 50,000 events of all apps at most. The SDKs read on by themselves; a client of your own must go by `has_more` and
+  not by the number of items.
+- **Metrics:** queue sizes are read at most every 15 s; `matura_database_up` says whether the database answers, and the
+  new `matura_metrics_query_ok` whether the queue sizes could be read (alert `MaturaQueueMetricsMissing`).
+- The operator's search for organisations and people takes `%` and `_` as they are, not as wildcards.
+- A batch of usage events that crosses the 80% and 100% thresholds of several meters announces them by meter name and
+  time, not in the order of the batch, and two batches at once no longer end in a 500 for one of them.
+
 ### Security
 
+- One organisation can have only so many invitation messages sent in a day, and organisations take turns in the mail
+  queue, so a long queue of one does not hold up the others' messages.
 - The images are built with Go 1.27.5 (fixes in `net/http`, its HTTP/2 code and `encoding/json`) and on Keycloak
   26.8.3.
 - **Deleting an organisation's data: the review of Matura's own deletion and the agent** (ADR 0012 §22). Who deletes
@@ -597,6 +640,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Invitation emails name the product set in `MATURA_PRODUCT_NAME`, as the trust page does.
+- **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
+  wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good
+  is given up at once.
+- **No message is sent twice** after a lost connection, a database outage or a restart in the middle of a delivery: one
+  the mail server may have taken is given up instead. An invitation sent again or withdrawn while its mail waits goes
+  out once, with the link that works, or not at all.
+- `MATURA_SMTP_FROM` may hold a display name (`Acme ID <no-reply@acme.com>`), maturad gives the mail server the public
+  URL's host in `EHLO` (or `MATURA_SMTP_HELO`), and its messages say `Auto-Submitted: auto-generated`.
 - The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
   limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
   refuses them fails the test.

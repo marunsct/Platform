@@ -354,7 +354,7 @@ func (s *Server) appChanges(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	changes, next, err := s.store.Changes(r.Context(), app, after, limit)
+	changes, next, more, err := s.store.ChangesPage(r.Context(), app, after, limit)
 	if errors.Is(err, store.ErrGone) {
 		problem(w, http.StatusGone, "cursor-expired", err.Error())
 		return
@@ -368,7 +368,7 @@ func (s *Server) appChanges(w http.ResponseWriter, r *http.Request) {
 		items[i] = events.FromChange(s.source, c)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": strconv.FormatInt(next, 10),
-		"has_more": len(changes) == store.FeedLimit(limit)})
+		"has_more": more})
 }
 
 // appSnapshot is GET /v1/apps/{app}/snapshot: the index (no tenant) or one tenant's state, a page at a time with

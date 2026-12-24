@@ -673,8 +673,8 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 		// before Keycloak makes an account: someone who is not an active member is not let in anyway
 		var member bool
 		if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m JOIN app_user u ON u.id = m.user_id
-				WHERE m.tenant_id = $1 AND m.status = 'active' AND lower(u.email) = lower($2))`, conn.TenantID,
+			return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id = $1 AND m.status = 'active'
+				AND m.user_id IN (SELECT u.id FROM app_user u WHERE lower(u.email) = lower($2)))`, conn.TenantID,
 				user.Email).Scan(&member)
 		}); err != nil {
 			return out, err

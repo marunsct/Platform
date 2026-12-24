@@ -83,6 +83,10 @@ sit in a transaction ended.
 | Tenant export bundles | 24 hours after they are ready |
 | Usage events (metering) | not pruned by this version |
 
+The hourly audit retention costs one short lookup per organisation when nothing is due. Looking up invitations by
+address (a person's export, erasing a person) still reads the whole `invitation` table: about 0.1 s for 200,000 rows on
+a test machine.
+
 Backups grow with the same data. The only restore time measured so far is for an 11 MB database
 ([backups](backup.md#how-long-a-restore-takes)).
 

@@ -778,6 +778,73 @@ their rows in apps whose data map marks person columns (`person`), one organisat
 - **Rolling back** needs no restore: the older build never names the columns, and queued erase runs wait until the
   newer build is back.
 
+## Limits on invitations, and mail that is sent once: migration 0106
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0106 | Two columns on `tenant` (`invitations_sent`, `invitations_day`), three nullable columns on `email_outbox` (`handed_over_at`, `invitation_id`, `invitation_send`) and an index on the messages not sent yet | A brief lock on both tables; no table is rewritten |
+
+- **Before you upgrade**, decide whether the default limits fit: 200 invitations a day per organisation, 50 without a
+  verified email domain, 500 open at once. Raise them with
+  [settings or a plan](kubernetes.md#outgoing-email) if organisations of yours invite more people in a day.
+- Where very many messages wait in `email_outbox`, create the index beforehand:
+  `CREATE INDEX CONCURRENTLY email_outbox_tenant_due ON email_outbox (tenant_id, id) WHERE state = 'pending';`
+- **During a rolling upgrade** an older maturad ignores the columns: it counts no invitations, and while it leads the
+  mailer it sends as it did before.
+- **Rolling back** needs no restore.
+
+## The conformance kit's evidence: migration 0107
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0107 | A partial index on `audit_event` that holds the conformance kit's results only, for the isolation levels | Writes to `audit_event`, so every audited change, wait for the whole build. Reads the whole log |
+
+On a large log, create the index beforehand as for [0061](#before-the-upgrade-the-audit-indexes-of-0061), as the owner role
+and outside a transaction, and look for invalid indexes with the query given there:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_evidence ON audit_event ((data #>> '{details,app}'), seq DESC)
+    WHERE tenant_id IS NULL AND action = 'evidence.app-conformance';
+```
+
+How long either takes on a large installation has not been measured. An older maturad works beside the index, and rolling
+back needs no restore.
+
+**Apps shown as "Verified by probes (reported)" fall back until the kit has run again.** A kit run now counts only when it
+was made with kit 1.3.0 or later and asked for another organisation's records of every kind by id. Each such app is shown
+as *Door only* after the upgrade (or keeps *Database-enforced* or *Separate storage* where that holds), to its customers
+too. To keep the gap short, before you upgrade add a `read` endpoint to every entry of the app's `conformance.resources`;
+after it, run the new kit with `--report-to`. The app's page says what is missing
+([the steps](isolation-levels.md#when-a-kit-run-is-incomplete)). Upgrade maturad before the kit: an older maturad refuses
+the new kit's record.
+
+## Lookup indexes and audit retention: migrations 0108 and 0109
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0108 | Twelve indexes: a person's events and grants in every organisation, the grants of a role, accounts by address, access reviews, assistant use, SCIM lists, and small partial ones for background rounds and metrics | Writes to each of the tables wait from its index's build until the migration commits: `audit_event` (so every audited change), `role_grant`, `role_collection_grant`, `app_user` and the rest. Reads all of them |
+| 0109 | The two functions that delete audit events past their retention find them from the oldest one onwards | None |
+
+An earlier build of 1.0 keeps working beside both, and rolling back needs no restore.
+
+On a large installation, create the indexes on the largest tables beforehand, as for
+[0061](#before-the-upgrade-the-audit-indexes-of-0061): as the owner role, outside a transaction, one at a time, and look
+for invalid ones afterwards.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_actor_all ON audit_event (actor_id, id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_grant_subject_all ON role_grant (subject_id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_grant_role ON role_grant (app_id, role);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_collection_grant_grant ON role_collection_grant (grant_id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS app_user_email_lower ON app_user (lower(email));
+```
+
+The others can be created the same way, with the statements in `0108_lookup_indexes.sql`. The build has not been timed on
+a large installation.
+
+`matura_database_up` now says only whether the database answers. If you use alert rules of your own, add one on
+`matura_metrics_query_ok` == 0, as the chart's `MaturaQueueMetricsMissing` does.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

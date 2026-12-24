@@ -55,19 +55,31 @@ func newInvitationToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// compose writes the invitation email in the inviter's words.
+// compose writes the invitation email in the inviter's words. The subject carries the inviter's and the organisation's
+// names, which are free text, only when the organisation has verified a domain.
 func (s *Server) compose(r *http.Request, tid uuid.UUID, token string) store.Compose {
 	tenant := "a team"
 	if t, err := s.store.GetTenant(r.Context(), store.Scope{Operator: true}, tid); err == nil {
 		tenant = t.Name
 	}
-	return s.composeFor(r, tenant, token)
+	write := s.composeFor(r, tenant, token)
+	if verified, err := s.store.HasVerifiedDomain(r.Context(), tid); err == nil && verified {
+		return write
+	}
+	return func(inv store.Invitation) store.Email {
+		e := write(inv)
+		e.Subject = "You are invited to join an organisation on " + s.invites.Product
+		return e
+	}
 }
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // composeFor is compose for a tenant whose name is at hand (one being created has no other way).
 func (s *Server) composeFor(r *http.Request, tenant, token string) store.Compose {
 	p := principalFrom(r.Context())
-	inviter := p.Name
+	tenant = oneLine(tenant)
+	inviter := oneLine(p.Name)
 	if inviter == "" {
 		inviter = p.Email
 	}
@@ -485,6 +497,7 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 				InvitedBy: principalFrom(r.Context()).UserID, Token: token}, s.compose(r, tid, token))
 			var inv2 *store.InvalidError
 			var oo *store.OwnerOnlyError
+			var lim *store.LimitError
 			switch {
 			case err == nil:
 				res.Status, res.ID, res.AcceptURL = "invited", inv.ID.String(), s.acceptLink(token)
@@ -493,6 +506,8 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 				res.Status, res.Error = "error", inv2.Msg
 			case errors.As(err, &oo):
 				res.Status, res.Error = "error", oo.Msg
+			case errors.As(err, &lim):
+				res.Status, res.Error = "error", lim.Msg
 			case errors.Is(err, store.ErrConflict):
 				res.Status, res.Error = "error", "already a member"
 			default:

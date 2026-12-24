@@ -132,9 +132,10 @@ func (s *Store) RecordEvidence(ctx context.Context, sc Scope, kind string, passe
 			map[string]any{"kind": kind, "passed": passed, "details": details}); err != nil {
 			return err
 		}
-		// the chain's head row is locked until commit, so the newest installation event is the one just written
+		// the chain's head row is locked until commit, so the newest installation event is the one just written. Ordered
+		// by both columns of the index audit_event_tenant: by id alone, Postgres walks every organisation's events
 		e, err := scanAudit(tx.QueryRow(ctx, `SELECT `+auditCols+` FROM audit_event
-			WHERE tenant_id IS NULL ORDER BY seq DESC LIMIT 1`))
+			WHERE tenant_id IS NULL ORDER BY tenant_id DESC, id DESC LIMIT 1`))
 		out = evidenceFrom(e)
 		return err
 	})

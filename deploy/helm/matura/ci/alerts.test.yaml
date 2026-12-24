@@ -157,6 +157,21 @@ tests:
         exp_samples:
           - labels: '{alertname="MaturaDatabaseUnreachable"}'
             value: 1
+  # the database answers and the queue query does not
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_database_up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x10'
+      - series: 'matura_metrics_query_ok{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x10'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="MaturaQueueMetricsMissing"}'
+            value: 1
   # a tenth of requests fail
   - interval: 1m
     input_series:

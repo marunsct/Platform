@@ -1565,7 +1565,8 @@ keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
 the isolation check of the app's database and the conformance kit's recorded run, and only evidence that is recent,
 passing and for the current manifest counts. A kit run is recorded only from an operator's own sign-in or a token of the
 scope `app-conformance:<slug>`, only for the manifest Matura holds and within 6 hours of the run, with Matura's own
-time and hash; it is shown as reported by the operator. A recorded run that saw one organisation reach another's
+time and hash; it is shown as reported by the operator. It counts only when it asked for another organisation's records
+of every declared kind by id. A recorded run that saw one organisation reach another's
 records caps the level at Door only. The rows of a shared database are the app's to keep apart; this text says
 how well it was shown, not that Matura enforces it.
 
@@ -2190,7 +2191,12 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`). Outside development, when set: https, and not localhost or a loopback address |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
-| `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
+| `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender (default `no-reply@matura.local`; a display name is allowed: `Acme ID <no-reply@acme.com>`) and optional login |
+| `MATURA_SMTP_HELO` | the name maturad gives the relay in `EHLO` (default: the host of `MATURA_PUBLIC_URL`) |
+| `MATURA_MAIL_GIVE_UP` | how long the relay may be away before the messages queued since then are given up: a Go duration from `1h` to `720h` (default `72h`) |
+| `MATURA_INVITATIONS_PER_DAY` | how many invitations an organisation that has verified a domain may make and resend in a day (UTC): a whole number (default `200`), or `0` for any number. A plan's `max_invitations_per_day` replaces it. Past it: 402 `plan-limit`, `invitations_per_day`. Operators are not limited |
+| `MATURA_INVITATIONS_PER_DAY_UNVERIFIED` | the same until the organisation has verified a domain (default `50`, or `MATURA_INVITATIONS_PER_DAY` when that is lower) |
+| `MATURA_PENDING_INVITATIONS` | how many invitations of an organisation may be open at once: a whole number (default `500`; at least what the organisation may send in a day), or `0` for any number. Past it: 402 `plan-limit`, `pending_invitations` |
 | `MATURA_SMTP_SECURITY` | `starttls` (required), `tls` (TLS from the first byte) or `none` (TLS not required); default `starttls`, `none` in development. With `starttls` nothing is sent to a server that does not offer it; with `none` STARTTLS is still used when the server offers it. The certificate and name are verified whenever TLS is used. Outside development `none` needs a loopback `MATURA_SMTP_ADDR` |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |

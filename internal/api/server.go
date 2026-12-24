@@ -95,6 +95,8 @@ type Server struct {
 	externalPortalsOff bool
 	// launchKeys are the keys launch tickets are signed with, as this replica last read them (launch.go)
 	launchKeys launchKeyCache
+	// levels are the isolation levels organisations are shown, held for a minute (levels.go)
+	levels levelCache
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops

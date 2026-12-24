@@ -27,7 +27,8 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_http_requests_total{method,route,code}` | counter | requests; `route` is the router's pattern or `unmatched`, `code` is `2xx` to `5xx` |
 | `matura_http_request_duration_seconds` | histogram | same labels |
 | `matura_uptime_seconds` | gauge | seconds since this replica started |
-| `matura_database_up` | gauge | 1 when this scrape's database query worked |
+| `matura_database_up` | gauge | 1 when the database answered this scrape |
+| `matura_metrics_query_ok` | gauge | 1 when the queue sizes could be read |
 | `matura_schema_compatible` | gauge | 0 when a newer migration stopped this replica's version; in process, not from the database |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
 | `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
@@ -74,7 +75,8 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_billing_export_failing` | gauge | 1 when the last export ended in an error |
 
 All the metrics above except the HTTP ones and `matura_uptime_seconds` come from the database, so every replica reports
-the same value (aggregate with `max`). They are missing from a scrape when `matura_database_up` is 0.
+the same value (aggregate with `max`). They are read at most every 15 s, so several
+scrapers share one read, and are missing from a scrape when `matura_metrics_query_ok` is 0.
 
 ### What one replica does (in process)
 
@@ -170,13 +172,23 @@ that is, container restarts inside a pod; replaced pods get a new label.
 
 ## MaturaDatabaseUnreachable
 
-Critical. A replica's metrics query fails. Requests answer 500 and readiness answers 503 (exercised: database stopped).
+Critical. The database does not answer a replica. Requests answer 500 and readiness answers 503 (exercised: database stopped).
 
 1. Is PostgreSQL up, and reachable from the pods? Check its log, disk space and `max_connections`
    ([sizing](sizing.md#database-connections)).
 2. Check `MATURA_DATABASE_URL` after a password rotation or failover.
 3. `maturad` reconnects by itself when the database returns (exercised). Background loops stand for election again.
 4. If the database is lost, [restore it](backup.md#restore).
+
+## MaturaQueueMetricsMissing
+
+Warning. The database answers, but the query for the queue sizes failed or took more than 5 s, for 5 minutes. The metrics
+that come from the database are missing, so the alerts on them cannot be raised.
+
+1. Look for what keeps the database busy: `SELECT pid, now() - query_start, query FROM pg_stat_activity WHERE state =
+   'active' ORDER BY 2 DESC`.
+2. After an upgrade, check that the migrations finished (`maturad migrate --check`) and run `ANALYZE` once.
+3. Check the sizes of `outbox`, `email_outbox`, `binding` and `usage_event`.
 
 ## MaturaHighErrorRate
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/marunsct/Platform/internal/conformance/evidence"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/lifecycle"
 )
@@ -277,10 +278,29 @@ func TestDataLoginsApprovalsAndRunsOverHTTP(t *testing.T) {
 	if level["level"] != "door_only" || level["probes"].(map[string]any)["status"] != "none" {
 		t.Fatalf("the operator's level: %v", level)
 	}
-	op.must(http.StatusCreated, "POST", "/admin/v1/evidence", map[string]any{"kind": "app-conformance", "passed": true,
-		"details": map[string]any{"app": "dnotes", "manifest_hash": "sha256:" + strings.Repeat("e", 64), "registered_hash": manifestHash,
-			"kit_version": "1.2.0", "build": "build-secret-7", "time": time.Now().UTC().Format(time.RFC3339),
-			"checks": []map[string]any{{"id": "isolation/notebook/list-other", "status": "pass"}}, "passed": 1, "failed": 0, "skipped": 0}})
+	record := func(readOther string, passed, skipped int) {
+		t.Helper()
+		op.must(http.StatusCreated, "POST", "/admin/v1/evidence", map[string]any{"kind": "app-conformance", "passed": true,
+			"details": map[string]any{"app": "dnotes", "manifest_hash": "sha256:" + strings.Repeat("e", 64), "registered_hash": manifestHash,
+				"kit_version": evidence.LevelKitVersion, "build": "build-secret-7", "time": time.Now().UTC().Format(time.RFC3339),
+				"checks": []map[string]any{{"id": "isolation/notebook/list-other", "status": "pass"},
+					{"id": "isolation/notebook/read-other", "status": readOther}}, "passed": passed, "failed": 0, "skipped": skipped,
+				"coverage": map[string]any{"isolation": map[string]any{"passed": passed, "failed": 0, "skipped": skipped}}}})
+	}
+	// a run that never asked for a record by id does not count: the operator is told what to declare, the organisation
+	// only why
+	record("skipped", 1, 1)
+	level = op.must(http.StatusOK, "GET", "/admin/v1/apps/dnotes/isolation", nil)["level"].(map[string]any)
+	if fix, _ := level["probes"].(map[string]any)["fix"].(string); level["level"] != "door_only" ||
+		level["probes"].(map[string]any)["status"] != "incomplete" || !strings.Contains(fix, "read endpoint") {
+		t.Fatalf("the operator's level after a run without records asked for by id: %v", level)
+	}
+	data = alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/apps/dnotes/data", nil)
+	if raw, _ := json.Marshal(data["isolation"]); !strings.Contains(string(raw), "by id (notebook)") ||
+		strings.Contains(string(raw), "read endpoint") {
+		t.Fatalf("the organisation's level after that run: %s", raw)
+	}
+	record("pass", 2, 0)
 	level = op.must(http.StatusOK, "GET", "/admin/v1/apps/dnotes/isolation", nil)["level"].(map[string]any)
 	if level["level"] != "verified_by_probes" || level["probes"].(map[string]any)["build"] != "build-secret-7" {
 		t.Fatalf("the operator's level after a run: %v", level)
