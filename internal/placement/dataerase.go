@@ -27,6 +27,12 @@ func (p *Provisioner) nextErase(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// not while the organisation's login is being changed
+	free, err := p.lanes.wait(ctx, j.TenantID)
+	if err != nil {
+		return false, err
+	}
+	defer free()
 	jctx, cancel := context.WithTimeout(ctx, p.deleteLimit())
 	defer cancel()
 	var mu sync.Mutex

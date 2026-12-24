@@ -25,6 +25,9 @@ type Backlog struct {
 	// longest a binding maturad provisions has been waiting in the requested state; one that waits for an operator to
 	// assign its dedicated server is not counted
 	OldestRequestedBindingAge float64
+	// longest an organisation's own login has not been what its status asks for: a suspension, or the return from one,
+	// that has not taken effect in its storage
+	OldestRoleChangeAge float64
 	// longest a binding the app manages has been waiting for the app: to confirm its storage (requested) or, in a
 	// deleted organisation, its data's deletion (retiring)
 	OldestAppBindingWaitAge float64
@@ -110,6 +113,14 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 			Scan(&b.BindingsFailed, &b.OldestRequestedBindingAge, &b.OldestAppBindingWaitAge,
 				&b.PasswordChangesFailing, &b.DriftFindings,
 				&b.DriftChecksOverdue); err != nil {
+			return err
+		}
+		// only flagged bindings are read (NextRoleJob); one made after the status changed waits since then
+		if err := tx.QueryRow(ctx, `SELECT coalesce(extract(epoch FROM now() - min(greatest(t.updated_at, p.updated_at))), 0)
+			FROM binding p JOIN tenant t ON t.id = p.tenant_id
+			WHERE p.role_check AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant')
+				AND p.state <> 'deleted' AND p.role_name IS NOT NULL AND p.instance_id IS NOT NULL
+				AND p.login_disabled <> `+loginDisabled).Scan(&b.OldestRoleChangeAge); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*),

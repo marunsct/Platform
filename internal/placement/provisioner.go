@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,14 +51,23 @@ type Provisioner struct {
 	// DeleteBudget is how long one turn of a deletion by Matura (delete.by: matura, ADR 0012 §5.3) deletes before it
 	// gives the loop back; default 30 seconds. The turn also counts before and after, each bounded by DataTimeout.
 	DeleteBudget time.Duration
+	// ReconcileEvery is how often the leader looks for bindings that tenants and manifests ask for and nobody requested;
+	// default 30 seconds. An app that changed, or an organisation that began to be deleted, is looked at at once.
+	ReconcileEvery time.Duration
 	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
 
 	// unreachable holds until when no password is changed on an instance that could not be connected to.
 	unreachable map[uuid.UUID]time.Time
+	// reconciled is when bindings were last reconciled (zero: there may be more to do) and reconciledAt what
+	// BindingWorkMark said then.
+	reconciled   time.Time
+	reconciledAt string
+
+	lanes lanes
 }
 
-// roleShare is how many logins are changed for each password and each placement while all three wait.
+// roleShare is how many logins Round changes for each password and each placement while all three wait.
 const roleShare = 4
 
 // unreachablePause is how long the other passwords due on an instance wait after it could not be connected to: each
@@ -71,6 +81,10 @@ func (p *Provisioner) defaults() {
 	if p.Log == nil {
 		p.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if p.ReconcileEvery == 0 {
+		p.ReconcileEvery = 30 * time.Second
+	}
+	p.lanes.init()
 	if p.JobTimeout == 0 {
 		p.JobTimeout = max(5*time.Minute, p.StatementTimeout+time.Minute)
 	}
@@ -93,19 +107,7 @@ func (p *Provisioner) Run(ctx context.Context) {
 		}
 		if ok {
 			done := stats.Leading(stats.Provisioner)
-			for lctx.Err() == nil {
-				_, err := p.Round(lctx)
-				if lctx.Err() == nil {
-					stats.Round(stats.Provisioner, err)
-					if err != nil {
-						p.Log.Warn("provisioner round failed", "err", err)
-					}
-				}
-				select {
-				case <-lctx.Done():
-				case <-time.After(p.Interval):
-				}
-			}
+			p.lead(lctx)
 			done()
 			release()
 		}
@@ -116,117 +118,188 @@ func (p *Provisioner) Run(ctx context.Context) {
 	}
 }
 
-// Round handles the roles, passwords and placements that are due, up to about a hundred, and returns how many it
-// handled (tests call it directly). Each kind takes its turn, so that a backlog of one does not hold the others back:
-// up to roleShare logins first, since a suspension should not wait behind storage being created, then a password, so
-// that shared mode's next tenant is given the password its roles have, then a placement, then a count of an app's
-// rows, and once a round a turn of a deletion by Matura, a turn of an erasure of a person by Matura and an isolation
-// check. The drift pass comes last: nothing waits for it.
-func (p *Provisioner) Round(ctx context.Context) (int, error) {
-	p.defaults()
+// lead works in two lanes until ctx ends (see lanes), and returns when both have stopped: no work goes on once another
+// replica may lead.
+func (p *Provisioner) lead(ctx context.Context) {
+	p.reconciled = time.Time{} // what the leader before knew is not known here
+	var logins sync.WaitGroup
+	defer stats.Idle(stats.RoleChanges) // after the lane has ended
+	defer logins.Wait()
+	logins.Add(1)
+	go func() {
+		defer logins.Done()
+		for ctx.Err() == nil {
+			_, err := p.logins(ctx)
+			if ctx.Err() == nil {
+				stats.Round(stats.RoleChanges, err)
+				if err != nil {
+					p.Log.Warn("provisioner: changing logins failed", "err", err)
+				}
+			}
+			freed := p.lanes.freed
+			if err != nil {
+				freed = nil // a store that fails is not asked again before the interval has passed
+			}
+			select {
+			case <-ctx.Done():
+			case <-freed:
+			case <-time.After(p.Interval):
+			}
+		}
+	}()
+	for ctx.Err() == nil {
+		_, err := p.round(ctx, false)
+		if ctx.Err() == nil {
+			stats.Round(stats.Provisioner, err)
+			if err != nil {
+				p.Log.Warn("provisioner round failed", "err", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(p.Interval):
+		}
+	}
+}
+
+// roundLimit is about how many things one round handles before the loop looks at its clock again.
+const roundLimit = 100
+
+// logins changes the logins that are due and says how many it changed. Those of an organisation whose storage the
+// other lane works on wait until it is let go.
+func (p *Provisioner) logins(ctx context.Context) (done int, err error) {
 	kinds := slices.Sorted(maps.Keys(p.drivers()))
 	if len(kinds) == 0 {
 		return 0, errors.New("the provisioner has no driver")
 	}
-	// bindings the loop owes: a service added to an app, or a deletion an older replica started. They are requested
-	// here and provisioned below, so they are not counted.
-	if _, err := p.Store.ReconcileBindings(ctx); err != nil {
-		p.Log.Warn("reconciling bindings failed", "err", err) // nothing else waits behind it
+	for done < roundLimit && ctx.Err() == nil {
+		handled, err := p.nextRole(ctx, kinds)
+		if err != nil || !handled {
+			return done, err
+		}
+		done++
 	}
+	return done, ctx.Err()
+}
+
+// reconcile requests the bindings the loop owes: a service added to an app, or a deletion an older replica started.
+// They are provisioned by the round that follows, so they are not counted. It reads every organisation's apps, so
+// unless always is set it does so at once only when an app was changed or an organisation began to be deleted, and
+// otherwise every ReconcileEvery; while it finds work it goes on each round. Nothing else waits behind a failure.
+func (p *Provisioner) reconcile(ctx context.Context, always bool) {
+	mark := ""
+	if !always {
+		var err error
+		if mark, err = p.Store.BindingWorkMark(ctx); err != nil {
+			p.Log.Warn("reconciling bindings failed", "err", err)
+			return
+		}
+		if mark == p.reconciledAt && time.Since(p.reconciled) < p.ReconcileEvery {
+			return
+		}
+	}
+	n, err := p.Store.ReconcileBindings(ctx)
+	if err != nil {
+		p.Log.Warn("reconciling bindings failed", "err", err)
+	}
+	p.reconciled, p.reconciledAt = time.Now(), mark
+	if n > 0 {
+		p.reconciled = time.Time{} // each call does a limited number: there may be more
+	}
+}
+
+// Round does the work of both lanes in turn, up to about a hundred things, and returns how many it handled (tests call
+// it directly; Run has the logins changed beside the rest). Each kind takes its turn, so that a backlog of one does
+// not hold the others back: up to roleShare logins first, then a password, so that shared mode's next tenant is given
+// the password its roles have, then a placement, then a count of an app's rows, and once a round a turn of a deletion
+// by Matura, a turn of an erasure of a person by Matura and an isolation check. The drift pass comes last: nothing
+// waits for it.
+//
+// A kind whose step fails (its outcome cannot be recorded, say) is left for the next round, and the others go on: the
+// error returned joins what failed.
+func (p *Provisioner) Round(ctx context.Context) (int, error) {
+	p.defaults()
+	return p.round(ctx, true)
+}
+
+func (p *Provisioner) round(ctx context.Context, all bool) (int, error) {
+	kinds := slices.Sorted(maps.Keys(p.drivers()))
+	if len(kinds) == 0 {
+		return 0, errors.New("the provisioner has no driver")
+	}
+	p.reconcile(ctx, all)
 	ctx, closeConns := sharingDriftConns(ctx)
 	defer closeConns()
-	const limit = 100
 	done := 0
-	// once no password change is due none is looked for again this round: finding that out is the dearest question
-	passwords := true
-	// at most one isolation check a round: it reads many tables, and the roles and passwords wait behind it
-	isolation := true
-	// at most one turn of a deletion by Matura a round: a long deletion takes turns with everything else, and the
-	// round ends, as it does when the rest is done, so that reconciling and the drift pass are not held up either
-	deleting := true
-	// and at most one turn of an erasure of a person in an app (W11), for the same reason
-	erasing := true
-	for done < limit {
-		before := done
-		for range roleShare {
-			handled, err := p.nextRole(ctx, kinds)
-			if err != nil {
-				return done, err
-			}
-			if !handled {
-				break
-			}
-			done++
+	var failed []error
+	// what is not looked at again this round: a kind that failed, or that has had its share
+	over := map[string]bool{}
+	step := func(name string, next func() (bool, error)) (handled bool) {
+		if over[name] || ctx.Err() != nil {
+			return false
 		}
-		if passwords {
-			handled, err := p.nextPassword(ctx, kinds)
-			if err != nil {
-				return done, err
-			}
-			if passwords = handled; handled {
-				done++
-			}
-		}
-		handled, err := p.nextPlacement(ctx, kinds)
+		handled, err := next()
 		if err != nil {
-			return done, err
+			failed = append(failed, fmt.Errorf("%s: %w", name, err))
+			over[name] = true
+			return false
 		}
 		if handled {
 			done++
 		}
+		return handled
+	}
+	once := func(name string, next func() (bool, error)) {
+		step(name, next)
+		over[name] = true
+	}
+	for done < roundLimit && ctx.Err() == nil {
+		before := done
+		if all {
+			for range roleShare {
+				if !step("logins", func() (bool, error) { return p.nextRole(ctx, kinds) }) {
+					break
+				}
+			}
+		}
+		// once no password change is due none is looked for again this round: finding that out is the dearest question
+		if !step("passwords", func() (bool, error) { return p.nextPassword(ctx, kinds) }) {
+			over["passwords"] = true
+		}
+		step("placements", func() (bool, error) { return p.nextPlacement(ctx, kinds) })
 		// one count of an app's rows per turn, after the work that waits for people: it may be slow, and bounded
-		if data, err := p.nextData(ctx); err != nil {
-			return done, err
-		} else if data {
-			done++
-		}
-		if deleting {
-			handled, err := p.nextDelete(ctx)
-			if err != nil {
-				return done, err
-			}
-			if deleting = false; handled {
-				done++
-			}
-		}
-		if erasing {
-			handled, err := p.nextErase(ctx)
-			if err != nil {
-				return done, err
-			}
-			if erasing = false; handled {
-				done++
-			}
-		}
-		if isolation {
-			handled, err := p.nextIsolation(ctx)
-			if err != nil {
-				return done, err
-			}
-			if isolation = false; handled {
-				done++
-			}
-		}
-		if done == before {
-			checked, err := p.checkDrift(ctx, kinds)
-			if err != nil || !checked {
-				return done, err
-			}
-			done++
+		step("counts", func() (bool, error) { return p.nextData(ctx) })
+		// at most one turn of a deletion by Matura a round: a long deletion takes turns with everything else, and the
+		// round ends, as it does when the rest is done, so that reconciling and the drift pass are not held up either;
+		// and at most one turn of an erasure of a person in an app (W11), for the same reason
+		once("deletions", func() (bool, error) { return p.nextDelete(ctx) })
+		once("erasures", func() (bool, error) { return p.nextErase(ctx) })
+		// at most one isolation check a round: it reads many tables, and the passwords wait behind it
+		once("isolation checks", func() (bool, error) { return p.nextIsolation(ctx) })
+		if done == before && !step("drift checks", func() (bool, error) { return p.checkDrift(ctx, kinds) }) {
+			break
 		}
 	}
-	return done, nil
+	if err := ctx.Err(); err != nil {
+		failed = append(failed, err)
+	}
+	return done, errors.Join(failed...)
 }
 
 // nextRole changes the next login that is due, and says whether there was one.
 func (p *Provisioner) nextRole(ctx context.Context, kinds []string) (bool, error) {
-	r, err := p.Store.NextRoleJob(ctx, kinds...)
+	var r store.RoleJob
+	free, err := p.lanes.next(func(held []uuid.UUID) (org uuid.UUID, err error) {
+		r, err = p.Store.NextRoleJobElsewhere(ctx, held, kinds...)
+		return r.TenantID, err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer free()
 	jctx, cancel := p.job(ctx)
 	defer cancel()
 	if err := p.changeRole(jctx, r); err != nil {
@@ -246,13 +319,21 @@ func (p *Provisioner) nextPassword(ctx context.Context, kinds []string) (bool, e
 			delete(p.unreachable, instance)
 		}
 	}
-	w, err := p.Store.NextPasswordJobElsewhere(ctx, paused, kinds...)
+	var w store.PasswordJob
+	free, err := p.lanes.next(func(held []uuid.UUID) (org uuid.UUID, err error) {
+		w, err = p.Store.NextPasswordJobElsewhere(ctx, paused, kinds...)
+		if err == nil && slices.Contains(held, w.TenantID) {
+			err = store.ErrNotFound // its login is being changed: the next round
+		}
+		return w.TenantID, err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer free()
 	if err := p.changePassword(ctx, w); err != nil {
 		p.Log.Warn("changing a database password failed", "app", w.AppID, "server", w.DBServerID,
 			"shared", w.Shared, "err", err)
@@ -263,13 +344,18 @@ func (p *Provisioner) nextPassword(ctx context.Context, kinds []string) (bool, e
 
 // nextPlacement creates or drops the storage of the next placement that is due, and says whether there was one.
 func (p *Provisioner) nextPlacement(ctx context.Context, kinds []string) (bool, error) {
-	j, err := p.Store.NextPlacementJob(ctx, kinds...)
+	var j store.PlacementJob
+	free, err := p.lanes.next(func(held []uuid.UUID) (org uuid.UUID, err error) {
+		j, err = p.Store.NextPlacementJobElsewhere(ctx, held, kinds...)
+		return j.TenantID, err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer free()
 	jctx, cancel := p.job(ctx)
 	defer cancel()
 	if j.Retire {
@@ -409,13 +495,18 @@ func (p *Provisioner) drop(ctx context.Context, j store.PlacementJob) error {
 // checkDrift makes the next drift check that is due, repairs what it can and records it, and says whether there was
 // one.
 func (p *Provisioner) checkDrift(ctx context.Context, kinds []string) (bool, error) {
-	j, err := p.Store.NextDriftJob(ctx, kinds...)
+	var j store.DriftJob
+	free, err := p.lanes.next(func(held []uuid.UUID) (org uuid.UUID, err error) {
+		j, err = p.Store.NextDriftJobElsewhere(ctx, held, kinds...)
+		return j.TenantID, err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer free()
 	d, err := p.driver(j.Kind)
 	jctx, cancel := p.job(ctx)
 	defer cancel()

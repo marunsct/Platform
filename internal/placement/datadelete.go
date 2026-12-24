@@ -39,8 +39,8 @@ func (p *Provisioner) deleteBudget() time.Duration {
 
 // deleteLimit bounds a whole turn: the budget covers the batches only, and the engine counts every table before and
 // after them (W5 review, finding 9), each count bounded like a check (DataTimeout), and the end of the last statement.
-// It is also the longest the loop's other work (a suspension, a password) waits behind one turn: 2 m 45 s with the
-// defaults.
+// It is also the longest the loop's other work (a password, a placement) waits behind one turn: 2 m 45 s with the
+// defaults. Another organisation's suspension does not wait for it (lanes).
 func (p *Provisioner) deleteLimit() time.Duration {
 	return p.deleteBudget() + 2*p.dataTimeout() + budgetMargin
 }
@@ -66,6 +66,12 @@ func (p *Provisioner) nextDelete(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// not while the organisation's login is being changed
+	free, err := p.lanes.wait(ctx, j.TenantID)
+	if err != nil {
+		return false, err
+	}
+	defer free()
 	jctx, cancel := context.WithTimeout(ctx, p.deleteLimit())
 	defer cancel()
 	var mu sync.Mutex
