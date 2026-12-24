@@ -987,6 +987,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
 - The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
   as a login's purpose, and says what Matura does with the delete login.
+- The OpenAPI document declares what the server sends: a `default` problem and each error status of an operation, the scope
+  an operator token needs (`x-matura-operator-scope`), `Idempotency-Key` on every POST that honours it and on nothing else,
+  the members of `data-held` and other problems, request bodies that take no other fields, and members it left out
+  (`auth.resources` and `conformance` of a manifest, a plan's `services`, most sections of an organisation's export). A
+  change of a workspace takes `active` or `archived`, one of a member `active` or `deactivated`. The server is unchanged.
 - **Sign-in events reach the audit log after an outage of maturad.** Keycloak's listener keeps them for ten minutes and
   sends them again, in batches, with sign-ins and sign-outs ahead of failed sign-ins. What is lost all the same is
   recorded as `signin.events_lost` in the installation log and counted in `matura_signin_events_lost_total`.

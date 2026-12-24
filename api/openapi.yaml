@@ -9139,12 +9139,24 @@ paths:
       operationId: markAppPlacementDeleted
       x-stability: stable
       summary: Confirm the tenant's data is deleted
-      description: The app has removed the tenant's data from storage it manages.
+      description: |
+        The app has removed the tenant's data from storage it manages. `report` is the app's own account of what it
+        deleted, as with a binding's `:deleted`.
       tags: [app-backend, placements]
       security:
         - appBasic: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                report:
+                  $ref: '#/components/schemas/AppDeletionReport'
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
