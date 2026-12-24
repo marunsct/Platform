@@ -70,7 +70,7 @@ func (c *Checker) suspension(ctx context.Context) {
 		return
 	}
 	if len(c.working()) == 0 {
-		c.add(id, g, title, Skip, "no resource to call")
+		c.missed(id, g, title, "no resource to call")
 		return
 	}
 	s, err := c.readyTenant(ctx, "S")
@@ -115,7 +115,7 @@ func (c *Checker) revocation(ctx context.Context) {
 	}
 	rs := c.working()
 	if len(rs) == 0 {
-		c.add(id, g, title, Skip, "no resource to call")
+		c.missed(id, g, title, "no resource to call")
 		return
 	}
 	p := c.newPrincipal("R")

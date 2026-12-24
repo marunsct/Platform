@@ -11,6 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,6 +35,37 @@ func Current(recordedAt, now time.Time) bool {
 // Stale is the opposite of Current.
 func Stale(recordedAt, now time.Time) bool { return !Current(recordedAt, now) }
 
+// Count is how the checks of one group ended.
+type Count struct {
+	Passed  int `json:"passed"`
+	Failed  int `json:"failed"`
+	Skipped int `json:"skipped"`
+}
+
+// LevelKitVersion is the first kit whose runs count for an app's isolation level: from it on, the kit lists what it had
+// no endpoint for as skipped checks.
+const LevelKitVersion = "1.3.0"
+
+// VersionAtLeast says whether v is a release version (major.minor.patch) of min or later. Anything else is not.
+func VersionAtLeast(v, min string) bool {
+	a, okA := parseVersion(v)
+	b, okB := parseVersion(min)
+	return okA && okB && slices.Compare(a, b) >= 0
+}
+
+func parseVersion(s string) ([]int, bool) {
+	parts := strings.Split(s, ".")
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 31)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = int(n)
+	}
+	return out, len(parts) == 3
+}
+
 // Details is the body of the details of app-conformance evidence.
 type Details struct {
 	App          string `json:"app"`           // the app's slug
@@ -47,6 +81,9 @@ type Details struct {
 	Passed         int       `json:"passed"`
 	Failed         int       `json:"failed"`
 	Skipped        int       `json:"skipped"`
+	// Coverage counts the same checks by group (authentication, isolation, probes, ...), so that a reader sees what a
+	// pass is about. A kit from before 1.3.0 does not send it.
+	Coverage map[string]Count `json:"coverage,omitempty"`
 }
 
 // Check is one check or probe of a run.
@@ -58,6 +95,7 @@ type Check struct {
 var (
 	appSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	hashRE    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	groupRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,49}$`)
 	checkIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
 	versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$`)
 	buildRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
@@ -114,6 +152,18 @@ func Parse(details json.RawMessage, passed bool, now time.Time) (Details, error)
 	}
 	if d.Passed != pass || d.Failed != fail || d.Skipped != skip {
 		return d, errors.New("details.passed, failed and skipped must count the checks")
+	}
+	if d.Coverage != nil {
+		var sum Count
+		for group, n := range d.Coverage {
+			if !groupRE.MatchString(group) || n.Passed < 0 || n.Failed < 0 || n.Skipped < 0 {
+				return d, fmt.Errorf("details.coverage: %q is not a group with its counts", group)
+			}
+			sum.Passed, sum.Failed, sum.Skipped = sum.Passed+n.Passed, sum.Failed+n.Failed, sum.Skipped+n.Skipped
+		}
+		if sum != (Count{Passed: pass, Failed: fail, Skipped: skip}) {
+			return d, errors.New("details.coverage must count every check once")
+		}
 	}
 	if passed != (fail == 0) {
 		return d, errors.New("passed must be true exactly when no check failed")

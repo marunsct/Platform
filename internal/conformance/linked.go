@@ -437,7 +437,7 @@ func (c *Checker) cacheChecks(ctx context.Context) {
 	}
 	const g = "cache"
 	if c.linked == nil {
-		c.add("cache", g, "cache keys of two tenants", Skip, "no Valkey server was given (--valkey)")
+		c.missed("cache", g, "cache keys of two tenants", "no Valkey server was given (--valkey)")
 		return
 	}
 	markers := map[*principal]string{}
@@ -543,7 +543,7 @@ func (c *Checker) taskChecks(ctx context.Context) {
 	}
 	const g = "tasks"
 	if c.linked == nil {
-		c.add("tasks", g, "tasks of two tenants", Skip, "no Valkey server was given (--valkey)")
+		c.missed("tasks", g, "tasks of two tenants", "no Valkey server was given (--valkey)")
 		return
 	}
 	wait := c.cfg.TaskWait
@@ -583,7 +583,7 @@ func (c *Checker) taskChecks(ctx context.Context) {
 		}
 		switch {
 		case len(sent) == 0:
-			c.add("tasks/header-"+low, g, title, Skip, "no message in Celery's format was seen under the broker's "+
+			c.missed("tasks/header-"+low, g, title, "no message in Celery's format was seen under the broker's "+
 				"keyspace")
 		case len(wrong) > 0:
 			c.add("tasks/header-"+low, g, title, Fail, strings.Join(wrong[:min(len(wrong), 5)], "; "))
@@ -616,7 +616,7 @@ func (c *Checker) forged(ctx context.Context, template *message, marker string, 
 	}
 	skip := func(why string) {
 		for _, k := range cases {
-			c.add("tasks/"+k.key, g, k.title, Skip, why)
+			c.missed("tasks/"+k.key, g, k.title, why)
 		}
 	}
 	if template == nil {

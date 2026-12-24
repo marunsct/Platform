@@ -17,7 +17,7 @@ import (
 
 // KitVersion is the version of the kit's checks. It goes up when a check or probe is added, changed or removed, so that
 // evidence says which checks a pass covers.
-const KitVersion = "1.2.0"
+const KitVersion = "1.3.0"
 
 // Evidence is what the kit posts to POST /admin/v1/evidence: the result as evidence of kind app-conformance.
 type Evidence struct {
@@ -29,17 +29,19 @@ type Evidence struct {
 // Evidence turns a run into evidence. build is what the operator names as the build of the app tested (a version or an
 // image digest), and may be empty. The evidence holds the check ids and their statuses and nothing the app answered.
 func (r Report) Evidence(m *Manifest, build string, at time.Time) Evidence {
-	d := evidence.Details{App: m.Slug, ManifestHash: m.Hash, RegisteredHash: m.RegisteredHash, KitVersion: KitVersion, Build: build, Time: at.UTC().Truncate(time.Second)}
+	d := evidence.Details{App: m.Slug, ManifestHash: m.Hash, RegisteredHash: m.RegisteredHash, KitVersion: KitVersion, Build: build, Time: at.UTC().Truncate(time.Second),
+		Coverage: map[string]evidence.Count{}}
 	for _, c := range r.Checks {
-		status := c.Status
+		status, n := c.Status, d.Coverage[c.Group]
 		switch status {
 		case Skip:
-			status, d.Skipped = "skipped", d.Skipped+1
+			status, d.Skipped, n.Skipped = "skipped", d.Skipped+1, n.Skipped+1
 		case Fail:
-			d.Failed++
+			d.Failed, n.Failed = d.Failed+1, n.Failed+1
 		default:
-			status, d.Passed = "pass", d.Passed+1
+			status, d.Passed, n.Passed = "pass", d.Passed+1, n.Passed+1
 		}
+		d.Coverage[c.Group] = n
 		d.Checks = append(d.Checks, evidence.Check{ID: c.ID, Status: status})
 	}
 	return Evidence{Kind: evidence.Kind, Passed: d.Failed == 0, Details: d}

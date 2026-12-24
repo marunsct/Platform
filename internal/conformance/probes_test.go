@@ -53,11 +53,21 @@ func text(rep Report) string {
 }
 
 func TestHonestAppPassesEveryProbe(t *testing.T) {
-	for name, manifest := range map[string]string{"flat": notesManifest, "nested": nestedManifest} {
+	for name, c := range map[string]struct {
+		manifest string
+		skipped  []string // what the manifest gives no endpoint for: the projects have no update and no delete
+	}{"flat": {notesManifest, nil}, "nested": {nestedManifest, []string{"isolation/projects/update-other",
+		"isolation/projects/delete-other", "probe/projects/swapped-tenant-update", "probe/projects/swapped-tenant-delete"}}} {
 		t.Run(name, func(t *testing.T) {
-			rep, _ := runAgainst(t, leaks{}, manifest)
-			if !rep.OK || rep.Skipped != 0 {
-				t.Fatalf("an honest app passes every check, none skipped:\n%s", text(rep))
+			rep, _ := runAgainst(t, leaks{}, c.manifest)
+			var skipped []string
+			for _, r := range rep.Checks {
+				if r.Status == Skip {
+					skipped = append(skipped, r.ID)
+				}
+			}
+			if !rep.OK || !slices.Equal(skipped, c.skipped) {
+				t.Fatalf("an honest app passes every check, only %v skipped:\n%s", c.skipped, text(rep))
 			}
 			groups := map[string]int{}
 			for _, c := range rep.Checks {
