@@ -341,6 +341,13 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ..
 		if len(sole) > 0 {
 			return &LastOwnerError{Tenants: sole}
 		}
+		if cur.Email != nil && *cur.Email != "" {
+			// their open invitations before any audit chain, as whoever revokes one takes them
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM invitation WHERE email_lower = lower($1) AND state = 'pending'
+				ORDER BY id FOR UPDATE`, *cur.Email); err != nil {
+				return err
+			}
+		}
 		for i, tid := range tenants {
 			if err := revokeGrantsOf(ctx, tx, tid, id); err != nil {
 				return err

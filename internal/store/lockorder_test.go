@@ -265,3 +265,23 @@ func TestOwnerInvitationSentAgainWhileAccepted(t *testing.T) {
 		}
 	})
 }
+
+// TestAccountDeletedWhileItsInvitationIsRevoked: both take the invitation before the organisation's chain.
+func TestAccountDeletedWhileItsInvitationIsRevoked(t *testing.T) {
+	w := newLockWorld(t)
+	inv, err := w.st.CreateInvitation(ctx, w.sc, w.t.ID, store.NewInvitation{Email: "leaver@acme.test", TenantRole: "member",
+		InvitedBy: w.owner, Token: "a-token"}, func(store.Invitation) store.Email { return store.Email{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaver := user(t, w.st, "leaver@acme.test")
+	if _, err := w.st.AddMember(ctx, w.sc, w.t.ID, leaver, "member"); err != nil {
+		t.Fatal(err)
+	}
+	revoked, deleted := w.overlap(t, chainHead, 1,
+		func(st *store.Store) error { return st.RevokeInvitation(ctx, w.sc, w.t.ID, inv.ID) },
+		func(st *store.Store) error { return st.DeleteUser(ctx, store.Scope{Operator: true}, leaver) })
+	if revoked != nil || deleted != nil {
+		t.Fatalf("revoked: %v; deleted: %v", revoked, deleted)
+	}
+}
