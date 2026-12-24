@@ -14,6 +14,12 @@ class BadSignature(Exception):
     """The webhook is not from Matura, was changed, or is too old (answer 401 and do not apply it)."""
 
 
+def require_secret(secret: str | bytes) -> None:
+    """Raise :class:`ValueError` for an empty signing secret: anyone could sign with it."""
+    if not secret:
+        raise ValueError("matura: the webhook signing secret is empty; is its setting missing?")
+
+
 def sign(secret: str | bytes, body: bytes, at: int | None = None) -> str:
     key = secret.encode() if isinstance(secret, str) else secret
     t = str(int(time.time()) if at is None else at)
@@ -25,8 +31,9 @@ def verify(secret: str | bytes, header: str | None, body: bytes, now: float | No
 
     Matura sends one ``v1`` value for each secret it signs with: after an operator rotates the endpoint's secret
     (``:rotate-secret``), the new secret's first and the replaced one's until it expires, so a receiver holding either
-    accepts the event. A header is accepted when any one matches.
+    accepts the event. A header is accepted when any one matches. An empty ``secret`` raises :class:`ValueError`.
     """
+    require_secret(secret)
     if not header:
         raise BadSignature("missing Matura-Signature")
     key = secret.encode() if isinstance(secret, str) else secret

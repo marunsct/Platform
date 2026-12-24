@@ -8,12 +8,13 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from .contract import PRUNE_BATCH, Contract, listed_in
+from .contract import PRUNE_BATCH, Contract, InvalidEvent, _maybe, listed_in
 from .entitlements import Quota, TenantEntitlements, Usage, usage_body, usage_results
 from .errors import DEFAULT_RETRIES, MaturaAPIError, send, send_sync
 
@@ -307,7 +308,7 @@ class MaturaAPI:
 
 
 class SyncMaturaAPI:
-    """The data-placement, binding, entitlement and data-key calls of :class:`MaturaAPI` for synchronous code
+    """The data-placement, binding, entitlement, data-key and revocation calls of :class:`MaturaAPI` for synchronous code
     (:class:`matura.db.SyncTenantRouter`, :mod:`matura.migrate`), with the same errors and retries."""
 
     def __init__(self, base_url: str, app: str, client_id: str, client_secret: str, *,
@@ -345,6 +346,10 @@ class SyncMaturaAPI:
         """:meth:`MaturaAPI.my_tenants`."""
         r = self._request("GET", "/v1/me/tenants", headers=_bearer(user_token), auth=_no_auth)
         return _checked(r)["items"]
+
+    def revocations(self) -> dict[str, Any]:
+        """:meth:`MaturaAPI.revocations`."""
+        return self._send("GET", f"/v1/apps/{_seg(self.app)}/revocations")
 
     def snapshot(self, tenant: str | None = None, *, limit: int | None = None, page: str | None = None) -> dict[str, Any]:
         """:meth:`MaturaAPI.snapshot`."""
@@ -494,11 +499,45 @@ def snapshot_events(snap: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+#: What the streams of blocked tenants in ``matura_sync_cursor`` start with; the tenant's id follows.
+_BLOCKED = "blocked:"
+
+
+@dataclass
+class FeedReport:
+    """What one catch-up of :class:`Sync` did."""
+
+    applied: int = 0
+    """Events that were new."""
+    skipped: dict[str, str] = field(default_factory=dict)
+    """Event id: why it is invalid. It is not tried again."""
+    blocked: dict[str, str] = field(default_factory=dict)
+    """Tenant: why its events wait. The next catch-up tries again."""
+
+    @property
+    def ok(self) -> bool:
+        """Every event read was applied."""
+        return not self.skipped and not self.blocked
+
+    def _add(self, other: FeedReport) -> None:
+        self.applied += other.applied
+        self.skipped.update(other.skipped)
+        self.blocked.update(other.blocked)
+
+
+def _tenant_of(event: dict[str, Any]) -> str:
+    return str(event.get("tenantid") or "").lower()
+
+
 class Sync:
     """Keeps the contract tables current from the feed: ``bootstrap`` once, then ``catch_up`` at start-up and hourly.
 
     ``begin`` returns a context manager yielding a connection in a transaction (for example ``engine.begin``).
     Each page is applied and its cursor stored in one transaction, so a crash repeats at most one page.
+
+    One tenant holds nobody back: when an event of a tenant cannot be applied (its hook fails, say), that tenant's
+    events wait, in order, and the others go on. Its place in the feed is kept in ``matura_sync_cursor``, under
+    ``blocked:<tenant>``, and the next catch-up starts with it. An event that lacks what the contract needs is skipped.
     """
 
     def __init__(self, api: MaturaAPI, contract: Contract, begin: Any, *, revocations: Any = None,
@@ -529,6 +568,8 @@ class Sync:
         give the tenants that left the events they missed (:meth:`Contract.apply_left`); repair what a snapshot cannot
         carry as rows, deleted roles and purged tenants (:meth:`Contract.reconcile`); then store the cursor of the
         index's first page."""
+        from sqlalchemy import text
+
         index: dict[str, Any] | None = None
         async for page in self.api.snapshot_pages(limit=self.snapshot_limit):
             if index is None:
@@ -555,31 +596,134 @@ class Sync:
                     raise
         async with self.begin() as conn:
             await self.contract.reconcile(conn, index, listed_in(index))
+            # every tenant is as the snapshot has it: none waits for an event any more
+            await _maybe(conn.execute(text("DELETE FROM matura_sync_cursor WHERE substr(stream, 1, :n) = :p"),
+                                      {"n": len(_BLOCKED), "p": _BLOCKED}))
             await self.contract.save_cursor(conn, index["cursor"])
         return index["cursor"]
 
     async def catch_up(self, max_pages: int = 1000) -> int:
-        """Apply every change after the stored cursor, and prune ``matura_inbox`` now and then. Returns how many events
-        were new."""
+        """:meth:`catch_up_report` for callers that only count the new events: it logs the events skipped and the
+        tenants blocked."""
+        report = await self.catch_up_report(max_pages)
+        for event, why in report.skipped.items():
+            log.warning("matura: skipped the invalid event %s: %s", event, why)
+        for tenant, why in report.blocked.items():
+            log.error("matura: the events of tenant %s wait for the next catch-up: %s", tenant, why)
+        return report.applied
+
+    async def catch_up_report(self, max_pages: int = 1000) -> FeedReport:
+        """Apply every change after the stored cursor, after those that blocked tenants wait for, prune
+        ``matura_inbox`` now and then, and say what was done. It raises what concerns every tenant: maturad or the
+        database cannot be reached, or an event of no tenant cannot be applied."""
+        from sqlalchemy import text
+
+        report = FeedReport()
         async with self.begin() as conn:
             cursor = await self.contract.cursor(conn)
+            rows = await _maybe(conn.execute(
+                text("SELECT stream, cursor FROM matura_sync_cursor WHERE substr(stream, 1, :n) = :p ORDER BY stream"),
+                {"n": len(_BLOCKED), "p": _BLOCKED}))
+            blocked = {row[0][len(_BLOCKED):]: row[1] for row in rows}
         if cursor is None:
             cursor = await self.bootstrap()
-        applied = 0
+            blocked = {}
+        for tenant, place in blocked.items():
+            try:
+                await self._resume(tenant, place, cursor, max_pages, report)
+            except CursorExpired:  # the feed no longer has what it waits for
+                try:
+                    cursor = await self.bootstrap()
+                except Exception as exc:  # noqa: BLE001 - the others go on
+                    report.blocked[tenant] = _why(exc)
+                else:
+                    report.blocked.clear()
+                    break
         for _ in range(max_pages):
             try:
                 page = await self.api.changes(cursor)
             except CursorExpired:
                 cursor = await self.bootstrap()
+                report.blocked.clear()
                 continue
+            part = FeedReport()
             async with self.begin() as conn:
                 for e in page["items"]:
+                    if not isinstance(e, dict):
+                        continue
                     if self.revocations is not None:
                         self.revocations.apply(e)
-                    applied += await self.contract.apply(conn, e)
+                    tenant = _tenant_of(e)
+                    if tenant in report.blocked or tenant in part.blocked:
+                        continue
+                    await self._apply_one(conn, e, part)
+                    if tenant in part.blocked:
+                        # from this page on; where another process already has it waiting since earlier, from there
+                        await _maybe(conn.execute(text(
+                            "INSERT INTO matura_sync_cursor (stream, cursor, synced_at) VALUES (:s, :c, :t) "
+                            "ON CONFLICT (stream) DO NOTHING"),
+                            {"s": _BLOCKED + tenant, "c": cursor, "t": self.contract._d.ts(None)}))
                 await self.contract.save_cursor(conn, page["next_cursor"])
+            report._add(part)
             cursor = page["next_cursor"]
             if not page.get("has_more"):
                 break
         await self._prune()
-        return applied
+        return report
+
+    async def _apply_one(self, conn: Any, event: dict[str, Any], report: FeedReport) -> None:
+        """Apply one event in a savepoint. An invalid event is noted as skipped, the failure of a tenant's event as
+        blocking that tenant; what is raised stops the feed."""
+        from sqlalchemy import text
+
+        await _maybe(conn.execute(text("SAVEPOINT matura_event")))
+        try:
+            new = await self.contract.apply(conn, event)
+            await _maybe(conn.execute(text("RELEASE SAVEPOINT matura_event")))
+        except Exception as exc:
+            try:
+                await _maybe(conn.execute(text("ROLLBACK TO SAVEPOINT matura_event")))
+            except Exception:  # noqa: BLE001 - the connection is gone: nobody's event is at fault
+                raise exc from None
+            tenant = _tenant_of(event)
+            if isinstance(exc, InvalidEvent):
+                report.skipped[str(event.get("id") or "")] = _why(exc)
+            elif tenant:
+                report.blocked[tenant] = _why(exc)
+            else:
+                raise
+        else:
+            report.applied += new
+
+    async def _resume(self, tenant: str, cursor: str, others: str, max_pages: int, report: FeedReport) -> None:
+        """Give a blocked tenant the events it waits for, up to the cursor the others are at or the end of the feed."""
+        from sqlalchemy import text
+
+        stream = _BLOCKED + tenant
+        for _ in range(max_pages):
+            page = await self.api.changes(cursor)
+            following = page["next_cursor"]
+            done = not page.get("has_more") or following == others
+            part = FeedReport()
+            async with self.begin() as conn:
+                for e in page["items"]:
+                    if isinstance(e, dict) and _tenant_of(e) == tenant:
+                        await self._apply_one(conn, e, part)
+                        if part.blocked:
+                            break  # it stays at the start of this page
+                else:
+                    if done:  # unless another process moved it meanwhile
+                        await _maybe(conn.execute(text(
+                            "DELETE FROM matura_sync_cursor WHERE stream = :s AND cursor = :c"),
+                            {"s": stream, "c": cursor}))
+                    else:
+                        await self.contract.save_cursor(conn, following, stream)
+            report._add(part)
+            if done or part.blocked:
+                return
+            cursor = following
+        report.blocked[tenant] = "it has not caught up yet"
+
+
+def _why(exc: Exception) -> str:
+    return str(exc) or type(exc).__name__

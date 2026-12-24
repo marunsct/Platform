@@ -3,6 +3,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy import text
 
 from matura import MaturaAPI, Sync, SyncMaturaAPI
@@ -308,3 +309,94 @@ async def test_bootstrap_reads_pages_and_repairs(db):
     assert (members, users) == (3, 3)
     assert sorted(hooks) == sorted([("matura.tenant_app.disabled", T2), ("matura.tenant.deleting", T4),
                                     ("matura.tenant.deleted", T3)])
+
+
+class Feed:
+    """A change feed: a cursor is the number of events before it, and two events make a page."""
+
+    def __init__(self, *events):
+        self.events = list(events)
+        self.floor = 0  # cursors below it have expired
+
+    def sync(self, engine, contract):
+        api = MaturaAPI("http://maturad", "notes", "notes", "s",
+                        client=httpx.AsyncClient(transport=httpx.MockTransport(self.handle)))
+        return Sync(api, contract, engine.begin)
+
+    def handle(self, req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/snapshot"):
+            return httpx.Response(200, json={"cursor": str(len(self.events)), "tenants": [], "roles": []})
+        start = int(req.url.params["cursor"])
+        if start < self.floor:
+            return httpx.Response(410, json={"detail": "cursor expired"})
+        end = min(start + 2, len(self.events))
+        return httpx.Response(200, json={"items": self.events[start:end], "next_cursor": str(end),
+                                         "has_more": end < len(self.events)})
+
+
+def tenant_event(n, tid, name, **changes):
+    return {"id": f"evt_{n}", "type": "matura.tenant.updated", "tenantid": tid,
+            "data": {"object": "tenant", "version": 100 + n,
+                     "tenant": {**_tenant(tid, "active", 100 + n), "name": name, **changes}}}
+
+
+async def test_a_failing_tenant_waits_alone(db):
+    """A tenant whose hook fails waits, in order, and gets its events at the next run; an invalid event is skipped."""
+    engine, contract = db
+    feed = Feed(tenant_event(1, T1, "one"), tenant_event(2, T1, "bad"), tenant_event(3, T2, "x", slug=None),
+                tenant_event(4, T2, "two"), tenant_event(5, T1, "three"))
+    sync = feed.sync(engine, contract)
+    broken, seen = [True], []
+
+    async def hook(conn, event):
+        name = event["data"]["tenant"]["name"]
+        if broken[0] and name == "bad":
+            await conn.execute(text("SELECT * FROM no_such_table"))  # aborts the transaction, but for the savepoint
+        seen.append(name)
+
+    contract.on("tenant", hook)
+    async with engine.begin() as conn:
+        await contract.save_cursor(conn, "0")
+
+    async def state():
+        async with engine.connect() as conn:
+            streams = (await conn.execute(text("SELECT stream, cursor FROM matura_sync_cursor ORDER BY 1"))).all()
+            names = (await conn.execute(text("SELECT name FROM matura_tenant ORDER BY id"))).scalars().all()
+        return dict(tuple(r) for r in streams), names
+
+    first = await sync.catch_up_report()
+    assert (first.applied, list(first.skipped), list(first.blocked), first.ok) == (2, ["evt_3"], [T1], False)
+    assert await state() == ({f"blocked:{T1}": "0", "changes": "5"}, ["one", "two"])
+    assert await sync.catch_up() == 0  # it still fails, and nobody else waits
+    assert await state() == ({f"blocked:{T1}": "0", "changes": "5"}, ["one", "two"])
+
+    broken[0] = False
+    feed.events.append(tenant_event(6, T1, "four"))
+    report = await sync.catch_up_report()
+    assert report.ok and report.applied == 3
+    assert await state() == ({"changes": "6"}, ["four", "two"])
+    assert seen == ["one", "two", "bad", "three", "four"]
+
+    # what a tenant waits for has left the feed: a snapshot takes its place
+    async with engine.begin() as conn:
+        await contract.save_cursor(conn, "0", f"blocked:{T1}")
+    feed.floor = 5
+    assert (await sync.catch_up_report()).ok
+    assert (await state())[0] == {"changes": "6"}
+
+
+async def test_a_failure_that_concerns_everyone_stops_the_feed(db):
+    engine, contract = db
+    feed = Feed({"id": "evt_1", "type": "matura.app.role.updated", "data": {
+        "object": "app_role", "version": 1, "app_role": {"name": "editor"}}})
+
+    def hook(_conn, _event):
+        raise LookupError("no")
+
+    contract.on("app_role", hook)
+    async with engine.begin() as conn:
+        await contract.save_cursor(conn, "0")
+    with pytest.raises(LookupError):
+        await feed.sync(engine, contract).catch_up()
+    async with engine.connect() as conn:
+        assert await contract.cursor(conn) == "0"

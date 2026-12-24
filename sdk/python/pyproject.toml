@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-fastapi = ["fastapi>=0.110"]
+fastapi = ["fastapi>=0.121"]
 sqlalchemy = ["sqlalchemy[asyncio]>=2.0.30"]
 postgres = ["sqlalchemy[asyncio]>=2.0.30", "asyncpg>=0.29", "psycopg[binary]>=3.2"]
 cache = ["redis>=8.0"]
@@ -28,7 +28,7 @@ matura-migrate = "matura.migrate:main"
 dev = [
   "pytest>=8",
   "pytest-asyncio>=0.24",
-  "fastapi>=0.110",
+  "fastapi>=0.121",
   "sqlalchemy[asyncio]>=2.0.30",
   "aiosqlite>=0.20",
   "asyncpg>=0.29",
