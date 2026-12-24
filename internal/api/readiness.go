@@ -210,6 +210,11 @@ func (s *Server) listControlTenants(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", `status must be one of "fail", "not-applicable", "pass"`)
 		return
 	}
+	after, err := page.TextAfter("control")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	id := r.PathValue("id")
 	if _, ok := readiness.TenantResults(readiness.Facts{}, id); !ok {
 		problem(w, http.StatusNotFound, "not-found", "no control of organisations has this id")
@@ -223,11 +228,11 @@ func (s *Server) listControlTenants(w http.ResponseWriter, r *http.Request) {
 	all, _ := readiness.TenantResults(f, id)
 	items, next := []readiness.TenantResult{}, ""
 	for _, t := range all {
-		if t.Slug <= page.Cursor || status != "" && t.Status != status {
+		if t.Slug <= after || status != "" && t.Status != status {
 			continue
 		}
 		if len(items) == page.Size() {
-			next = items[len(items)-1].Slug
+			next = store.TextCursor("control", items[len(items)-1].Slug)
 			break
 		}
 		items = append(items, t)
@@ -323,13 +328,21 @@ func (s *Server) listEvidence(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", "kind must be one of "+joinQuoted(evidenceKinds()))
 		return
 	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.store.ListEvidence(r.Context(), operatorScope(r), kind, nil, limit)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	before, ok := idCursor(w, page)
+	if !ok {
+		return
+	}
+	items, err := s.store.EvidenceBefore(r.Context(), operatorScope(r), kind, nil, before, page.Size()+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, listPage(cutPage(items, page,
+		func(e store.EvidenceRecord) string { return strconv.FormatInt(e.ID, 10) })))
 }
 
 func joinQuoted(xs []string) string {

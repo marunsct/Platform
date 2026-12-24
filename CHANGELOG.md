@@ -300,6 +300,21 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Replacing retention or the security policy says its switch:** `PUT …/retention` without `legal_hold`, and
+  `PUT …/security-policy` without `require_mfa`, is 422 and changes nothing. Before, left out meant off. Scripts that send
+  part of the settings must send all of them.
+- **Manifests:** `integration.profile: gateway` is refused (422) for an app that does not already say it: the gateway is not
+  available in this release. An app that says it keeps it, and people read that Matura does not check it.
+- **Audit log:** each replica runs one full verification (`audit:verify?full=true`) and one export of a chain at a time, and
+  at most four of each; more are 429 with `Retry-After`. The stored result of the last verification is answered as before.
+- **Every list pages alike:** `cursor` and `limit` (100 unless said, more than 1,000 is taken as 1,000, no number is 400), and
+  `next_cursor` only when there is more; the audit lists alone answer `null` on their last page. New for
+  `/admin/v1/users` (`after` still works, for one release), `/admin/v1/tenants` (100 a page, was 50; a wrong cursor is
+  400, was 422), `/admin/v1/evidence`, billing dead letters and data runs.
+- **Read one again after a 412:** `GET /v1/tenants/{tid}/members/{uid}`, `GET …/workspaces/{wid}` and
+  `GET /admin/v1/apps/{slug}/roles/{name}` answer the `ETag` that a change takes as `If-Match`.
+- **The first save of settings is checked too.** `If-Match: "0"` (the version of a security policy, retention, portal or
+  assistant settings never saved) is refused with 412 once someone else has saved them.
 - **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a
   revocation set they also refuse a token without `iat`, let a revocation cover tokens issued up to 5 seconds after it, as
   maturad does, and keep revocations as long as the loaded list says. Go `VerifyClaims` checks revocations too.

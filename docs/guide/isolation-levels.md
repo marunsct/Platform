@@ -224,8 +224,8 @@ does not need such a route.
 
 ## What a declared integration profile adds
 
-The manifest can declare *how* an app joins Matura: `integration.profile` is `gateway`, `oidc`, `directory` or
+The manifest can declare *how* an app joins Matura: `integration.profile` is `oidc`, `directory` or
 `placement` ([integration profiles](integration-profiles.md), [ADR 0011](../adr/0011-integration-profiles.md)). Matura
-shows it beside the level, with what it guarantees: for the first three, "Protected at the door only". It does **not**
+shows it beside the level, with what it guarantees: for the first two, "Protected at the door only". It does **not**
 change the level: "Not declared" and "Door only" are still told apart by what the app has declared (above), and the
 levels above them still need dated evidence. A profile is a statement, so it never counts as evidence.

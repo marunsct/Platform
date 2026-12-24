@@ -1105,6 +1105,28 @@ paths:
     parameters:
       - $ref: '#/components/parameters/tid'
       - $ref: '#/components/parameters/wid'
+    get:
+      operationId: getWorkspace
+      x-stability: stable
+      summary: Read a workspace
+      description: Members.
+      tags: [workspaces]
+      responses:
+        '200':
+          description: The workspace.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateWorkspace
       x-stability: stable
@@ -1131,6 +1153,9 @@ paths:
       responses:
         '200':
           description: The updated workspace.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1249,6 +1274,28 @@ paths:
     parameters:
       - $ref: '#/components/parameters/tid'
       - $ref: '#/components/parameters/uid'
+    get:
+      operationId: getMember
+      x-stability: stable
+      summary: Read a member
+      description: Members. One person as `listMembers` lists them.
+      tags: [members]
+      responses:
+        '200':
+          description: The member.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberListing'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateMember
       x-stability: stable
@@ -1276,6 +1323,9 @@ paths:
       responses:
         '200':
           description: The updated membership.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1918,7 +1968,10 @@ paths:
       tags: [agents]
       responses:
         '200':
-          description: The agent; `ETag` is its version.
+          description: The agent.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1971,6 +2024,9 @@ paths:
       responses:
         '200':
           description: The agent.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -2451,7 +2507,7 @@ paths:
         Owners and admins. Streams the chain oldest first as NDJSON, one `AuditEvent` per line with its hashes, so
         the receiver can check the chain itself. The export is itself recorded (`audit.exported`). An export that
         fails before its first line answers an error; one that fails later has its connection dropped, so a file cut
-        short is never a complete response.
+        short is never a complete response. One export a chain and four in all run at a time (429).
       tags: [audit]
       parameters:
         - $ref: '#/components/parameters/auditFrom'
@@ -2471,6 +2527,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/tenants/{tid}/audit:verify:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2508,6 +2566,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/tenants/{tid}/audit/sinks:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2683,13 +2743,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              required: [require_mfa]
               properties:
                 require_mfa:
                   type: boolean
                 session_max_age:
                   type: [integer, 'null']
                   minimum: 300
-                  description: Seconds; null is the installation default.
+                  description: Seconds; null, or left out, is the installation default.
                 idle_timeout:
                   type: [integer, 'null']
                   minimum: 60
@@ -3027,6 +3088,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              required: [legal_hold]
               properties:
                 retention_days:
                   type: integer
@@ -3212,6 +3274,28 @@ paths:
         description: Role name.
         schema:
           type: string
+    get:
+      operationId: getAppRole
+      x-stability: stable
+      summary: Read an app role
+      description: Operators (token scope `apps:write`).
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: The role.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppRole'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateAppRole
       x-stability: stable
@@ -3241,6 +3325,9 @@ paths:
       responses:
         '200':
           description: The updated role.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -5061,6 +5148,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /admin/v1/audit/export:
     get:
       operationId: adminExportAudit
@@ -5088,6 +5177,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /admin/v1/audit/sinks:
     get:
       operationId: listInstallationAuditSinks
@@ -5318,18 +5409,8 @@ paths:
           description: An app's slug; only the tenants that have it enabled.
           schema:
             type: string
-        - name: cursor
-          in: query
-          description: The `next_cursor` of the previous page.
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: A page of tenants.
@@ -6536,11 +6617,8 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/EvidenceKind'
-        - name: limit
-          in: query
-          description: Default 100, at most 1000.
-          schema:
-            type: integer
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The evidence.
@@ -6554,6 +6632,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Evidence'
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6613,7 +6693,7 @@ paths:
       operationId: listUsers
       x-stability: stable
       summary: List users
-      description: Operators. Keyset pagination by user id.
+      description: Operators. By user id.
       tags: [operator]
       parameters:
         - name: q
@@ -6621,19 +6701,15 @@ paths:
           description: Match email or display name.
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
         - name: after
           in: query
-          description: Return users after this id (the last id of the previous page).
+          deprecated: true
+          description: The last user id of the previous page. Use `cursor`; `after` goes in the release after 1.0.
           schema:
             type: string
             format: uuid
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
       responses:
         '200':
           description: A page of users.
@@ -6812,18 +6888,8 @@ paths:
         Oldest first (§22.3). The export passed these events over; replay them once the cause is fixed.
       tags: [operator]
       parameters:
-        - name: cursor
-          in: query
-          description: '`next_cursor` of the previous page.'
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 1000
-            default: 100
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: A page of dead letters.
@@ -6831,7 +6897,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, next_cursor]
+                required: [items]
                 properties:
                   items:
                     type: array
@@ -6869,7 +6935,7 @@ paths:
                           type: boolean
                           description: The provider may have counted it. Replaying all leaves it out.
                   next_cursor:
-                    type: [string, 'null']
+                    $ref: '#/components/schemas/Cursor'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7690,6 +7756,9 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '200':
           description: The entitlements.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9219,6 +9288,9 @@ paths:
       responses:
         '200':
           description: The connection and the service-provider details for the IdP's administrator.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9291,6 +9363,9 @@ paths:
       responses:
         '200':
           description: The connection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9343,6 +9418,9 @@ paths:
       responses:
         '200':
           description: The connection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -10735,6 +10813,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10772,6 +10853,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10814,6 +10898,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10961,6 +11048,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '201':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10990,6 +11080,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -11022,6 +11115,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -11062,12 +11158,18 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group (only when attributes= is given).
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
                 $ref: '#/components/schemas/SCIMGroup'
         '204':
           description: Changed.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
         '400':
           $ref: '#/components/responses/SCIMError'
         '401':
@@ -11428,6 +11530,9 @@ paths:
       responses:
         '201':
           description: The collection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -11509,12 +11614,18 @@ paths:
       responses:
         '200':
           description: The collection, changed.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoleCollection'
         '202':
           description: The collection, being applied.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -12141,8 +12252,8 @@ components:
       name: full
       in: query
       description: >-
-        `true` checks the chain now, for at most about 20 seconds, instead of answering the stored result. A chain not
-        checked yet is checked now in any case.
+        `true` checks the chain now, for at most about 20 seconds, instead of answering the stored result; one check
+        a chain and four in all run at a time (429). A chain not checked yet is checked now in any case.
       schema:
         type: boolean
         default: false
@@ -12188,11 +12299,11 @@ components:
     auditLimit:
       name: limit
       in: query
-      description: Page size; 100 by default, at most 1000.
+      description: As `ListLimit`.
       schema:
         type: integer
         minimum: 1
-        maximum: 1000
+        default: 100
     GraceDays:
       name: grace_days
       in: query
@@ -12210,7 +12321,7 @@ components:
     IfMatch:
       name: If-Match
       in: header
-      description: The version from the `ETag`; the change is refused with 412 if the resource changed since.
+      description: The version from the `ETag`; the change is refused with 412 if the resource changed since. `"0"` is settings never saved.
       schema:
         type: string
 
@@ -12504,8 +12615,8 @@ components:
       format: cursor
       description: |
         Where a list goes on (the list convention of `/v1`): pass it back as `cursor` for the next page. A list
-        answers `next_cursor` only when it left items out, so a page without it is the last. Opaque, and good for its
-        own list only. Pages are read after the last item's place in the list's order, so an item added or removed
+        answers `next_cursor` only when it left items out, so a page without it is the last (the audit lists answer
+        null there). Opaque, and good for its own list only. Pages are read after the last item's place in the list's order, so an item added or removed
         between two pages neither repeats another nor hides one.
     # --- the in-product assistant ------------------------------------------------------------------------------------
     AssistantAvailability:
@@ -13517,6 +13628,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/User'
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
 
     CreatedTenant:
       description: The new tenant; with `owner_email`, also the link of its owner's invitation, which is not stored.
@@ -13600,7 +13713,7 @@ components:
                   member_count:
                     type: integer
         next_cursor:
-          type: string
+          $ref: '#/components/schemas/Cursor'
           description: Present when there are more tenants.
     SupportAccessPolicy:
       type: string
@@ -13980,18 +14093,20 @@ components:
         items:
           type: array
           items:
-            allOf:
-              - $ref: '#/components/schemas/Membership'
-              - type: object
-                required: [source, signup_link_id]
-                properties:
-                  source:
-                    type: string
-                    enum: [other, signup]
-                    description: '`signup`: the person joined through a sign-up link.'
-                  signup_link_id:
-                    type: [string, 'null']
-                    format: uuid
+            $ref: '#/components/schemas/MemberListing'
+    MemberListing:
+      allOf:
+        - $ref: '#/components/schemas/Membership'
+        - type: object
+          required: [source, signup_link_id]
+          properties:
+            source:
+              type: string
+              enum: [other, signup]
+              description: '`signup`: the person joined through a sign-up link.'
+            signup_link_id:
+              type: [string, 'null']
+              format: uuid
     LauncherItem:
       type: object
       required: [app, name, roles, launchable]
@@ -14411,7 +14526,7 @@ components:
               type: string
               enum: [gateway, oidc, directory, placement]
               description: |
-                `gateway`: reachable only through the gateway (Level 0). `oidc`: a standard OIDC login that checks
+                `gateway`: behind a gateway (Level 0); planned, not built: 422 in a manifest that newly says it. `oidc`: a standard OIDC login that checks
                 Matura's token (Level 1). `directory`: also keeps the contract tables (Level 2). `placement`: also
                 routes to per-organisation storage (Level 3); needs a postgres service that can run in the `schema` or
                 `database` mode. Any other value answers 422.
@@ -15122,15 +15237,14 @@ components:
           description: When an erase run that has not ended takes its next turn.
     DataRunList:
       type: object
-      required: [items, next_cursor]
+      required: [items]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/DataRun'
         next_cursor:
-          type: string
-          description: Empty on the last page.
+          $ref: '#/components/schemas/Cursor'
     DataLoginInput:
       type: object
       additionalProperties: false
@@ -17094,6 +17208,7 @@ components:
           items:
             $ref: '#/components/schemas/AuditEvent'
         next_cursor:
+          description: As `Cursor`, but always there; null on the last page.
           type: [string, 'null']
     AuditVerification:
       type: object

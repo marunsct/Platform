@@ -535,7 +535,7 @@ func (s *Store) externalPortalsAllowed() bool {
 
 // WithTenantPortal changes the tenant's portal while no one else, on any replica, changes it, so that what maturad
 // does in Keycloak and what it stores follow one another. keep gets the portal as stored now (ErrVersion first when
-// ifVersion is not 0 and not its version) and whether the caller is an owner (or an operator); it may call Keycloak,
+// ifVersion is no longer its version: VersionChanged) and whether the caller is an owner (or an operator); it may call Keycloak,
 // and returns what to store and record, or an error that leaves everything as it was. sc acts in the tenant (or as
 // an operator).
 func (s *Store) WithTenantPortal(ctx context.Context, sc Scope, tenantID uuid.UUID, ifVersion int64,
@@ -561,7 +561,7 @@ func (s *Store) WithTenantPortal(ctx context.Context, sc Scope, tenantID uuid.UU
 		if err != nil {
 			return err
 		}
-		if ifVersion != 0 && ifVersion != cur.Version {
+		if VersionChanged(ifVersion, cur.Version) {
 			return ErrVersion
 		}
 		owner := requireOwner(ctx, tx, sc, tenantID, "") == nil

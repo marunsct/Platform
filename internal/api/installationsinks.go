@@ -87,6 +87,10 @@ func (s *Server) exportInstallationAudit(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if !s.auditExports.enter(w, uuid.Nil, exportRetry) {
+		return
+	}
+	defer s.auditExports.leave(uuid.Nil)
 	sc := operatorScope(r)
 	if err := s.store.RecordAudit(r.Context(), sc, uuid.Nil, "audit.exported", "installation/audit",
 		map[string]any{"from": q.From, "to": q.To}); err != nil {

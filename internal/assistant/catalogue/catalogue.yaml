@@ -109,6 +109,7 @@ operations:
 
   # workspaces
   listWorkspaces: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
+  getWorkspace: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
   createWorkspace: {class: change, card: "Create the workspace {name}", action: "Create workspace", next: [createGrant], doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
   updateWorkspace:
     class: sensitive
@@ -122,6 +123,7 @@ operations:
 
   # members
   listMembers: {class: read, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
+  getMember: {class: read, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
   addMember: {class: handoff, doc: "spec/02-technical-specification.md#512-adding-members-directly", note: "direct creation, with a temporary password; the portal invites instead"}
   removeMember: {class: sensitive, confirm: email, card: "Remove {uid} from the organisation", action: "Remove member", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
   updateMember:
@@ -144,6 +146,7 @@ operations:
   revokeGrant: {class: change, card: "Revoke the role grant {id}", action: "Revoke access", resolve: {id: grant}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
   listApps: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
   listAppRoles: {class: read, doc: "guide/portal.md#using-it"}
+  getAppRole: {class: read, doc: "guide/portal.md#using-it"}
 
   # agents and service accounts
   listAgents: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"}

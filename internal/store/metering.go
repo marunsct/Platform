@@ -738,7 +738,7 @@ func (s *Store) DeadLetters(ctx context.Context, after int64, limit int) ([]Dead
 		rows, err := tx.Query(ctx, `SELECT d.id, d.provider, d.tenant_id, a.slug, d.event_id, u.meter, u.quantity,
 			u.occurred_at, d.status, d.error, d.failed_at, u.billed_to IS NOT NULL FROM billing_dead_letter d
 			JOIN usage_event u ON (u.tenant_id, u.app_id, u.event_id) = (d.tenant_id, d.app_id, d.event_id)
-			JOIN app a ON a.id = d.app_id WHERE d.id > $1 ORDER BY d.id LIMIT $2`, after, limit)
+			JOIN app a ON a.id = d.app_id WHERE d.id > $1 ORDER BY d.id LIMIT $2`, after, rowLimit(limit))
 		if err != nil {
 			return err
 		}

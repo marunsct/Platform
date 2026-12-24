@@ -272,11 +272,11 @@ operator roles for people later.
 | Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
-| Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
-| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
+| Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `GET/PATCH …/{wid}` (archive by status) |
+| Members | `GET/POST /v1/tenants/{tid}/members`, `GET/PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
 | Invitations | `POST/GET /v1/tenants/{tid}/invitations`, `POST …/{id}:resend`, `DELETE …/{id}`, `POST /v1/invitations:accept`; unauthenticated: `GET /invitations/accept` (page), `GET /invitations/preview?token=` (§5.1) |
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps` (operators: every app, with its manifest; anyone else: the apps that tenants they are an active member of have enabled or turned off, with the manifest's public part, `store.PublicManifest`, and for a tenant's owner or admin the names of the others, to enable them; an agent's token: those of its tenant), `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
-| App roles | `GET /v1/apps/{slug}/roles` (for operators, and members of a tenant that has or had the app; else 404); operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
+| App roles | `GET /v1/apps/{slug}/roles` (for operators, and members of a tenant that has or had the app; else 404); operators: `POST /admin/v1/apps/{slug}/roles`, `GET/PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
@@ -295,6 +295,10 @@ operator roles for people later.
 | Readiness | operators: `GET /admin/v1/readiness`, `GET /admin/v1/readiness/controls/{id}/tenants`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
 | Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?, session_id?}` → `{mode, items, preselected, chosen?, chosen_at?}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
+
+Lists page with `?limit=` (100; at most 1,000) and `?cursor=`, and answer `next_cursor` only when there is more (the
+audit lists: null on the last page). A record with a version answers it as `ETag`, also to a `GET` of its own, and a
+change with `If-Match` is refused with 412 when it is no longer that; settings never saved have version 0.
 
 The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for generated clients;
 `TestOpenAPIMatchesRoutes` fails when a served route is missing from it or a documented one is not served.
@@ -604,7 +608,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access.requested`, `.auto_approved`, `.approved`, `.denied`, `.revoked` and `.ended` each request and
   decision, in the tenant's chain. Refusals for `support-access-required`, `support-access-read-only` and
   `support-access-off` are `authz.denied`.
-- **Operator users.** `GET /admin/v1/users?q=&after=&limit=` finds accounts by email or name. `GET
+- **Operator users.** `GET /admin/v1/users?q=&cursor=&limit=` finds accounts by email or name. `GET
   /admin/v1/users/{uid}` adds `tenants`: the id, slug, name and status of each organisation the user is a member of
   (also deactivated there; not removed, nor deleted organisations), and nothing about the membership itself, which
   is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
@@ -1013,8 +1017,8 @@ events go ([ADR 0011](../adr/0011-integration-profiles.md), [integration profile
 "events": { "webhook_url": "https://notes.example.com/matura/events" }
 ```
 
-`integration.profile` is `gateway`, `oidc`, `directory` or `placement` (contract §10, Levels 0 to 3); any other value
-answers 422, and `placement` needs a postgres service that can run in the `schema` or `database` mode. Left out, the
+`integration.profile` is `oidc`, `directory` or `placement` (contract §10, Levels 1 to 3); any other value answers 422,
+`gateway` (Level 0; planned, not built) too, except for an app that already says it, and `placement` needs a postgres service that can run in the `schema` or `database` mode. Left out, the
 profile is not declared and Matura shows nothing about it; a stored manifest without it loads as before. It is the
 app's statement: it changes neither `tenancy` and `services` nor the computed isolation level, and is shown beside the
 level (`integration` of `GET /v1/tenants/{tid}/apps/{app}/data`, the app's page in the operator area, and the
@@ -2447,7 +2451,8 @@ api/openapi.yaml
   verified_seq, checked_at}`. `head_seq` is the head now, `verified_seq` how far the check got and `checked_at` when it
   last reached the head or a break. `full=true`, or a chain with nothing stored yet, checks the chain within the
   request instead, for about 20 s at most; `checked_at` is then null. A break found with `full=true` is stored too.
-  When no check has reached the head or a break, the status is 202 with `complete` and `ok` false.
+  When no check has reached the head or a break, the status is 202 with `complete` and `ok` false. A replica runs one
+  `full=true` check and one export (§13.3) of a chain at a time, and at most four of each; more are 429.
 - Not yet: signed hourly checkpoints anchored to WORM storage or a transparency log (doc 07 §3).
 
 ### 13.3 Reading, export and streaming
@@ -2656,7 +2661,7 @@ Audit events are hashed and append-only, so erasure cannot edit them without bre
 
 - `audit_retention` (one row per tenant, forced RLS; absent means 400 days, no hold, version 0).
   `GET /v1/tenants/{tid}/retention` (owners and admins) answers it with the chain's `anchor_seq`;
-  `PUT` (owners and operators, `If-Match` optional) sets `retention_days` (30–3650) and `legal_hold` with a
+  `PUT` (owners and operators, `If-Match` optional) sets `retention_days` (30–3650) and `legal_hold` (422 when left out) with a
   required `legal_hold_reason`; recorded as `audit_retention.updated` with before and after.
 - The privacy worker runs retention hourly for every tenant chain through `matura_audit_purge(tenant)`, a
   `SECURITY DEFINER` function owned by the migration role (the runtime role has no DELETE on `audit_event`; a
@@ -2712,7 +2717,7 @@ Readiness evaluates controls against the installation's real state and reports g
 `vulnerability-scan` (35 days), `access-review` (92 days); `details` a JSON object ≤ 16 KiB. No table of its own:
 the record is an event in the installation audit chain with action `evidence.<kind>`, target `evidence/<kind>` and
 data `{kind, passed, details}`, so it is hash-chained, append-only and exported with the chain. The response and
-`GET /admin/v1/evidence?kind=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
+`GET /admin/v1/evidence?kind=&cursor=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
 `scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it), dumped
 in that order, each with its row counts from one snapshot; it writes `manifest.json` (each dump's snapshot time and
 write-ahead log position) and `SHA256SUMS` last, and can encrypt the dumps (age or GPG) and sign the sums

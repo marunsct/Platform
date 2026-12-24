@@ -5,7 +5,9 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/marunsct/Platform/internal/ids"
@@ -69,6 +71,43 @@ func TestIfMatchOnVersionedResources(t *testing.T) {
 		out["tenant_role"] != "admin" || tag == "" {
 		t.Fatalf("member with its version: %d %q %v", code, tag, out)
 	}
+	// a single read answers the version that the change takes: after a 412 the client reads the resource again
+	op.must(http.StatusCreated, "POST", "/admin/v1/apps/devflow/roles", map[string]any{"name": "viewer", "permissions": []string{"run.start"}})
+	for _, c := range []struct {
+		by    client
+		path  string
+		patch map[string]any
+	}{
+		{owner, wsPath, map[string]any{"name": "Lab"}},
+		{owner, mPath, map[string]any{"tenant_role": "admin"}},
+		{op, "/admin/v1/apps/devflow/roles/viewer", map[string]any{"description": "Reads"}},
+	} {
+		res, err := http.DefaultClient.Do(c.by.request("GET", c.path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&got)
+		res.Body.Close()
+		tag := res.Header.Get("ETag")
+		if res.StatusCode != http.StatusOK || tag == "" || tag != `"`+versionText(got["version"])+`"` {
+			t.Errorf("GET %s: %d %q %v", c.path, res.StatusCode, tag, got)
+			continue
+		}
+		if code, now, out := patchIfMatch(c.by, c.path, strings.Trim(tag, `"`), c.patch); code != http.StatusOK || now == tag {
+			t.Errorf("PATCH %s with the ETag read: %d %q %v", c.path, code, now, out)
+		}
+		if code, _, _ := patchIfMatch(c.by, c.path, strings.Trim(tag, `"`), c.patch); code != http.StatusPreconditionFailed {
+			t.Errorf("PATCH %s with the ETag of before: %d", c.path, code)
+		}
+	}
+	member.must(http.StatusOK, "GET", mPath, nil) // any member reads what the lists show them
+	member.must(http.StatusOK, "GET", wsPath, nil)
+	member.must(http.StatusForbidden, "GET", "/admin/v1/apps/devflow/roles/viewer", nil)
+	for _, path := range []string{base + "/members/", base + "/workspaces/"} {
+		owner.must(http.StatusNotFound, "GET", path+ids.New().String(), nil)
+	}
+	op.must(http.StatusNotFound, "GET", "/admin/v1/apps/devflow/roles/nope", nil)
 	if out := owner.must(http.StatusOK, "PATCH", mPath, map[string]any{"tenant_role": "member"}); out["tenant_role"] != "member" {
 		t.Fatalf("without If-Match the change is made: %v", out)
 	}
@@ -89,6 +128,53 @@ func TestIfMatchOnVersionedResources(t *testing.T) {
 	}
 	if code, _, out := patchIfMatch(owner, wsPath, "not-a-version", map[string]any{"name": "X"}); code != http.StatusBadRequest {
 		t.Fatalf("an If-Match that is no version: %d %v", code, out)
+	}
+}
+
+// TestIfMatchHasAnETagToTake: every operation of the document that takes If-Match has a GET that answers the ETag, and
+// says so of its own answer.
+func TestIfMatchHasAnETagToTake(t *testing.T) {
+	doc := loadOpenAPI(t)
+	paths := doc["paths"].(map[string]any)
+	// operations on the tenant record under another path
+	readAt := func(path string) string {
+		if rest, ok := strings.CutPrefix(path, "/admin/v1/tenants/{tid}"); ok && (rest == "" || rest[0] == ':') {
+			return "/v1/tenants/{tid}"
+		}
+		return path
+	}
+	tagged := func(op any, status string) bool {
+		res, _ := op.(map[string]any)["responses"].(map[string]any)[status].(map[string]any)
+		headers, _ := res["headers"].(map[string]any)
+		return headers["ETag"] != nil
+	}
+	seen := 0
+	for path, item := range paths {
+		for method, op := range item.(map[string]any) {
+			o, ok := op.(map[string]any)
+			if !ok {
+				continue
+			}
+			params, _ := o["parameters"].([]any)
+			if !slices.ContainsFunc(params, func(p any) bool {
+				return p.(map[string]any)["$ref"] == "#/components/parameters/IfMatch"
+			}) {
+				continue
+			}
+			seen++
+			get := paths[readAt(path)].(map[string]any)["get"]
+			if get == nil || !tagged(get, "200") {
+				t.Errorf("%s %s takes If-Match, and GET %s answers no ETag", method, path, readAt(path))
+			}
+			for _, status := range []string{"200", "202"} {
+				if _, answers := o["responses"].(map[string]any)[status]; answers && method != "delete" && !tagged(op, status) {
+					t.Errorf("%s %s declares no ETag on its %s", method, path, status)
+				}
+			}
+		}
+	}
+	if seen < 15 {
+		t.Fatalf("only %d operations take If-Match", seen)
 	}
 }
 

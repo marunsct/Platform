@@ -148,7 +148,13 @@ func (s *Store) RecordEvidence(ctx context.Context, sc Scope, kind string, passe
 
 // ListEvidence returns evidence of one kind (all kinds when empty) newest first, recorded at or after since when set.
 func (s *Store) ListEvidence(ctx context.Context, sc Scope, kind string, since *time.Time, limit int) ([]EvidenceRecord, error) {
-	events, err := s.ListAudit(ctx, sc, AuditQuery{Installation: true, Action: "evidence." + kind, From: since, Limit: limit})
+	return s.EvidenceBefore(ctx, sc, kind, since, 0, limit)
+}
+
+// EvidenceBefore is ListEvidence from the record with the id before on (0: from the newest).
+func (s *Store) EvidenceBefore(ctx context.Context, sc Scope, kind string, since *time.Time, before int64, limit int) ([]EvidenceRecord, error) {
+	events, err := s.ListAudit(ctx, sc, AuditQuery{Installation: true, Action: "evidence." + kind, From: since,
+		Before: before, Limit: limit})
 	out := make([]EvidenceRecord, 0, len(events))
 	for _, e := range events {
 		out = append(out, evidenceFrom(e))

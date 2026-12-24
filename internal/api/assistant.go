@@ -922,7 +922,7 @@ func (s *Server) updateAssistantSettings(w http.ResponseWriter, r *http.Request)
 		s.fail(w, r, err)
 		return
 	}
-	if want != 0 && want != int64(cur.Version) {
+	if store.VersionChanged(want, int64(cur.Version)) {
 		s.fail(w, r, store.ErrVersion)
 		return
 	}

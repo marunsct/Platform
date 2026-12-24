@@ -43,6 +43,15 @@ func (p Page) Size() int {
 	return p.Limit
 }
 
+// rowLimit is how many rows a read by id returns: DefaultPageLimit when not said, and at most one more than the
+// largest page, by which its reader knows that there are more.
+func rowLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultPageLimit
+	}
+	return min(limit, MaxPageLimit+1)
+}
+
 // after returns the sort key the page starts after, nil for the first page. kinds has a letter per key: s text, u a
 // UUID, t a time, b a boolean, i an integer. The cursor names its list, so one list's cursor given to another, or a
 // key that is not of its kind, is refused rather than read wrongly.
@@ -101,6 +110,14 @@ func cursorOf(list string, keys ...string) string {
 	raw, _ := json.Marshal(append([]string{list}, keys...))
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
+
+// TextAfter and TextCursor are after and cursorOf for lists by one text that are not read from the database.
+func (p Page) TextAfter(list string) (string, error) {
+	keys, err := p.after(list, "s")
+	return keyAt(keys, 0), err
+}
+
+func TextCursor(list, key string) string { return cursorOf(list, key) }
 
 // cut keeps the first p.Size() rows of a read of p.Size()+1 and, when the extra row came back, returns the cursor
 // after the last row kept.

@@ -252,7 +252,7 @@ func (s *Server) putRetention(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		RetentionDays   int     `json:"retention_days"`
-		LegalHold       bool    `json:"legal_hold"`
+		LegalHold       *bool   `json:"legal_hold"` // required: left out, it would end a hold unsaid
 		LegalHoldReason *string `json:"legal_hold_reason"`
 	}
 	if !decode(w, r, &in) {
@@ -268,11 +268,15 @@ func (s *Server) putRetention(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if in.LegalHold == nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "say legal_hold explicitly: true or false")
+		return
+	}
 	if in.RetentionDays == 0 {
 		in.RetentionDays = store.DefaultRetentionDays
 	}
 	out, err := s.store.PutRetention(r.Context(), sc, tid, store.Retention{RetentionDays: in.RetentionDays,
-		LegalHold: in.LegalHold, LegalHoldReason: in.LegalHoldReason}, ver)
+		LegalHold: *in.LegalHold, LegalHoldReason: in.LegalHoldReason}, ver)
 	if err != nil {
 		s.fail(w, r, err)
 		return

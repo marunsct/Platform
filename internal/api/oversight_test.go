@@ -24,15 +24,15 @@ func TestAgentOversight(t *testing.T) {
 	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/agentcanvas", nil)
-	alice.must(http.StatusOK, "PUT", base+"/retention", map[string]any{"retention_days": 90}) // fine before agents
+	alice.must(http.StatusOK, "PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": false}) // fine before agents
 
 	ag := alice.must(http.StatusCreated, "POST", base+"/agents", map[string]any{"kind": "agent", "name": "Report bot",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "runner"}}})
 	agentID := ag["id"].(string)
-	if code, out := alice.do("PUT", base+"/retention", map[string]any{"retention_days": 90}); code != http.StatusUnprocessableEntity {
+	if code, out := alice.do("PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": false}); code != http.StatusUnprocessableEntity {
 		t.Fatalf("an organisation with agents lowered retention below six months: %d %v", code, out)
 	}
-	alice.must(http.StatusOK, "PUT", base+"/retention", map[string]any{"retention_days": 183})
+	alice.must(http.StatusOK, "PUT", base+"/retention", map[string]any{"retention_days": 183, "legal_hold": false})
 
 	path := "/v1/apps/agentcanvas/tenants/" + aid + "/oversight"
 	ev := map[string]any{"id": "run-42-approval", "kind": "approval", "agent_id": agentID, "person_id": alice.user,

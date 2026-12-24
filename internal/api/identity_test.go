@@ -521,7 +521,8 @@ func TestSessionLimits(t *testing.T) {
 	if code, _ := ask(48*time.Hour, 0); code != 200 {
 		t.Fatalf("no policy: %d", code)
 	}
-	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/security-policy", map[string]any{"session_max_age": 3600, "idle_timeout": 600})
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/security-policy", map[string]any{"require_mfa": false,
+		"session_max_age": 3600, "idle_timeout": 600})
 	if code, out := ask(2*time.Hour, time.Minute); code != 403 || out["error_description"] != "session_expired" {
 		t.Fatalf("too old: %d %v", code, out)
 	}

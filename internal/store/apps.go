@@ -64,6 +64,9 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 		if !out.Created {
 			old = &cur.Manifest
 		}
+		if err := refuseNewGateway(old, m); err != nil {
+			return err
+		}
 		if out.Changes, err = manifestChanges(old, m); err != nil {
 			return err
 		}

@@ -172,6 +172,19 @@ func setTenant(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	return err
 }
 
+// VersionUnsaved is the ifVersion of a change made from settings that were never saved, which are served with version
+// 0: 0 itself skips the check.
+const VersionUnsaved int64 = -1
+
+// VersionChanged says whether a change made from version ifVersion no longer applies to a record at version cur (0:
+// never saved). ifVersion 0 skips the check.
+func VersionChanged(ifVersion, cur int64) bool {
+	if ifVersion == VersionUnsaved {
+		return cur != 0
+	}
+	return ifVersion != 0 && ifVersion != cur
+}
+
 func nextVersion(ctx context.Context, tx pgx.Tx) (int64, error) {
 	var v int64
 	err := tx.QueryRow(ctx, `SELECT nextval('matura_version_seq')`).Scan(&v)

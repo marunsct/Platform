@@ -317,7 +317,7 @@ const hookPath = (slug: string, id: string) => `${appPath(slug)}/webhooks/${enco
 function operatorEndpoints(api: ApiClient) {
   return {
     stats: () => api.get<Stats>("/admin/v1/stats"),
-    /** By slug, 50 at a time; status "" is every status but deleted. */
+    /** By slug, 100 at a time; status "" is every status but deleted. */
     tenants: (query: { q: string; status: string; cursor: string }) => {
       const p = new URLSearchParams();
       for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);

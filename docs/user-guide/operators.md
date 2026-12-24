@@ -343,9 +343,9 @@ check login: Matura checks each service daily and again when the map changes.
 4. To try it on a copy of the database first: `matura data isolation --manifest manifest.json --tenant <id> --tenant
    <id of another>` with `DATABASE_URL` set to the check login.
 
-**How the app says it joins Matura.** An app's manifest can declare an integration profile (`gateway`, `oidc`,
+**How the app says it joins Matura.** An app's manifest can declare an integration profile (`oidc`,
 `directory` or `placement`; [integration profiles](../guide/integration-profiles.md)). The app's page shows it under
-**Integration**, with what it guarantees. For the first three the words say "Protected at the door only": Matura
+**Integration**, with what it guarantees. For the first two the words say "Protected at the door only": Matura
 guarantees who gets in, not what the app does with one organisation's records. A profile never raises the isolation
 level. **Update from manifest** marks a change of it.
 
