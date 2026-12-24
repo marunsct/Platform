@@ -196,11 +196,37 @@ is the server's, never the model's. Offered to owners and admins, at level `all`
 
 ## Limits
 
-Per person: 10 messages a minute and 200 a day, one answer at a time. Per answer: 12 tool calls, 3 proposals, 120
-seconds, 4,000 output tokens. Input tokens include those the provider read from or wrote to its prompt cache. Per installation: an optional daily token budget. All are settings of maturad:
-[the table](kubernetes.md#the-in-product-assistant). Per organisation: the plan's `max_assistant_tokens_month`
-([above](#which-organisations-get-it)). After three failures in a row the assistant says it is unavailable for a
-minute; the rest of the portal is not affected. The page's **Use today** shows messages, tool calls and tokens across
+| For | Limit | When it is reached |
+|---|---|---|
+| A person | 10 messages a minute, 200 a day, one answer at a time | the message is refused, with the time to wait |
+| An answer | 12 tool calls, 3 proposals, 120 seconds, 4,000 output tokens, 150,000 input tokens | the answer ends, keeps what it holds and says why |
+| An organisation, per month | the plan's `max_assistant_tokens_month` ([above](#which-organisations-get-it)) | refused until next month |
+| An organisation, per day | its share of the installation's daily budget: 25 % | refused until midnight UTC; other organisations go on |
+| The installation, per day | an optional token budget (none by default) | refused until midnight UTC |
+| A replica of maturad | 16 answers at a time, at most a quarter of them for one organisation | the person is asked to try again in a few seconds |
+
+Those with a number are settings of maturad, except the 3 proposals: [the table](kubernetes.md#the-in-product-assistant).
+
+- **The organisation's share and quarter** hold only while the installation has another active organisation. The only
+  organisation of an installation may use the whole budget and every place.
+- **Input tokens** are counted over all the model requests of an answer. Each request sends the conversation and what
+  was read so far again, so an answer that reads much uses many times what it reads. They include those the provider
+  read from or wrote to its prompt cache.
+- **Budgets hold inside an answer too.** An answer that starts within the plan's limit, the organisation's share or
+  the installation's budget stops when its own use reaches it, and says which one it was. Its last request may go a
+  little over, and so may answers that run at the same time: each counts its own use against what was left when it
+  started.
+- **One result** of a read reaches the model as at most 16 KB: longer lists are cut to their first entries, and the
+  model is told.
+- **No daily budget:** the page says so. Usage is then limited only by the plan and the limits above.
+
+**When the model's server fails.** A request that fails at once (overloaded, a server error, a lost connection) before
+anything of the answer was shown is sent once more. After three failures in a row the assistant says it is
+unavailable for a minute; the rest of the portal is not affected. An answer that ran out of its own time and a model that wrote a tool call
+wrongly are not such failures. When the server limits requests (429) and says how long to wait, maturad sends none until
+then, for a minute at most.
+
+The page's **Use today** shows messages, tool calls and tokens across
 every organisation since midnight UTC.
 
 ## Turning it off

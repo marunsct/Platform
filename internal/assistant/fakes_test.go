@@ -34,6 +34,8 @@ type fakeStore struct {
 	gate      store.AssistantGate
 	instUsage store.AssistantUsage
 	usage     map[uuid.UUID]store.AssistantUsage // by user
+	tenants   map[uuid.UUID]store.AssistantUsage // by organisation
+	shared    bool                               // the installation has other organisations
 	leases    map[string]uuid.UUID
 	convs     map[uuid.UUID]*store.AssistantConversation
 	msgs      map[uuid.UUID][]store.AssistantMessage
@@ -48,7 +50,7 @@ type refusal struct {
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{gate: store.AssistantGate{PlanAllows: true, TenantStatus: "active"},
-		usage: map[uuid.UUID]store.AssistantUsage{}, leases: map[string]uuid.UUID{},
+		usage: map[uuid.UUID]store.AssistantUsage{}, tenants: map[uuid.UUID]store.AssistantUsage{}, leases: map[string]uuid.UUID{},
 		convs: map[uuid.UUID]*store.AssistantConversation{}, msgs: map[uuid.UUID][]store.AssistantMessage{},
 		actions: map[uuid.UUID]*store.AssistantAction{}}
 }
@@ -69,6 +71,18 @@ func (f *fakeStore) InstallationUsage(context.Context, time.Time) (store.Assista
 	return f.instUsage, nil
 }
 
+func (f *fakeStore) TenantUsage(_ context.Context, p Principal, _ time.Time) (store.AssistantUsage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tenants[p.TenantID], nil
+}
+
+func (f *fakeStore) Shared(context.Context, Principal) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.shared, nil
+}
+
 func (f *fakeStore) AddUsage(_ context.Context, p Principal, _ time.Time, u store.AssistantUsage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -78,6 +92,10 @@ func (f *fakeStore) AddUsage(_ context.Context, p Principal, _ time.Time, u stor
 	cur.InputTokens += u.InputTokens
 	cur.OutputTokens += u.OutputTokens
 	f.usage[p.UserID] = cur
+	mine := f.tenants[p.TenantID]
+	mine.InputTokens += u.InputTokens
+	mine.OutputTokens += u.OutputTokens
+	f.tenants[p.TenantID] = mine
 	f.instUsage.InputTokens += u.InputTokens
 	f.instUsage.OutputTokens += u.OutputTokens
 	return nil

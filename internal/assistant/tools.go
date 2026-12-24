@@ -489,7 +489,9 @@ func (ts *turnState) doRead(op string, params []pair) outcome {
 	_ = json.Unmarshal(res.Body, &page)
 	switch {
 	case res.Truncated:
-		body = map[string]any{"result": json.RawMessage(res.Body), "note": "the list was cut to its first entries"}
+		body = map[string]any{"result": json.RawMessage(res.Body), "note": "only the first part of the result is " +
+			"here. A next_cursor in it would skip what was left out: to see more, read again with a filter or a smaller " +
+			"limit, where the operation takes one"}
 	case page.Next != "":
 		body = map[string]any{"result": json.RawMessage(res.Body), "note": "this is one page of the list: for the " +
 			"next, read " + e.ID + " with the parameter cursor set to next_cursor"}

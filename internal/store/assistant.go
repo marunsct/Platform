@@ -900,6 +900,16 @@ func (s *Store) AssistantTenantUsage(ctx context.Context, sc Scope, tenantID uui
 	return out, err
 }
 
+// OtherActiveTenant says whether the installation has an active organisation besides tenantID: whether what the
+// installation has for the assistant is shared.
+func (s *Store) OtherActiveTenant(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var other bool
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant WHERE id <> $1 AND status = 'active')`, tenantID).Scan(&other)
+	})
+	return other, err
+}
+
 // AcquireAssistantTurn takes the person's turn lease in the organisation for ttl. It returns the lease's token, or
 // ErrAssistantBusy while another turn of theirs holds an unexpired lease.
 func (s *Store) AcquireAssistantTurn(ctx context.Context, sc Scope, tenantID, userID, conversationID uuid.UUID, ttl time.Duration) (uuid.UUID, error) {

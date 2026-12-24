@@ -114,6 +114,10 @@ const (
 	declinedText   = "The model declined to answer this. Try asking in another way, or use the portal's pages directly."
 	toolLimitText  = "\n\n(I stopped here: this turn reached its limit of tool calls. Ask me to go on if you need more.)"
 	maxTokensText  = "\n\n(My answer was cut short at its length limit.)"
+	inputLimitText = "\n\n(I stopped here: this answer reached the limit of what I may read for one question. Ask me to go on, or ask about a smaller part.)"
+	budgetText     = "\n\n(I stopped here: today's budget for the assistant on this installation is used up. You can ask me again tomorrow, from midnight UTC.)"
+	shareText      = "\n\n(I stopped here: your organisation has used its share of today's budget for the assistant. You can ask me again tomorrow, from midnight UTC.)"
+	planLimitText  = "\n\n(I stopped here: your organisation has used all the assistant use its plan allows this month.)"
 	timeoutText    = "\n\n(I stopped here: this turn ran out of time.)"
 	unavailableTxt = "The assistant is unavailable at the moment; the rest of the portal works as usual."
 )

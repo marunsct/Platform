@@ -61,6 +61,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "stall":
 		<-r.Context().Done()
 		return
+	case "429":
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
 	case "401":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -233,6 +237,14 @@ func TestConformance(t *testing.T) {
 			var pe *provider.Error
 			if !errors.As(o.err, &pe) || pe.Code != provider.CodeTimeout {
 				t.Errorf("err %v, want a timeout", o.err)
+			}
+		})
+		t.Run(a.name+"/rate_limited", func(t *testing.T) {
+			_, srv := start(t, a, "429")
+			o := run(t, a.new(srv, nil, nil), request, 10*time.Second)
+			var pe *provider.Error
+			if !errors.As(o.err, &pe) || pe.Code != provider.CodeRateLimited || pe.RetryAfter != 7*time.Second {
+				t.Errorf("err %+v, want rate_limited for 7 seconds", pe)
 			}
 		})
 		t.Run(a.name+"/refused_key", func(t *testing.T) {
@@ -409,6 +421,36 @@ func TestOpenAIRequest(t *testing.T) {
 	}
 	if s.bodies[0]["max_completion_tokens"] == nil || s.bodies[0]["max_tokens"] != nil || s.bodies[0]["reasoning_effort"] != "low" {
 		t.Errorf("openai body %v", s.bodies[0])
+	}
+}
+
+// TestToolArgumentsThatAreNotJSON checks that a call whose arguments are not JSON reaches the orchestrator as the model
+// wrote it, and goes back as an empty object, because servers parse the arguments they are sent.
+func TestToolArgumentsThatAreNotJSON(t *testing.T) {
+	a := adapters[1]
+	s, srv := start(t, a, "malformed_arguments")
+	p := a.new(srv, s, nil)
+	o := run(t, p, request, 10*time.Second)
+	if o.err != nil || o.done == nil || o.done.Stop != provider.StopToolUse || len(o.calls) != 1 ||
+		string(o.calls[0].Input) != `{"query": invite people` {
+		t.Fatalf("err %v, calls %+v, done %+v", o.err, o.calls, o.done)
+	}
+	s.mu.Lock()
+	s.fixture = "text"
+	s.mu.Unlock()
+	next := request
+	next.Messages = append(append([]provider.Message{}, request.Messages...), *o.done.Message,
+		provider.Message{Role: provider.User, ToolResults: []provider.ToolResult{{CallID: "call_1", Content: "the input is not JSON", IsError: true}}})
+	if o := run(t, p, next, 10*time.Second); o.err != nil {
+		t.Fatal(o.err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs, _ := s.bodies[1]["messages"].([]any)
+	asst, _ := msgs[3].(map[string]any)
+	calls, _ := asst["tool_calls"].([]any)
+	if len(calls) != 1 || calls[0].(map[string]any)["function"].(map[string]any)["arguments"] != "{}" {
+		t.Errorf("replayed as %v", asst)
 	}
 }
 

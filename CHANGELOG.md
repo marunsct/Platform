@@ -372,6 +372,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Revoking by hand a grant a role collection made answers 409 naming the collection.
 - Members land on their organisation's portal (`/portal/o/<address name>`) after sign-in, not on its Overview; owners
   and admins still land on the Overview. A member reaches the organisation's pages from **Organisation details**.
+- **The assistant's limits hold inside an answer, and are shared out.** An answer reads at most 150,000 input tokens over
+  all its model requests (`MATURA_ASSISTANT_MAX_INPUT_TOKENS`) and stops when its own use reaches the plan's limit or the
+  daily budget; it keeps what it holds and says why. While an installation has more than one active organisation,
+  **one organisation may use 25 % of `MATURA_ASSISTANT_DAILY_TOKEN_BUDGET` a day** (`MATURA_ASSISTANT_TENANT_SHARE`; 100
+  for no share). A replica works on 16 answers at a time (`MATURA_ASSISTANT_MAX_TURNS`), a quarter of them for one
+  organisation while there are others; one more is refused with 429 `assistant-busy` and `Retry-After`. The assistant
+  reads at most 16 KB of one result. Installation › Assistant says when no daily budget is set (`warnings` in
+  `GET /admin/v1/assistant`) ([limits](docs/guide/assistant.md#limits)).
 - The assistant's panel: the line under the message box names the model and links **What is sent?**; there is no
   "About the model" any more. The confirm button names the act (**Send invitation**, **Give access**…).
 - **Deleting a tenant now removes what identifies its people** when the deletion finishes: its verified domains (so
@@ -707,6 +715,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
   limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
   refuses them fails the test.
+- The assistant sends a model request that failed at once, before anything was shown, a second time. A tool call the model
+  wrote wrongly goes back to it to correct. Neither that, nor an answer that ran out of time, nor a 429 of the provider
+  makes the assistant unavailable to everyone for a minute; the provider's `Retry-After` is kept to. The tokens of a
+  request that broke off are counted, by estimate.
 - With Anthropic, the assistant's input tokens include those read from and written to the prompt cache, so plan
   limits and the daily budget count the same thing for every provider. Recorded use rises accordingly.
 - `DELETE /v1/tenants/{tid}/grants/{id}` refuses a grant a directory group's mapping made (409), as revoking several

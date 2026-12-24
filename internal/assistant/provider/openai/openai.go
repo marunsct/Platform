@@ -121,6 +121,9 @@ func (c *Client) body(req provider.Request) ([]byte, error) {
 				var call wireCall
 				call.ID, call.Type = tc.ID, "function"
 				call.Function.Name, call.Function.Arguments = tc.Name, string(tc.Input)
+				if !json.Valid(tc.Input) {
+					call.Function.Arguments = "{}" // servers parse it; the model reads in the result that it was not JSON
+				}
 				wm.ToolCalls = append(wm.ToolCalls, call)
 			}
 			w.Messages = append(w.Messages, wm)
@@ -162,7 +165,9 @@ func (c *Client) Stream(ctx context.Context, req provider.Request) (provider.Str
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, provider.StatusError(resp.StatusCode, errorMessage(raw), c.cfg.APIKey)
+		e := provider.StatusError(resp.StatusCode, errorMessage(raw), c.cfg.APIKey)
+		e.RetryAfter = provider.RetryAfter(resp.Header)
+		return nil, e
 	}
 	ct := resp.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "text/event-stream") && !strings.HasPrefix(ct, "application/x-ndjson") && ct != "" {
@@ -325,7 +330,8 @@ func (s *stream) read() {
 	}
 }
 
-// end queues the tool calls, now complete, and the final event.
+// end queues the tool calls, now complete, and the final event. Arguments that are not JSON are passed on as the model
+// wrote them: the orchestrator tells the model, which may correct itself.
 func (s *stream) end() {
 	s.ended = true
 	msg := &provider.Message{Role: provider.Assistant, Text: s.text.String()}
@@ -341,10 +347,6 @@ func (s *stream) end() {
 		}
 		if len(bytes.TrimSpace(call.Input)) == 0 {
 			call.Input = json.RawMessage(`{}`)
-		}
-		if !json.Valid(call.Input) {
-			s.err = &provider.Error{Code: provider.CodeProtocol, Message: "a tool call's arguments are not JSON"}
-			return
 		}
 		msg.ToolCalls = append(msg.ToolCalls, call)
 		s.queue = append(s.queue, provider.Event{Kind: provider.EventToolCall, ToolCall: &call})
