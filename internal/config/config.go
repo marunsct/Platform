@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -55,7 +56,8 @@ type Config struct {
 	InviteAcceptURL  string // page invitation links open; default <PublicURL>/invitations/accept
 	PortalClientID   string // public Keycloak client the portal and the accept page sign in with (PKCE)
 	SMTPAddr         string // host:port of the mail relay; empty: emails are queued but not sent
-	SMTPFrom         string
+	SMTPFrom         string // an address, with or without a display name
+	SMTPHelo         string // the name maturad gives itself (MATURA_SMTP_HELO); default the host of PublicURL
 	SMTPUser         string
 	SMTPPassword     string
 	DeleteGrace      time.Duration // how long a deleted tenant can be restored; default 30 days
@@ -116,6 +118,13 @@ type Config struct {
 	// MaxTenantsPerUser is how many organisations one account may own (MATURA_MAX_TENANTS_PER_USER, default 10);
 	// zero is any number. Operators are not held to it.
 	MaxTenantsPerUser int
+	// MailGiveUp is how long an outage of the mail relay may last before a message is given up (MATURA_MAIL_GIVE_UP)
+	MailGiveUp time.Duration
+	// InvitationsPerDay is how many invitations an organisation may send a day (MATURA_INVITATIONS_PER_DAY, default 200),
+	// InvitationsPerDayUnverified the same until it has verified a domain (MATURA_INVITATIONS_PER_DAY_UNVERIFIED, default
+	// 50, or InvitationsPerDay when that is lower), PendingInvitations how many may be open at once
+	// (MATURA_PENDING_INVITATIONS, default 500); 0 is no limit. A plan can replace the numbers per day.
+	InvitationsPerDay, InvitationsPerDayUnverified, PendingInvitations int
 	// SMTPSecurity is how mail travels to the relay (MATURA_SMTP_SECURITY): starttls (required), tls (from the first
 	// byte) or none (TLS not required). Default starttls, none in development.
 	SMTPSecurity string
@@ -256,6 +265,32 @@ func days(name, def string, least int, keep bool) (time.Duration, error) {
 	return d, nil
 }
 
+// count reads a limit: a whole number, def when unset; 0 is no limit.
+func count(name string, def int) (int, error) {
+	v := getenv(name, strconv.Itoa(def))
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a whole number, or 0 for no limit, got %q", name, v)
+	}
+	return n, nil
+}
+
+// heloName is the host of maturad's public URL as a mail server expects it in EHLO: a name, or an address in brackets.
+func heloName(publicURL string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" {
+		return "localhost"
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	switch {
+	case err != nil:
+		return u.Hostname()
+	case ip.Is4():
+		return "[" + ip.String() + "]"
+	}
+	return "[IPv6:" + ip.String() + "]"
+}
+
 // databaseLimit is a time limit Postgres applies, def when unset; 0 is no limit. Postgres counts it in
 // milliseconds, so a shorter one would turn it off.
 func databaseLimit(name, def string) (time.Duration, error) {
@@ -352,6 +387,27 @@ func FromEnv() (Config, error) {
 		smtpSecurity = "none"
 	}
 	c.SMTPSecurity = strings.ToLower(getenv("MATURA_SMTP_SECURITY", smtpSecurity))
+	if c.SMTPHelo = strings.TrimSpace(os.Getenv("MATURA_SMTP_HELO")); c.SMTPHelo == "" {
+		c.SMTPHelo = heloName(c.PublicURL)
+	}
+	giveUp := getenv("MATURA_MAIL_GIVE_UP", "72h")
+	if c.MailGiveUp, err = time.ParseDuration(giveUp); err != nil || c.MailGiveUp < time.Hour ||
+		c.MailGiveUp > 30*24*time.Hour {
+		return c, fmt.Errorf("MATURA_MAIL_GIVE_UP must be a duration from 1h to 720h such as 72h, got %q", giveUp)
+	}
+	if c.InvitationsPerDay, err = count("MATURA_INVITATIONS_PER_DAY", 200); err != nil {
+		return c, err
+	}
+	unverified := 50
+	if c.InvitationsPerDay > 0 {
+		unverified = min(unverified, c.InvitationsPerDay)
+	}
+	if c.InvitationsPerDayUnverified, err = count("MATURA_INVITATIONS_PER_DAY_UNVERIFIED", unverified); err != nil {
+		return c, err
+	}
+	if c.PendingInvitations, err = count("MATURA_PENDING_INVITATIONS", 500); err != nil {
+		return c, err
+	}
 	statement := getenv("MATURA_PROVISIONER_STATEMENT_TIMEOUT", "2m")
 	if c.ProvisionerStatementTimeout, err = time.ParseDuration(statement); err != nil ||
 		c.ProvisionerStatementTimeout < time.Second || c.ProvisionerStatementTimeout > 24*time.Hour {
@@ -528,8 +584,14 @@ func (c Config) Validate() error {
 	if c.InternalAddr != "" && c.InternalToken == "" {
 		return errors.New("MATURA_INTERNAL_ADDR needs MATURA_INTERNAL_TOKEN: without the token the internal API is not served")
 	}
-	if c.SMTPAddr != "" && !strings.Contains(c.SMTPFrom, "@") {
-		return errors.New("MATURA_SMTP_FROM must be an email address")
+	if c.SMTPAddr != "" {
+		if _, err := mail.ParseAddress(c.SMTPFrom); err != nil {
+			return fmt.Errorf("MATURA_SMTP_FROM must be an email address, or a name and an address such as "+
+				"Acme ID <no-reply@acme.com>, got %q", c.SMTPFrom)
+		}
+	}
+	if strings.ContainsFunc(c.SMTPHelo, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return fmt.Errorf("MATURA_SMTP_HELO must be a host name such as id.example.com, got %q", c.SMTPHelo)
 	}
 	switch c.SMTPSecurity {
 	case "", "starttls", "tls":

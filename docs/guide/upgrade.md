@@ -778,6 +778,21 @@ their rows in apps whose data map marks person columns (`person`), one organisat
 - **Rolling back** needs no restore: the older build never names the columns, and queued erase runs wait until the
   newer build is back.
 
+## Limits on invitations, and mail that is sent once: migration 0106
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0106 | Two columns on `tenant` (`invitations_sent`, `invitations_day`), three nullable columns on `email_outbox` (`handed_over_at`, `invitation_id`, `invitation_send`) and an index on the messages not sent yet | A brief lock on both tables; no table is rewritten |
+
+- **Before you upgrade**, decide whether the default limits fit: 200 invitations a day per organisation, 50 without a
+  verified email domain, 500 open at once. Raise them with
+  [settings or a plan](kubernetes.md#outgoing-email) if organisations of yours invite more people in a day.
+- Where very many messages wait in `email_outbox`, create the index beforehand:
+  `CREATE INDEX CONCURRENTLY email_outbox_tenant_due ON email_outbox (tenant_id, id) WHERE state = 'pending';`
+- **During a rolling upgrade** an older maturad ignores the columns: it counts no invitations, and while it leads the
+  mailer it sends as it did before.
+- **Rolling back** needs no restore.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

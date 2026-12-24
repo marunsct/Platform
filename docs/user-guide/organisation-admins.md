@@ -70,6 +70,9 @@ Admins see no buttons on an invitation for an owner.
 | Problem | Fix |
 |---|---|
 | The invitation is refused because of the domain | Check **Settings** → **Email domains that may be invited**. |
+| **This organisation may send … invitations a day** | Invitations sent already stay valid. To go on the same day, [verify your email domain](#how-to-set-up-single-sign-on) (it raises the number, usually from 50 to 200), share a [sign-up link](#how-to-let-people-sign-up-with-a-link), or ask the operator for a higher limit. The count starts again at 00:00 UTC. Resending counts too. |
+| **… invitations of this organisation wait for an answer** | Revoke those you no longer need, or ask the operator for a higher limit. |
+| The email's subject does not name you or your organisation | It does once your organisation has verified an email domain. The text names both. |
 | The person is told the plan is full | Remove someone, or ask the operator for a bigger plan. |
 
 ## How to let people sign up with a link

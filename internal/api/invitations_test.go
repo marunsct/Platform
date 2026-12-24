@@ -116,7 +116,7 @@ func TestInvitations(t *testing.T) {
 		t.Fatalf("mailer sent %d (%v), want 1", n, err)
 	}
 	if got := sender.sent[0]; !strings.EqualFold(got.to, emailOf(bob)) || !strings.Contains(got.body, acceptURL) ||
-		!strings.Contains(got.subject, "Acme") {
+		!strings.Contains(got.body, "Acme") {
 		t.Fatalf("email: %+v", got)
 	}
 	if n, _ := mailer.Round(context.Background()); n != 0 {
