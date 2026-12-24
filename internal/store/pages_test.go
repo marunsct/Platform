@@ -188,3 +188,85 @@ func TestAuditChainPagesReadWhatTheyShow(t *testing.T) {
 		}
 	}
 }
+
+// TestPagesFollowAnIndex: reading a whole table page by page looks at each record a few times, however many pages there
+// are: no page reads what is left of the table to find where it ends.
+func TestPagesFollowAnIndex(t *testing.T) {
+	urls := testdb.NewURLs(t, true)
+	st, pool, _ := logged(t, urls.Runtime)
+	const records = 40000
+	superuser(t, urls.Super,
+		`SET session_replication_role = replica`,
+		`INSERT INTO app (id, slug, name, client_id, manifest, status, version) VALUES (md5('a')::uuid, 'a', 'A', 'a', '{}', 'active', 1)`,
+		`INSERT INTO tenant (id, slug, name, kind, status, version) SELECT md5('t' || n)::uuid, 't' || n, 'T', 'company',
+			CASE WHEN n % 10 = 0 THEN 'deleted' ELSE 'active' END, 1 FROM generate_series(0, 99) n`,
+		`INSERT INTO app_user (id, email, email_verified, status, version)
+			SELECT md5('u' || n)::uuid, n || '@acme.test', true, 'active', 1 FROM generate_series(1, 40000) n`,
+		// half of the records are one organisation's
+		`INSERT INTO membership (tenant_id, user_id, tenant_role, status, version)
+			SELECT md5('t' || CASE WHEN n % 2 = 0 THEN 1 ELSE n % 100 END)::uuid, md5('u' || n)::uuid, 'member', 'active', 1
+			FROM generate_series(1, 40000) n`,
+		`INSERT INTO workspace (id, tenant_id, name, status, version)
+			SELECT md5('w' || n)::uuid, md5('t' || CASE WHEN n % 2 = 0 THEN 1 ELSE n % 100 END)::uuid, 'w', 'active', 1
+			FROM generate_series(1, 40000) n`,
+		`INSERT INTO role_grant (id, tenant_id, app_id, subject_type, subject_id, role, status, version)
+			SELECT md5('g' || n)::uuid, md5('t' || CASE WHEN n % 2 = 0 THEN 1 ELSE n % 100 END)::uuid, md5('a')::uuid, 'user',
+			md5('u' || n)::uuid, 'editor', 'active', 1 FROM generate_series(1, 40000) n`,
+		`INSERT INTO scim_group_member (tenant_id, group_id, user_id)
+			SELECT md5('t' || CASE WHEN n % 2 = 0 THEN 1 ELSE n % 100 END)::uuid, md5('s' || n % 500)::uuid, md5('u' || n)::uuid
+			FROM generate_series(1, 40000) n`,
+		`INSERT INTO assistant_message (id, tenant_id, user_id, conversation_id, seq, role, content_sealed)
+			SELECT md5('m' || n)::uuid, md5('t1')::uuid, md5('u1')::uuid, md5('c')::uuid, n, 'user',
+			CASE WHEN n % 3 = 0 THEN '\x01'::bytea ELSE '\x03'::bytea END || decode(repeat(md5(n::text), 10), 'hex')
+			FROM generate_series(1, 40000) n`,
+		`VACUUM ANALYZE`)
+	su := connect(t, urls.Super)
+	read := func(table string) (n int64) {
+		t.Helper()
+		for range 4 { // whichever connection of the pool ran it
+			if _, err := pool.Exec(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := su.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := su.QueryRow(ctx, `SELECT coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) +
+			(SELECT coalesce(sum(idx_tup_read), 0) FROM pg_stat_user_indexes WHERE relname = $1)
+			FROM pg_stat_user_tables WHERE relname = $1`, table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	tables := []string{"membership", "workspace", "role_grant", "scim_group_member", "assistant_message"}
+	before := map[string]int64{}
+	for _, table := range tables {
+		before[table] = read(table)
+	}
+
+	var pos store.FactPos
+	found := map[string]int{}
+	for more := true; more; {
+		var f store.AccessFacts
+		var err error
+		if f, pos, more, err = st.FGAFactsPage(ctx, uuid.Nil, pos, 500); err != nil {
+			t.Fatal(err)
+		}
+		found["membership"] += len(f.Members)
+		found["workspace"] += len(f.Workspaces)
+		found["role_grant"] += len(f.Grants)
+		found["scim_group_member"] += len(f.Groups)
+	}
+	if _, err := st.KeyStatus(ctx, secrets.NewRing(kek(t, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		// the deleted organisations are 0, 10, 20 …, which have no records
+		if want := records; table != "assistant_message" && found[table] != want {
+			t.Errorf("%s: %d facts, want %d", table, found[table], want)
+		}
+		if n := read(table) - before[table]; n > 5*records {
+			t.Errorf("%s: the pages read %d records of %d", table, n, records)
+		}
+	}
+}

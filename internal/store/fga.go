@@ -199,8 +199,8 @@ func (s *Store) FGAHead(ctx context.Context) (int64, error) {
 	return cursor, err
 }
 
-// FGAFactsPage reads up to limit facts after the position and returns the position to go on from; more is false at the
-// end. With no tenant (uuid.Nil) it reads the current facts of every tenant that is not being deleted. With one it reads
+// FGAFactsPage looks at up to limit records after the position, and returns the facts among them and the position to go on
+// from; more is false at the end. With no tenant (uuid.Nil) it reads the current facts of every tenant that is not being deleted. With one it reads
 // what that tenant's records say whatever its status, memberships and workspaces that have ended too: those of a deleted
 // tenant end without a change of their own. Each page is a transaction of its own.
 func (s *Store) FGAFactsPage(ctx context.Context, tenantID uuid.UUID, after FactPos, limit int) (out AccessFacts, next FactPos, more bool, err error) {
@@ -209,21 +209,24 @@ func (s *Store) FGAFactsPage(ctx context.Context, tenantID uuid.UUID, after Fact
 		next.key[0] = tenantID
 	}
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) (err error) {
+		if err := inKeyOrder(ctx, tx); err != nil {
+			return err
+		}
 		page := factPage{ctx: ctx, tx: tx, tenant: tenantID != uuid.Nil, limit: limit}
 		switch next.table {
 		case 0:
-			out.Members, err = readFacts(page, factQuery{columns: memberCols, live: "m.status = 'active'",
-				from: "membership m JOIN app_user u ON u.id = m.user_id", key: []string{"m.tenant_id", "m.user_id"}},
+			out.Members, err = readFacts(page, factQuery{columns: memberCols, table: "membership m",
+				join: " JOIN app_user u ON u.id = m.user_id", key: []string{"m.tenant_id", "m.user_id"}, live: "m.status = 'active'"},
 				&next, scanMember, func(m Membership) factKey { return factKey{m.TenantID, m.UserID} })
 		case 1:
-			out.Workspaces, err = readFacts(page, factQuery{columns: workspaceCols, live: "w.status <> 'deleted'",
-				from: "workspace w", key: []string{"w.tenant_id", "w.id"}},
+			out.Workspaces, err = readFacts(page, factQuery{columns: "w.id, w.tenant_id, w.name, w.status, w.is_default, w.version, w.updated_at",
+				table: "workspace w", key: []string{"w.tenant_id", "w.id"}, live: "w.status <> 'deleted'"},
 				&next, scanWorkspace, func(w Workspace) factKey { return factKey{w.TenantID, w.ID} })
 		case 2:
 			out.Grants, err = readFacts(page, activeGrants, &next, scanGrant, grantFactKey)
 		case 3:
-			out.Groups, err = readFacts(page, factQuery{columns: "m.tenant_id, m.group_id, m.user_id", live: "true",
-				from: "scim_group_member m", key: []string{"m.tenant_id", "m.group_id", "m.user_id"}},
+			out.Groups, err = readFacts(page, factQuery{columns: "m.tenant_id, m.group_id, m.user_id",
+				table: "scim_group_member m", key: []string{"m.tenant_id", "m.group_id", "m.user_id"}, live: "true"},
 				&next, func(r pgx.Row) (g SCIMGroupMember, err error) {
 					err = r.Scan(&g.TenantID, &g.GroupID, &g.UserID)
 					return g, err
@@ -237,8 +240,8 @@ func (s *Store) FGAFactsPage(ctx context.Context, tenantID uuid.UUID, after Fact
 	return out, next, next.table <= 3, nil
 }
 
-// RoleGrantsPage reads up to limit active grants of an app's role, in every tenant that is not being deleted, after the
-// position, and returns the position to go on from (after a role is renamed); more is false at the end.
+// RoleGrantsPage is FGAFactsPage for the active grants of an app's role, in every tenant that is not being deleted (after
+// a role is renamed).
 func (s *Store) RoleGrantsPage(ctx context.Context, appID uuid.UUID, role string, after FactPos, limit int) (out []Grant, next FactPos, more bool, err error) {
 	next = after
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) (err error) {
@@ -254,17 +257,26 @@ func (s *Store) RoleGrantsPage(ctx context.Context, appID uuid.UUID, role string
 	return out, next, next.table == after.table, nil
 }
 
-// factQuery reads one table of facts in the order of key, which an index of the table has.
+// inKeyOrder has the later statements of tx, which read a table of every tenant page by page, follow an index that has
+// the order they ask for. Left to choose, Postgres takes the operator's scope in a row-level security policy for a
+// condition few rows meet, and reads and sorts the rest of the table for each page.
+func inKeyOrder(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('enable_sort', 'off', true)`)
+	return err
+}
+
+// factQuery reads the records of one table in the order of key, which an index of the table has.
 type factQuery struct {
-	columns, from string
-	key           []string // the tenant's column first
-	where         string   // holds for every fact read; may use args, numbered after the limit and the key
-	live          string   // the condition of a fact that holds, for the tenants not being deleted
-	args          []any
+	columns, table string
+	join           string   // what the columns need besides the table
+	key            []string // the tenant's column first
+	where          string   // holds for every record looked at; may use args, numbered after the limit and the key
+	live           string   // the condition of a record that says a fact, in a tenant not being deleted
+	args           []any
 }
 
 // activeGrants: the revoked ones are left out for a single tenant too, whose active grants an index lists.
-var activeGrants = factQuery{columns: grantCols, from: "role_grant g JOIN app a ON a.id = g.app_id",
+var activeGrants = factQuery{columns: grantCols, table: "role_grant g", join: " JOIN app a ON a.id = g.app_id",
 	key: []string{"g.tenant_id", "g.subject_id", "g.id"}, where: "g.status = 'active'", live: "true"}
 
 func grantFactKey(g Grant) factKey { return factKey{g.TenantID, g.SubjectID, g.ID} }
@@ -272,12 +284,13 @@ func grantFactKey(g Grant) factKey { return factKey{g.TenantID, g.SubjectID, g.I
 type factPage struct {
 	ctx    context.Context
 	tx     pgx.Tx
-	tenant bool // only the tenant the position names
+	tenant bool // only the tenant the position names, and every record of it
 	limit  int
 }
 
-// readFacts reads a page of q after pos, and moves pos to the last fact read, or to the next table when there are no
-// more.
+// readFacts reads a page of q after pos, and moves pos to the last record looked at, or to the next table when there are
+// no more. The page is cut from the one table before anything is joined to it: a page of records that say no fact is
+// read and left behind too, and no page has to look for its end.
 func readFacts[T any](p factPage, q factQuery, pos *FactPos, scan func(pgx.Row) (T, error), key func(T) factKey) ([]T, error) {
 	args, marks := []any{p.limit}, []string{}
 	for i := range q.key {
@@ -285,30 +298,43 @@ func readFacts[T any](p factPage, q factQuery, pos *FactPos, scan func(pgx.Row) 
 		marks = append(marks, "$"+strconv.Itoa(len(args)))
 	}
 	order := strings.Join(q.key, ", ")
-	sql := `SELECT ` + q.columns + ` FROM ` + q.from
-	where := ` WHERE (` + order + `) > (` + strings.Join(marks, ", ") + `)`
+	where := `(` + order + `) > (` + strings.Join(marks, ", ") + `)`
 	if q.where != "" {
 		where += ` AND ` + q.where
 	}
+	live, join := "true", q.join
 	if p.tenant {
 		where += ` AND ` + q.key[0] + ` = $2`
 	} else {
-		sql += ` JOIN (SELECT id AS live_tenant FROM tenant WHERE status NOT IN ('deleting', 'deleted')) t
-			ON t.live_tenant = ` + q.key[0]
-		where += ` AND ` + q.live
+		live = q.live + ` AND t.status NOT IN ('deleting', 'deleted')`
+		join += ` JOIN tenant t ON t.id = ` + q.key[0]
 	}
-	rows, err := p.tx.Query(p.ctx, sql+where+` ORDER BY `+order+` LIMIT $1`, append(args, q.args...)...)
+	_, alias, _ := strings.Cut(q.table, " ")
+	rows, err := p.tx.Query(p.ctx, `SELECT `+q.columns+`, `+live+` FROM (SELECT * FROM `+q.table+` WHERE `+where+
+		` ORDER BY `+order+` LIMIT $1) `+alias+join+` ORDER BY `+order, append(args, q.args...)...)
 	if err != nil {
 		return nil, err
 	}
-	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (T, error) { return scan(r) })
-	if err != nil {
+	var out []T
+	n := 0
+	for rows.Next() {
+		var is bool
+		f, err := scan(rowAnd{rows, []any{&is}})
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		n++
+		pos.key = key(f)
+		if is {
+			out = append(out, f)
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(out) < p.limit {
+	if n < p.limit {
 		*pos = FactPos{table: pos.table + 1}
-	} else {
-		pos.key = key(out[len(out)-1])
 	}
 	return out, nil
 }

@@ -111,19 +111,23 @@ func (c sealedColumn) from() string {
 	return q
 }
 
-// eachSealed calls fn with every stored value the installation's keys seal, a page at a time and with no transaction
-// open, until fn fails.
+// eachSealed calls fn with every stored value the installation's keys seal, until fn fails. It reads a page of rows at a
+// time and has no transaction open meanwhile. A page counts the values under tenant keys too, though they stay in the
+// database, so that none takes long to find.
 func (s *Store) eachSealed(ctx context.Context, fn func(sealedItem) error) error {
 	for i := range sealedColumns {
 		c := &sealedColumns[i]
 		for last, more := []any{}, true; more; {
-			q := fmt.Sprintf(`SELECT %s, %s %s AND NOT %s`, c.id, c.column, c.from(), c.underTenantKey())
+			q := fmt.Sprintf(`SELECT %s AS sealed_row, CASE WHEN NOT %s THEN %s END %s`, c.id, c.underTenantKey(), c.column, c.from())
 			if len(last) > 0 {
 				q += " AND " + c.after
 			}
 			q += fmt.Sprintf(` ORDER BY %s LIMIT %d`, c.order, sealedPage)
 			var page []sealedItem
 			if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+				if err := inKeyOrder(ctx, tx); err != nil {
+					return err
+				}
 				rows, err := tx.Query(ctx, q, last...)
 				if err != nil {
 					return err
@@ -138,6 +142,9 @@ func (s *Store) eachSealed(ctx context.Context, fn func(sealedItem) error) error
 				return err
 			}
 			for _, it := range page {
+				if it.ct == nil {
+					continue
+				}
 				if err := fn(it); err != nil {
 					return err
 				}
