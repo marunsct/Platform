@@ -302,3 +302,34 @@ func TestSCIMLargeGroupBody(t *testing.T) {
 		}
 	}
 }
+
+// TestSCIMRemoveOneNamedMember: a directory may name the member to remove as one object, not a list. That one leaves;
+// only a removal that names nobody empties the group (RFC 7644 §3.5.2.2).
+func TestSCIMRemoveOneNamedMember(t *testing.T) {
+	d := newDirectory(t, 6)
+	gid := d.group(t, "Everyone", 5)
+	who := func(n int) map[string]any { return map[string]any{"value": d.person(t, n)} }
+	rename := func(op map[string]any) map[string]any { // with a rename, the whole group is read and written
+		return map[string]any{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": []any{op,
+			map[string]any{"op": "replace", "path": "externalId", "value": "x-1"}}}
+	}
+	for _, c := range []struct {
+		name          string
+		body          map[string]any
+		code, members int
+	}{
+		{"one object", scimPatch("remove", "members", who(1)), 204, 4},
+		{"one object beside another change", rename(map[string]any{"op": "remove", "path": "members", "value": who(2)}), 204, 3},
+		{"an empty list", scimPatch("remove", "members", []any{}), 204, 3},
+		{"neither an object nor a list", scimPatch("remove", "members", true), 400, 3},
+		{"nobody named", scimPatch("remove", "members", nil), 204, 0},
+		{"one object added", scimPatch("add", "members", who(1)), 204, 1},
+	} {
+		if code, out, _ := d.scim.call("PATCH", "/Groups/"+gid, c.body); code != c.code {
+			t.Errorf("%s: %d %v", c.name, code, out)
+		}
+		if n := d.members(t, gid); n != c.members {
+			t.Fatalf("%s: %d members, want %d", c.name, n, c.members)
+		}
+	}
+}

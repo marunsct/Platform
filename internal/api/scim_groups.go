@@ -229,6 +229,9 @@ func scimMemberChange(ops []scimPatchOperation) (add, remove []uuid.UUID, ok boo
 			continue
 		}
 		list, isList := value.([]any)
+		if _, one := elemValue(value); one {
+			list, isList = []any{value}, true
+		}
 		if !isList {
 			return nil, nil, false
 		}

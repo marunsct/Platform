@@ -720,6 +720,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
+  a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
   installation's (agents, SCIM users, manifests) lock them in one order, as do an owner invitation sent again and its
   acceptance. If the database still ends a change because of another one, the answer is 503 `busy` with
