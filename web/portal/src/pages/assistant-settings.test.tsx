@@ -71,6 +71,16 @@ describe("the model configuration page", () => {
     expect((screen.getByLabelText("Address") as HTMLInputElement).value).toBe("https://api.anthropic.com");
   });
 
+  it("says that no daily budget is set, while the server warns of it", async () => {
+    const line = "No daily token budget is set: usage is limited only by the plan.";
+    const first = operatorPage({}, { ...stored, warnings: ["no daily budget is set"] });
+    await screen.findByText(line);
+    first.unmount();
+    operatorPage({}, { ...stored, daily_token_budget: 1000, warnings: [] });
+    await screen.findByText(/Fingerprint/);
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
   it("shows why a configuration cannot be used", async () => {
     operatorPage({}, { ...stored, enabled: true, status: "error", last_error: "opening the assistant's API key failed" });
     await screen.findByText("Opening the assistant's API key failed.");

@@ -1060,6 +1060,9 @@ limits stay settings of maturad (`maturad.extraEnv`):
 | `MATURA_ASSISTANT_MAX_TOOL_CALLS` | `12` | tool calls in one answer |
 | `MATURA_ASSISTANT_TURN_TIMEOUT` | `120s` | how long one answer may take (5s to 30m) |
 | `MATURA_ASSISTANT_MAX_OUTPUT_TOKENS` | `4000` | tokens the model may write in one answer |
+| `MATURA_ASSISTANT_MAX_INPUT_TOKENS` | `150000` | tokens the model may read in one answer, over all its requests (at least 1000) |
+| `MATURA_ASSISTANT_MAX_TURNS` | `16` | answers one replica works on at the same time; one organisation has at most a quarter of them while there are others |
+| `MATURA_ASSISTANT_TENANT_SHARE` | `25` | percent of the daily token budget one organisation may use while there are others (1 to 100; no effect without a budget) |
 | `MATURA_ASSISTANT_DAILY_TOKEN_BUDGET` | `0` (none) | tokens the whole installation may use in a day (UTC) |
 | `MATURA_ASSISTANT_RETENTION_DAYS` | `30` | days a conversation is kept after its last message; `0` keeps it an hour |
 

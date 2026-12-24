@@ -33,6 +33,9 @@ import (
 // MaxText is the longest free-text value the model receives, in characters.
 const MaxText = 300
 
+// MaxResult is the most of one response the model receives, in bytes.
+const MaxResult = 16 << 10
+
 // ErrNotAllowed: the operation is not one the assistant may call, so there is nothing to give the model.
 var ErrNotAllowed = errors.New("the assistant may not call this operation")
 
@@ -44,7 +47,7 @@ type Result struct {
 	Withheld bool
 	// Tainted: Body holds text that someone other than the user may have written (section 6).
 	Tainted bool
-	// Truncated: a list was longer than the catalogue's max_items and was cut.
+	// Truncated: a list was longer than the catalogue's max_items, or the whole was larger than MaxResult, and was cut.
 	Truncated bool
 	// Removed lists the paths of the fields that were removed, without their values, for tests and logs.
 	Removed []string
@@ -113,7 +116,8 @@ type walker struct {
 }
 
 func (w *walker) done(v any) Result {
-	raw, _ := json.Marshal(v)
+	raw, cut := fit(v)
+	w.res.Truncated = w.res.Truncated || cut
 	w.res.Body = raw
 	slices.Sort(w.res.Removed)
 	w.res.Removed = slices.Compact(w.res.Removed)
@@ -182,6 +186,54 @@ func (w *walker) keepSafe(v any, sh *catalogue.Shape, path string) any {
 		return out
 	}
 	return nil
+}
+
+// fit encodes v in at most MaxResult bytes, and says whether it had to cut: the longest list first, to the items there
+// is room for but at least one, then the next longest. What is still too large is the first part of its JSON, as text.
+func fit(v any) ([]byte, bool) {
+	raw, _ := json.Marshal(v)
+	if len(raw) <= MaxResult {
+		return raw, false
+	}
+	for len(raw) > MaxResult {
+		list, size, put := longest(v, func(n any) { v = n })
+		if list == nil {
+			break
+		}
+		room := max(0, MaxResult-(len(raw)-size))
+		put(list[:min(len(list)-1, max(1, len(list)*room/size))])
+		raw, _ = json.Marshal(v)
+	}
+	for text := raw; len(raw) > MaxResult; {
+		text = text[:len(text)-max(1, (len(raw)-MaxResult)/2)]
+		raw, _ = json.Marshal(strings.ToValidUTF8(string(text), ""))
+	}
+	return raw, true
+}
+
+// longest finds the list in v with the longest encoding among those of two items or more, its size, and how to put
+// another in its place; put replaces v itself. A nil list: there is none.
+func longest(v any, put func(any)) (list []any, size int, replace func([]any)) {
+	try := func(item any, put func(any)) {
+		if l, n, r := longest(item, put); n > size {
+			list, size, replace = l, n, r
+		}
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, item := range x {
+			try(item, func(n any) { x[k] = n })
+		}
+	case []any:
+		if len(x) > 1 { // longer than any list inside it
+			raw, _ := json.Marshal(x)
+			return x, len(raw), func(n []any) { put(n) }
+		}
+		for i, item := range x {
+			try(item, func(n any) { x[i] = n })
+		}
+	}
+	return list, size, replace
 }
 
 // value redacts one value; path is its dotted path, arrays being transparent. underSafe: an ancestor is listed as

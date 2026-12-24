@@ -319,9 +319,10 @@ func TestSettingsKeyBinding(t *testing.T) {
 
 // scripted is a provider for the breaker, switch and probe tests.
 type scripted struct {
-	err    error
-	events []Event
-	calls  int
+	err       error
+	events    []Event
+	streamErr error // how the stream ends
+	calls     int
 }
 
 func (s *scripted) Stream(context.Context, Request) (Stream, error) {
@@ -329,7 +330,7 @@ func (s *scripted) Stream(context.Context, Request) (Stream, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &sliceStream{events: s.events}, nil
+	return &sliceStream{events: s.events, err: s.streamErr}, nil
 }
 
 type sliceStream struct {

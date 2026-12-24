@@ -37,6 +37,7 @@ export interface AssistantSettings {
   model_is_local: boolean;
   usage_today: { turns: number; tool_calls: number; input_tokens: number; output_tokens: number };
   daily_token_budget: number;
+  warnings?: string[];
 }
 
 interface TestResult {
@@ -222,6 +223,9 @@ function Status({ settings: s, action, failure }: { settings: AssistantSettings;
           <p className="text-small text-fg-muted">
             {count(u.turns, "message")} · {count(u.tool_calls, "tool call")} · every organisation, since midnight UTC
           </p>
+          {s.warnings?.includes("no daily budget is set") ? (
+            <p className="text-small text-fg-muted">No daily token budget is set: usage is limited only by the plan.</p>
+          ) : null}
         </div>
       </Card>
     </section>

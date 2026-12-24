@@ -86,7 +86,7 @@ type Message struct {
 type ToolCall struct {
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"` // a JSON object; the orchestrator validates it against the tool's schema before use
+	Input json.RawMessage `json:"input"` // a JSON object, if the model wrote one; the orchestrator validates it before use
 }
 
 // ToolResult is the answer to one tool call.

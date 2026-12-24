@@ -5860,7 +5860,8 @@ paths:
         `{"message_id", "stop"}`, always last. A widget event's `id` is the id of the message it is stored as. An
         answer that starts a form is followed by no `next`.
         Lines starting with `:` keep the connection open. A refusal before the answer starts is a problem response:
-        429 `rate-limited` with `Retry-After`, 409 `assistant-busy` (another answer of yours is running),
+        429 `rate-limited` and `assistant-busy` (too many answers are running at the moment), both with
+        `Retry-After`, 409 `assistant-busy` (another answer of yours is running),
         `conversation-too-long`, `question-answered` (the question was answered, or a newer one asked) or
         `action-waiting` (a repeat of a proposal still waiting), 402 `plan-limit`, 422 `secret-in-message` or
         `invalid` (an answer that is not one of the stored options), 503 `assistant-budget` or
@@ -12708,7 +12709,7 @@ components:
     AssistantSettings:
       type: object
       required: [enabled, provider, base_url, model, effort, max_output_tokens, refusal_fallback, label, level,
-        tenant_default, version, api_key_set, status, model_is_local, usage_today, daily_token_budget]
+        tenant_default, version, api_key_set, status, model_is_local, usage_today, daily_token_budget, warnings]
       properties:
         enabled:
           type: boolean
@@ -12765,6 +12766,11 @@ components:
         daily_token_budget:
           type: integer
           description: MATURA_ASSISTANT_DAILY_TOKEN_BUDGET; 0 for none.
+        warnings:
+          type: array
+          description: What an operator should know about the settings, such as "no daily budget is set". Empty for none.
+          items:
+            type: string
     AssistantSettingsUpdate:
       type: object
       additionalProperties: false

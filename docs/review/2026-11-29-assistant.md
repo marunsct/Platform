@@ -405,10 +405,17 @@ the model is fully compromised, not only when it behaves.
 | Proposals per turn | 3 (10 for a batch of one kind) | — | tool error to the model |
 | Wall-clock per turn | 120 s | `MATURA_ASSISTANT_TURN_TIMEOUT` | the turn ends, partial text kept |
 | Output tokens per turn | 4,000 | `MATURA_ASSISTANT_MAX_OUTPUT_TOKENS` | truncated, and says so |
+| Input tokens per turn | 150,000, over all its requests | `MATURA_ASSISTANT_MAX_INPUT_TOKENS` | the turn ends with what it has, and says so |
+| One tool result | 16 KB after redaction | — | cut, with a note to the model |
+| Concurrent turns per replica | 16; a quarter for one organisation while there are others | `MATURA_ASSISTANT_MAX_TURNS` | 429 `assistant-busy` with `Retry-After` |
 | Conversation length | 40 turns or 60,000 tokens of history | — | the user is asked to start a new conversation (older turns are not silently dropped) |
 | Tokens per organisation per month | from the plan: `max_assistant_tokens_month` in the plan's limits (absent = no limit, 0 = off), with the existing per-tenant override | plan | `402 plan-limit` in the existing shape |
 | Tokens per installation per day | none | `MATURA_ASSISTANT_DAILY_TOKEN_BUDGET` | the assistant answers "unavailable until tomorrow" and operators see why |
-| Provider errors | 3 consecutive failures open a breaker for 60 s | — | "The assistant is unavailable"; the portal is otherwise unaffected |
+| Tokens per organisation per day | 25 % of the installation's budget, while there are other organisations | `MATURA_ASSISTANT_TENANT_SHARE` | 503 `assistant-budget` for that organisation |
+| Provider errors | one retry before anything was shown; 3 consecutive failures open a breaker for 60 s (not a 429, nor the turn's own timeout) | — | "The assistant is unavailable"; the portal is otherwise unaffected |
+
+The plan's, the organisation's and the installation's token limits are checked before a turn and again before each of
+its later model requests, against the turn's own use so far.
 
 Counts come from the provider's reported usage where it reports it, else from an estimate of four characters per
 token. Counters are rows in `assistant_usage` updated atomically, so they hold across replicas; the per-minute rate

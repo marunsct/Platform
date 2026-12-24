@@ -414,10 +414,10 @@ func TestCardFacts(t *testing.T) {
 
 // TestProviderFailureMayBeRetried: the error event says whether sending again may help.
 func TestProviderFailureMayBeRetried(t *testing.T) {
-	model := scripted(func(provider.Request) provider.Reply {
+	down := func(provider.Request) provider.Reply {
 		return provider.Reply{Error: &provider.Error{Code: provider.CodeServer, Message: "down"}}
-	})
-	e := newEnv(t, "owner", model)
+	}
+	e := newEnv(t, "owner", scripted(down, down)) // the turn itself tries once more
 	_, evs, _ := e.send(TurnRequest{Message: "hello"})
 	errs := eventsOf(evs, EventError)
 	if len(errs) != 1 || errs[0].Data.(map[string]any)["retry"] != true {

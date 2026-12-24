@@ -764,12 +764,18 @@ type assistantSettingsView struct {
 	ModelIsLocal     bool                 `json:"model_is_local"`
 	UsageToday       store.AssistantUsage `json:"usage_today"`
 	DailyTokenBudget int64                `json:"daily_token_budget"`
+	// Warnings are what an operator should know about the settings, one sentence each; empty for none.
+	Warnings []string `json:"warnings"`
 }
 
 func (s *Server) assistantView(ctx context.Context, st provider.Settings) (assistantSettingsView, error) {
 	a := s.assistant
 	out := assistantSettingsView{Public: st.Public(), Status: "off", ModelIsLocal: a.local.Load(),
-		DailyTokenBudget: a.budget, Endpoint: provider.Config{Kind: st.Kind, BaseURL: st.BaseURL}.Endpoint()}
+		DailyTokenBudget: a.budget, Endpoint: provider.Config{Kind: st.Kind, BaseURL: st.BaseURL}.Endpoint(),
+		Warnings: []string{}}
+	if a.budget == 0 {
+		out.Warnings = append(out.Warnings, "no daily budget is set")
+	}
 	if st.Enabled {
 		out.Status = "on"
 		if a.sw.Provider() == nil {

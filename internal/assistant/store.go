@@ -18,6 +18,10 @@ import (
 type Store interface {
 	Gate(ctx context.Context, p Principal, now time.Time) (store.AssistantGate, error)
 	InstallationUsage(ctx context.Context, day time.Time) (store.AssistantUsage, error)
+	// TenantUsage is what the principal's organisation used on day (UTC).
+	TenantUsage(ctx context.Context, p Principal, day time.Time) (store.AssistantUsage, error)
+	// Shared says whether the installation has an active organisation besides the principal's.
+	Shared(ctx context.Context, p Principal) (bool, error)
 	AddUsage(ctx context.Context, p Principal, day time.Time, u store.AssistantUsage) error
 	AcquireTurn(ctx context.Context, p Principal, conversation uuid.UUID, ttl time.Duration) (uuid.UUID, error)
 	ReleaseTurn(ctx context.Context, p Principal, token uuid.UUID) error
@@ -62,6 +66,14 @@ func (d *dbStore) Gate(ctx context.Context, p Principal, now time.Time) (store.A
 
 func (d *dbStore) InstallationUsage(ctx context.Context, day time.Time) (store.AssistantUsage, error) {
 	return d.st.AssistantInstallationUsage(ctx, day)
+}
+
+func (d *dbStore) TenantUsage(ctx context.Context, p Principal, day time.Time) (store.AssistantUsage, error) {
+	return d.st.AssistantTenantUsage(ctx, scope(p), p.TenantID, day)
+}
+
+func (d *dbStore) Shared(ctx context.Context, p Principal) (bool, error) {
+	return d.st.OtherActiveTenant(ctx, p.TenantID)
 }
 
 func (d *dbStore) AddUsage(ctx context.Context, p Principal, day time.Time, u store.AssistantUsage) error {

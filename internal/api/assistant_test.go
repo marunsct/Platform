@@ -303,6 +303,10 @@ func TestAssistantSettingsAPI(t *testing.T) {
 		got["version"] != float64(1) {
 		t.Fatalf("after setting a key: %v", got)
 	}
+	// this server runs without MATURA_ASSISTANT_DAILY_TOKEN_BUDGET
+	if w, _ := got["warnings"].([]any); len(w) != 1 || w[0] != "no daily budget is set" {
+		t.Fatalf("warnings: %v", got["warnings"])
+	}
 	everything := func() string {
 		_, a := op.do("GET", "/admin/v1/assistant", nil)
 		_, b := op.do("GET", "/admin/v1/audit?tenant=installation&action=assistant.", nil)

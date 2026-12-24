@@ -449,6 +449,16 @@ func TestAssistantGateUsageAndLease(t *testing.T) {
 	if u, err := k.st.AssistantInstallationUsage(ctx, now); err != nil || u.Tokens() != 240 || u.Turns != 2 {
 		t.Fatalf("installation usage: %+v %v", u, err)
 	}
+	// acme is not alone until globex is no longer active
+	if other, err := k.st.OtherActiveTenant(ctx, k.a); err != nil || !other {
+		t.Fatalf("with another organisation: %v %v", other, err)
+	}
+	if _, err := k.st.ChangeTenantStatus(ctx, k.opA, k.b, store.TenantAction{Do: "suspend", Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := k.st.OtherActiveTenant(ctx, k.a); err != nil || other {
+		t.Fatalf("with a suspended organisation only: %v %v", other, err)
+	}
 
 	conv := newConversation(t, k, k.a, k.owner, "t")
 	token, err := k.st.AcquireAssistantTurn(ctx, store.Scope{}, k.a, k.owner, conv.ID, time.Minute)

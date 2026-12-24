@@ -322,7 +322,11 @@ func (c *Client) mapError(err error) error {
 			}
 			return &provider.Error{Code: code, Message: provider.Clean(apiErr.Message, c.cfg.APIKey)}
 		}
-		return provider.StatusError(status, apiErr.Message, c.cfg.APIKey)
+		e := provider.StatusError(status, apiErr.Message, c.cfg.APIKey)
+		if apiErr.Response != nil {
+			e.RetryAfter = provider.RetryAfter(apiErr.Response.Header)
+		}
+		return e
 	}
 	return provider.Transport(err, c.cfg.APIKey)
 }
