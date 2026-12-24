@@ -7,7 +7,8 @@ Matura never connects to the app's database, and never reaches its disk.
 
 Use it when the app keeps folders or files on disk (Matura cannot reach those), or when the operator of the app will not
 give Matura a login. If the app has code that deletes an organisation (`delete.by: app`), keep that: it knows more than
-a map does. The design is [ADR 0012](../adr/0012-app-data-map.md) §7.3 and §20.
+a map does. What Matura does with its reports is in
+[technical specification §7.9.9](../spec/02-technical-specification.md).
 
 ## 1. What it does
 

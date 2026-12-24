@@ -42,6 +42,10 @@ status at the top, then the form:
 | **Effort** | How much the model thinks before it answers (Anthropic and OpenAI); **Default** is the provider's |
 | **For organisations that have not chosen** | [Which organisations get it](#which-organisations-get-it) |
 
+**No model has been evaluated with the assistant yet.** Use the level **Answer from the documentation only** or **Also
+read the organisation's data** with a model you have not tried yourself, a small local one above all. Whatever the
+model, a change is made only when the person confirms its card.
+
 Then click **Test connection**, which tries what the form holds without saving it, and **Turn on** (it saves too).
 **Save** keeps changes, **Turn off** stops it. Every replica follows a change within 10 seconds; no restart is
 needed. Each change is recorded on the installation's audit log as `assistant.settings.updated`, naming the fields

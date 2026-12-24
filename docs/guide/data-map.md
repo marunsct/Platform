@@ -1,8 +1,8 @@
 # App data map
 
 For developers who declare what their app holds, and for operators who check that a deleted organisation's rows are
-gone. The design and its exact rules are [ADR 0012](../adr/0012-app-data-map.md); this guide is how to use what is
-built.
+gone. The exact rules of the manifest block are in
+[ADR 0012 §3](../adr/0012-app-data-map.md#3-the-manifest-data-block); this guide is how to use what is built.
 
 **What is built.** The manifest's `data` block (validated and stored by maturad, shown in the apply preview); the
 read-only commands `matura data lint`, `plan`, `count`, `check`, `grants` and `delete --dry-run`; and, with a read-only
