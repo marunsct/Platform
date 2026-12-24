@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
+	apispec "github.com/marunsct/Platform/api"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -81,5 +84,44 @@ func TestOperatorTokenScopesCoverEveryOperatorRoute(t *testing.T) {
 		if scope, ok := operatorTokenScope(httptest.NewRequest(r[0], r[1], nil)); ok {
 			t.Errorf("%s %s: reachable with %q", r[0], r[1], scope)
 		}
+	}
+}
+
+// TestOpenAPIOperatorScopes: every operator route of the document, and every tenant route an operator token may call,
+// says which scope a token needs (x-matura-operator-scope; none: no token reaches it).
+func TestOpenAPIOperatorScopes(t *testing.T) {
+	var doc struct {
+		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(apispec.OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	scoped := 0
+	for path, item := range doc.Paths {
+		for m, node := range item {
+			if m == "parameters" {
+				continue
+			}
+			var op struct {
+				Scope string `yaml:"x-matura-operator-scope"`
+			}
+			if err := node.Decode(&op); err != nil {
+				t.Fatal(err)
+			}
+			method, at := requestFor(strings.ToUpper(m) + " " + path)
+			want, ok := operatorTokenScope(httptest.NewRequest(method, at, nil))
+			switch {
+			case ok:
+				scoped++
+			case strings.HasPrefix(path, "/admin/"):
+				want = "none"
+			}
+			if op.Scope != want {
+				t.Errorf("%s %s: x-matura-operator-scope is %q, want %q", method, path, op.Scope, want)
+			}
+		}
+	}
+	if scoped < len(operatorTokenRoutes) {
+		t.Errorf("%d operations have a scope, fewer than the %d routes tokens reach", scoped, len(operatorTokenRoutes))
 	}
 }
