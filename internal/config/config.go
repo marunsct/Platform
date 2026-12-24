@@ -120,6 +120,8 @@ type Config struct {
 	MaxTenantsPerUser int
 	// MailGiveUp is how long an outage of the mail relay may last before a message is given up (MATURA_MAIL_GIVE_UP)
 	MailGiveUp time.Duration
+	// WebhookGiveUp is how long one event is retried at an app's webhook before it is skipped (MATURA_WEBHOOK_GIVE_UP)
+	WebhookGiveUp time.Duration
 	// InvitationsPerDay is how many invitations an organisation may send a day (MATURA_INVITATIONS_PER_DAY, default 200),
 	// InvitationsPerDayUnverified the same until it has verified a domain (MATURA_INVITATIONS_PER_DAY_UNVERIFIED, default
 	// 50, or InvitationsPerDay when that is lower), PendingInvitations how many may be open at once
@@ -394,6 +396,11 @@ func FromEnv() (Config, error) {
 	if c.MailGiveUp, err = time.ParseDuration(giveUp); err != nil || c.MailGiveUp < time.Hour ||
 		c.MailGiveUp > 30*24*time.Hour {
 		return c, fmt.Errorf("MATURA_MAIL_GIVE_UP must be a duration from 1h to 720h such as 72h, got %q", giveUp)
+	}
+	webhook := getenv("MATURA_WEBHOOK_GIVE_UP", "24h")
+	if c.WebhookGiveUp, err = time.ParseDuration(webhook); err != nil || c.WebhookGiveUp < time.Hour ||
+		c.WebhookGiveUp > 30*24*time.Hour {
+		return c, fmt.Errorf("MATURA_WEBHOOK_GIVE_UP must be a duration from 1h to 720h such as 24h, got %q", webhook)
 	}
 	if c.InvitationsPerDay, err = count("MATURA_INVITATIONS_PER_DAY", 200); err != nil {
 		return c, err

@@ -100,7 +100,7 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: A webhook endpoint is failing
-            description: {{ "{{ $value }} webhook endpoints are in the failing state: events were dropped after the retry window, or their signing secret does not open." | quote }}
+            description: {{ "{{ $value }} webhook endpoints are in the failing state: nothing has gone through to them for more than five minutes, or their signing secret does not open." | quote }}
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturawebhooksfailing" $runbook | quote }}
             {{- end }}

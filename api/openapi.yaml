@@ -3530,7 +3530,9 @@ paths:
       operationId: testWebhook
       x-stability: stable
       summary: Send a test event
-      description: Operators. Sends a signed `matura.ping` event now and reports what the receiver answered.
+      description: |
+        Operators. Sends a signed `matura.ping` event now and reports what the receiver answered. The test reaches
+        public addresses, and private ones that `MATURA_OUTBOUND_ALLOW` names; deliveries are not limited by it.
       tags: [operator, apps]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -16312,6 +16314,9 @@ components:
           description: HTTP status the receiver answered; 0 when it could not be reached.
         error:
           type: string
+          description: |
+            What went wrong. An operator token gets its class only: `status` (the receiver answered, not 2xx),
+            `refused` (the test may not reach that address), `timeout`, `tls` or `unreachable`.
 
     Change:
       type: object

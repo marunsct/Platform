@@ -233,7 +233,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	background := store.LongWork(loops)
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)
-	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
+	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource, GiveUp: cfg.WebhookGiveUp}
 	go relay.Run(background)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
 		StatementTimeout: cfg.ProvisionerStatementTimeout, IsolationEvery: cfg.IsolationCheckEvery,

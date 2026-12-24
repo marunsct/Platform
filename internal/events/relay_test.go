@@ -676,3 +676,89 @@ func TestFeedStartAfterEverythingWasPruned(t *testing.T) {
 		t.Fatalf("a new endpoint was failed: %v %v", lost, err)
 	}
 }
+
+// TestRelayCallsAnEndpointFailingWithinMinutes: an endpoint that has refused everything for more than five minutes is
+// failing, and counted in metrics and health, long before anything is given up. A shorter trouble leaves it active,
+// the next delivery makes it active again, and nothing is lost.
+func TestRelayCallsAnEndpointFailingWithinMinutes(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	want := e.feed()
+	e.rc.set(func(int, events.Envelope) int { return http.StatusServiceUnavailable })
+	since := func(d string) {
+		e.exec(`UPDATE webhook_endpoint SET failing_since = now() - $1::interval, first_failed_at = now() - $1::interval,
+			next_attempt_at = now()`, d)
+	}
+	e.round()
+	for range 6 { // many attempts within a short time are still a short trouble
+		since("4 minutes")
+		e.round()
+	}
+	if h := e.endpoint(); h.Status != "active" || h.Attempts != 7 {
+		t.Fatalf("after four minutes: %+v", h)
+	}
+	since("6 minutes")
+	e.round()
+	if h := e.endpoint(); h.Status != "failing" || h.Dropped != 0 || h.Cursor >= int64(want[0]) {
+		t.Fatalf("after six minutes: %+v", h)
+	}
+	b, err := e.st.Backlog(ctx)
+	if err != nil || b.WebhooksFailing != 1 || b.WebhookLag == 0 {
+		t.Fatalf("backlog: %+v %v", b, err)
+	}
+	if health, err := e.st.WebhookHealth(ctx); err != nil || health.Failing != 1 {
+		t.Fatalf("health: %+v %v", health, err)
+	}
+	// one an operator disabled while its delivery was in flight stays disabled
+	e.exec(`UPDATE webhook_endpoint SET status = 'disabled'`)
+	if err := e.st.WebhookFailed(ctx, e.hook.ID, int64(want[0]), 503, "x", 24*time.Hour, 720*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if h := e.endpoint(); h.Status != "disabled" {
+		t.Fatalf("a disabled endpoint became %s", h.Status)
+	}
+	e.exec(`UPDATE webhook_endpoint SET status = 'failing', next_attempt_at = now()`)
+	e.rc.set(nil)
+	e.round()
+	if h := e.endpoint(); h.Status != "active" || h.FailingSince != nil {
+		t.Fatalf("after recovery: %+v", h)
+	}
+	if got := e.rc.seqs(t); !slices.Equal(got, want) {
+		t.Fatalf("delivered %v, want %v", got, want)
+	}
+}
+
+// TestRelayGivesUpSoonerOnARefusal: an event the receiver answers with 400, 404, 410 or 422 is skipped after an hour,
+// because waiting does not change such an answer; another failure is retried for the whole of GiveUp. The end of an
+// outage longer than an hour that shows as one such answer does not cost the event.
+func TestRelayGivesUpSoonerOnARefusal(t *testing.T) {
+	for _, code := range []int{400, 404, 410, 422} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			e := newEnv(t)
+			e.change("acme")
+			want := e.feed()
+			answer := http.StatusServiceUnavailable
+			e.rc.set(func(int, events.Envelope) int { return answer })
+			aged := func(d string) store.Webhook {
+				t.Helper()
+				e.exec(`UPDATE webhook_endpoint SET first_failed_at = now() - $1::interval, next_attempt_at = now()`, d)
+				e.round()
+				return e.endpoint()
+			}
+			e.round()
+			if h := aged("2 hours"); h.Dropped != 0 {
+				t.Fatalf("503 for two hours: %+v", h)
+			}
+			answer = code
+			if h := aged("2 hours"); h.Dropped != 0 {
+				t.Fatalf("the first %d after an outage: %+v", code, h)
+			}
+			if h := aged("50 minutes"); h.Dropped != 0 {
+				t.Fatalf("%d for 50 minutes: %+v", code, h)
+			}
+			if h := aged("61 minutes"); h.Dropped != 1 || h.Cursor != int64(want[0]) || h.Status != "failing" {
+				t.Fatalf("%d for more than an hour: %+v", code, h)
+			}
+		})
+	}
+}

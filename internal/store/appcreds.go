@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -594,9 +595,27 @@ func (s *Store) WebhookDelivered(ctx context.Context, id uuid.UUID, cursor int64
 	})
 }
 
-// WebhookFailed records a failed attempt for the event after the cursor. After giveUp of failures the event is
-// skipped (the app's feed reader still gets it) and the endpoint is marked failing. If by then nothing has been
-// delivered for longer than horizon, the endpoint is marked failed instead, and keeps its position.
+const (
+	// webhookFailingAfter is how long nothing has gone through when an endpoint counts as failing.
+	webhookFailingAfter = 5 * time.Minute
+	// webhookRefusedGiveUp is how long an event is retried that the receiver refuses for good (refusedForGood).
+	webhookRefusedGiveUp = time.Hour
+)
+
+// refusedForGood says whether a receiver's answer to an event is one that waiting does not change.
+func refusedForGood(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
+// WebhookFailed records a failed attempt for the event after the cursor. An endpoint to which nothing has gone
+// through for webhookFailingAfter is marked failing. After giveUp of failures, or webhookRefusedGiveUp when this
+// answer and the one before it refuse the event for good, the event is skipped (the app's feed reader still gets it).
+// If by then nothing has been delivered for longer than horizon, the endpoint is marked failed instead, and keeps its
+// position.
 func (s *Store) WebhookFailed(ctx context.Context, id uuid.UUID, failedSeq int64, status int, msg string,
 	giveUp, horizon time.Duration) error {
 	if len(msg) > 500 {
@@ -605,12 +624,13 @@ func (s *Store) WebhookFailed(ctx context.Context, id uuid.UUID, failedSeq int64
 	msg = strings.ToValidUTF8(msg, "?")
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var attempts int
+		var last *int
 		var first, since *time.Time
 		var state string
 		var cursor int64
-		if err := tx.QueryRow(ctx, `SELECT attempts, first_failed_at, failing_since, status, cursor
+		if err := tx.QueryRow(ctx, `SELECT attempts, last_status, first_failed_at, failing_since, status, cursor
 			FROM webhook_endpoint WHERE id = $1 FOR UPDATE`, id).
-			Scan(&attempts, &first, &since, &state, &cursor); err != nil {
+			Scan(&attempts, &last, &first, &since, &state, &cursor); err != nil {
 			return mapErr(err)
 		}
 		if state == "failed" || failedSeq <= cursor { // marked failed or restarted while the delivery was in flight
@@ -619,6 +639,9 @@ func (s *Store) WebhookFailed(ctx context.Context, id uuid.UUID, failedSeq int64
 		var st *int
 		if status != 0 {
 			st = &status
+		}
+		if refusedForGood(status) && last != nil && refusedForGood(*last) {
+			giveUp = min(giveUp, webhookRefusedGiveUp)
 		}
 		if first != nil && time.Since(*first) > giveUp {
 			if since == nil {
@@ -642,8 +665,9 @@ func (s *Store) WebhookFailed(ctx context.Context, id uuid.UUID, failedSeq int64
 		}
 		_, err := tx.Exec(ctx, `UPDATE webhook_endpoint SET attempts = attempts + 1,
 			first_failed_at = coalesce(first_failed_at, now()), failing_since = coalesce(failing_since, now()),
+			status = CASE WHEN status = 'active' AND failing_since < now() - $5::interval THEN 'failing' ELSE status END,
 			last_status = $2, last_error = $3, next_attempt_at = now() + $4::interval, updated_at = now() WHERE id = $1`,
-			id, st, msg, Backoff(attempts+1).String())
+			id, st, msg, Backoff(attempts+1).String(), webhookFailingAfter.String())
 		return err
 	})
 }

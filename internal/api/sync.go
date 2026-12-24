@@ -4,8 +4,10 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/marunsct/Platform/internal/events"
 	"github.com/marunsct/Platform/internal/metrics/stats"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -316,16 +319,46 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(e)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	status, err := events.PostAll(ctx, webhookClient, hook.URL, keys, e.ID, body)
+	client := s.outbound.Client(10 * time.Second)
+	direct := http.Client{Transport: client.Transport}
+	defer direct.CloseIdleConnections() // made for this call alone
+	client.Transport = stats.Transport(stats.Webhook, client.Transport)
+	status, err := events.PostAll(ctx, client, hook.URL, keys, e.ID, body)
 	res := map[string]any{"ok": err == nil, "status": status}
 	if err != nil {
-		res["error"] = err.Error()
+		class := webhookErrorClass(status, err)
+		switch {
+		case principalFrom(r.Context()).OperatorTokenID != uuid.Nil:
+			res["error"] = class // a pipeline's token learns nothing of the network from the test
+		case class == "refused":
+			res["error"] = err.Error() + ": the test reaches private addresses only when MATURA_OUTBOUND_ALLOW names " +
+				"them; deliveries are not limited by it"
+		default:
+			res["error"] = err.Error()
+		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-var webhookClient = &http.Client{Timeout: 10 * time.Second, Transport: stats.Transport(stats.Webhook, nil),
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// webhookErrorClass names what went wrong with a test delivery: status (the receiver answered, not 2xx), refused (the
+// outbound policy does not let the test reach the address), timeout, tls or unreachable.
+func webhookErrorClass(status int, err error) string {
+	var timeout net.Error
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	switch {
+	case status != 0:
+		return "status"
+	case errors.Is(err, outbound.ErrRefused):
+		return "refused"
+	case errors.As(err, &cert), errors.As(err, &record), errors.As(err, &alert):
+		return "tls"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "timeout"
+	}
+	return "unreachable"
+}
 
 // --- app backends: change feed and snapshot (contract §7) ----------------------------------------------------------
 
