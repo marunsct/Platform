@@ -41,6 +41,8 @@ export default defineConfig({
       "/v1": maturad,
       "/admin/v1": maturad,
       "/portal/config.json": maturad,
+      "/signup": maturad,
+      "/invitations": maturad,
     },
   },
   test: {

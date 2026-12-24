@@ -167,51 +167,46 @@ function Methods() {
                 {data.password ? "Change" : "Set a password"}
               </Button>
             </Row>
-            {/* with no provider on, the password is all there is to show here */}
-            {data.providers.length ? (
-              <>
-                {data.providers.map((p) => (
-                  <Row
-                    key={p.alias}
-                    name={p.name}
-                    detail={
-                      p.linked ? (
-                        <>
-                          <span>
-                            {p.username ? `Connected as ${p.username}` : "Connected"}
-                            {p.since ? ` since ${day.format(new Date(p.since))}` : ""}
-                          </span>
-                          {p.enabled ? null : <Badge tone="warning">turned off</Badge>}
-                          {p.enabled ? null : <span className="w-full">It cannot be used to sign in.</span>}
-                        </>
-                      ) : data.reason === "sso-only" ? (
-                        "Not connected: your organisation allows its single sign-on only."
-                      ) : (
-                        "Not connected"
-                      )
-                    }
-                  >
-                    {p.linked ? (
-                      <DisconnectButton provider={p} loading={leaving === p.alias} onClick={() => setAsked(p)} />
-                    ) : data.can_link && p.enabled ? (
-                      <Button size="sm" aria-label={`Connect ${p.name}`} loading={leaving === p.alias} onClick={() => void connect(p.alias)}>
-                        Connect
-                      </Button>
-                    ) : null}
-                  </Row>
-                ))}
-                {data.organisation_sso.map((o) => (
-                  <Row key={o.organisation_id} name={`${o.organisation} single sign-on`} detail={`Managed by ${o.organisation}`} />
-                ))}
-                <Row name="Passkeys" detail={data.passkeys === 0 ? "None" : data.passkeys === 1 ? "1 passkey" : `${data.passkeys} passkeys`}>
-                  {manage ? (
-                    <a href={manage} className={textLink} aria-label="Manage passkeys">
-                      Manage <ExternalLink className="size-3.5" aria-hidden />
-                    </a>
-                  ) : null}
-                </Row>
-              </>
-            ) : null}
+            {data.providers.map((p) => (
+              <Row
+                key={p.alias}
+                name={p.name}
+                detail={
+                  p.linked ? (
+                    <>
+                      <span>
+                        {p.username ? `Connected as ${p.username}` : "Connected"}
+                        {p.since ? ` since ${day.format(new Date(p.since))}` : ""}
+                      </span>
+                      {p.enabled ? null : <Badge tone="warning">turned off</Badge>}
+                      {p.enabled ? null : <span className="w-full">It cannot be used to sign in.</span>}
+                    </>
+                  ) : data.reason === "sso-only" ? (
+                    "Not connected: your organisation allows its single sign-on only."
+                  ) : (
+                    "Not connected"
+                  )
+                }
+              >
+                {p.linked ? (
+                  <DisconnectButton provider={p} loading={leaving === p.alias} onClick={() => setAsked(p)} />
+                ) : data.can_link && p.enabled ? (
+                  <Button size="sm" aria-label={`Connect ${p.name}`} loading={leaving === p.alias} onClick={() => void connect(p.alias)}>
+                    Connect
+                  </Button>
+                ) : null}
+              </Row>
+            ))}
+            {data.organisation_sso.map((o) => (
+              <Row key={o.organisation_id} name={`${o.organisation} single sign-on`} detail={`Managed by ${o.organisation}`} />
+            ))}
+            <Row name="Passkeys" detail={data.passkeys === 0 ? "None" : data.passkeys === 1 ? "1 passkey" : `${data.passkeys} passkeys`}>
+              {manage ? (
+                <a href={manage} className={textLink} aria-label="Manage passkeys">
+                  Manage <ExternalLink className="size-3.5" aria-hidden />
+                </a>
+              ) : null}
+            </Row>
           </ul>
         </Card>
       ) : query.isError ? (
