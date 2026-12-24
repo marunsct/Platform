@@ -83,7 +83,7 @@ func TestInvitationLookupsUseTheirIndexes(t *testing.T) {
 		}
 	}
 	log.mu.Unlock()
-	if len(erasing) != 2 {
+	if len(erasing) != 3 { // taking the open ones, revoking them, replacing the address
 		t.Fatalf("%d statements look for the erased address", len(erasing))
 	}
 	for _, q := range erasing {

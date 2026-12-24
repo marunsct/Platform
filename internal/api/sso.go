@@ -19,8 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/keycloak"
-	"github.com/marunsct/Platform/internal/social"
 	"github.com/marunsct/Platform/internal/outbound"
+	"github.com/marunsct/Platform/internal/social"
 	"github.com/marunsct/Platform/internal/store"
 )
 
