@@ -1160,19 +1160,16 @@ paths:
         - $ref: '#/components/parameters/MemberSearch'
         - name: role
           in: query
-          description: Only members with this organisation role.
           schema:
             type: string
             enum: [owner, admin, billing, member]
         - name: status
           in: query
-          description: Only members with this status.
           schema:
             type: string
             enum: [active, deactivated]
         - name: source
           in: query
-          description: '`signup`: only people who joined through a sign-up link; `other`: only the rest.'
           schema:
             type: string
             enum: [other, signup]
@@ -1709,7 +1706,7 @@ paths:
         - $ref: '#/components/parameters/UserIDs'
         - name: earlier_rule
           in: query
-          description: Only grants the rules before access only through roles probably made (`earlier_rule` of the grant).
+          description: Only grants with this `earlier_rule`.
           schema:
             type: string
             enum: [default, admin]
@@ -2169,19 +2166,17 @@ paths:
       parameters:
         - name: q
           in: query
-          description: Only invitations whose address holds this text (any case; at most 200 characters).
+          description: Part of the address, in any case.
           schema:
             type: string
             maxLength: 200
         - name: state
           in: query
-          description: Only invitations in this state.
           schema:
             type: string
             enum: [pending, accepted, expired, revoked]
         - name: expires_before
           in: query
-          description: Only invitations whose `expires_at` is before this time.
           schema:
             type: string
             format: date-time
@@ -11449,10 +11444,8 @@ paths:
       x-stability: stable
       summary: Give a role collection to several members, or to all
       description: |
-        Owners and admins. `user_ids` (1 to 1,000 active members) or `all_members: true` (every active member), in one
-        transaction: all of them or, when the answer is an error, nobody. People who were given it already are left as
-        they are, so the request can be repeated. The roles are granted at once; for more than 1,000 people, or 5,000
-        grants to make (people times roles), the answer is 202 and the grants are made in the background.
+        Owners and admins. `user_ids` (1 to 1,000 active members) or `all_members: true` (every active member): all of
+        them or, on an error, nobody. Who has it already is left as they are. 202 as for one assignment.
       tags: [grants]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -11794,13 +11787,13 @@ components:
     UserIDs:
       name: user_id
       in: query
-      description: Only what is of this user, or of any of several (at most 100 ids with commas between them).
+      description: Only this user, or several (at most 100 ids with commas between them).
       schema:
         type: string
     ListCount:
       name: count
       in: query
-      description: '`true`: the answer also says how many items the filters match in all (`count`).'
+      description: '`true`: the answer has `count`, how many match in all.'
       schema:
         type: string
         enum: ['true', 'false']
@@ -13743,7 +13736,7 @@ components:
           $ref: '#/components/schemas/Cursor'
         count:
           type: integer
-          description: How many members the filters match; only with `count=true`.
+          description: How many match; with `count=true`.
         items:
           type: array
           items:
@@ -15411,7 +15404,7 @@ components:
           $ref: '#/components/schemas/Placement'
         roles_granted:
           type: integer
-          description: How many roles people hold in the app by a grant; only in the organisation's list of its apps.
+          description: How many grants the app has; in the organisation's list of apps only.
     TenantAppList:
       type: object
       required: [items]
@@ -16004,10 +15997,9 @@ components:
       properties:
         assigned:
           type: integer
-          description: How many people were given it.
         already:
           type: integer
-          description: How many of those named had been given it before.
+          description: How many had it before.
     RoleCollectionAssignment:
       type: object
       required: [id, collection_id, subject, source, created_at]
@@ -16268,10 +16260,10 @@ components:
           $ref: '#/components/schemas/Cursor'
         count:
           type: integer
-          description: How many invitations the filters match; only with `count=true`.
+          description: How many match; with `count=true`.
         states:
           type: object
-          description: How many of each state the filters other than `state` match; only with `count=true`.
+          description: How many of each state match the other filters; with `count=true`.
           required: [pending, accepted, expired, revoked]
           properties:
             pending: {type: integer}

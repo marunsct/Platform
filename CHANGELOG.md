@@ -567,17 +567,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
   look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
   whole log.
-- **Portal pages ask for what they show.** Members, invitations, an app's roles and the access review load 50 rows at a
-  time (**Load more**), and searches and filters run on the server. The overview counts without reading lists: its
-  **Members** counts everyone who holds a seat, deactivated members included, as **Plan and usage** does. Choosing a
-  member (**Grant role**, **Add people**) finds them by typing.
-- **Portal: changing a role asks first**, and the support access setting is saved with **Save support access**: an arrow
-  key on either no longer changes anything by itself.
-- **API: filters and counts of lists.** Members take `role`, `status`, `source`, `user_id` and `count=true`; grants take
-  several ids in `user_id`, and `earlier_rule`; invitations take `q`, `state`, `expires_before` and `count=true`; an
-  organisation's apps carry `roles_granted`. A value that is none of a filter's words answers 400.
-  `POST /v1/tenants/{tid}/role-collections/{id}/assignments:bulk` gives a collection to up to 1,000 members, or to every
-  active one, in one transaction.
+- **Portal pages ask for what they show**: members, invitations, an app's roles and the access review load 50 rows at a
+  time (**Load more**) and are searched on the server. **Members** on the overview counts deactivated members too, as the
+  plan does.
+- **Portal: changing a role asks first**, and support access has a **Save support access** button.
+- **API:** the lists of members, grants and invitations take filters and `count=true`, an organisation's apps carry
+  `roles_granted`, and `POST …/role-collections/{id}/assignments:bulk` gives a collection to many members or to all.
 - **Reads of the whole installation go in pages.** A full sync of permissions to OpenFGA, the key status and a rewrap
   take the same small amount of memory however large the installation is. Exporting, streaming and verifying an audit log
   read each page of it once. Exporting and erasing a person, and a first sign-in with Google or GitHub, find invitations
