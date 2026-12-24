@@ -3,10 +3,12 @@
 package maturapg_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -1067,5 +1069,29 @@ func TestTenantPoolIdleTime(t *testing.T) {
 	must(t, checkTenant(bg, p, f.app, by["schema"][0]))
 	if n := p.Pools(); n != 1 {
 		t.Errorf("%d pools, want the one just used", n)
+	}
+}
+
+func TestTenantPoolChecksTheSharedRole(t *testing.T) {
+	f, by, _ := suite(t)
+	shared, own := by["shared"][0], by["schema"][0]
+	logged := func(allow bool) int {
+		t.Helper()
+		var out bytes.Buffer
+		p := f.pool(&maturapg.TenantPoolOptions{SharedMaxConns: 1, AllowOwnerRole: allow, Logger: slog.New(slog.NewTextHandler(&out, nil))})
+		for _, tn := range []*fakeTenant{own, shared, shared} {
+			must(t, p.WithTenant(bg, tn.id, func(pgx.Tx) error { return nil }))
+		}
+		return strings.Count(out.String(), "level=ERROR")
+	}
+	if n := logged(false); n != 0 {
+		t.Errorf("a role bound by row-level security: %d errors logged", n)
+	}
+	f.run("postgres", "ALTER ROLE "+shared.user+" BYPASSRLS")
+	if n := logged(false); n != 1 {
+		t.Errorf("a role that bypasses it: %d errors logged, want 1", n)
+	}
+	if n := logged(true); n != 0 {
+		t.Errorf("allowed: %d errors logged", n)
 	}
 }

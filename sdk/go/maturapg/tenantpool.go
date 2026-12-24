@@ -50,7 +50,9 @@ type TenantPoolOptions struct {
 	// Configure adjusts each new pool's configuration, for example TLS roots or a tracer. Where it connects, and as
 	// whom, is set again afterwards.
 	Configure func(*pgxpool.Config)
-	Logger    *slog.Logger // for refreshes that failed while credentials held are still used (slog.Default)
+	// AllowOwnerRole leaves out the check that row-level security binds the role shared tenants use (CheckRuntimeRole).
+	AllowOwnerRole bool
+	Logger         *slog.Logger // for refreshes that failed while credentials held are still used (slog.Default)
 }
 
 // TenantPool runs transactions routed and scoped to a tenant (technical specification §7.5), for platform-managed
@@ -183,6 +185,11 @@ func (t *TenantPool) WithTenant(ctx context.Context, tenantID string, fn func(pg
 		return err
 	}
 	defer t.release(db)
+	defer func() { // when the connection is back in its pool
+		if err == nil && cr.Mode == "shared" && !t.opts.AllowOwnerRole {
+			checkRoleOnce(ctx, db.pool, t.opts.Logger)
+		}
+	}()
 	var tx pgx.Tx
 	done := new(atomic.Bool)
 	returned := false // false when fn panicked
