@@ -534,7 +534,7 @@ The SDKs' `Sync` and plain webhook receivers write to the one database they are 
 without an SDK does the same by these rules:
 
 1. A tenant's changes go to its storage only; app roles and the manifest to every storage; a user's changes to the
-   storages that have the user, and the profile is read from the tenant's snapshot when a membership brings a new one.
+   storages that have the user, and the profile is read from the snapshot (`users`) when a membership brings a new one.
 2. Each storage keeps its own cursor and moves it only past changes committed there. Read the feed from the lowest.
 3. A new or moved storage, an expired cursor and a tenant that enables the app again need the tenant's snapshot.
 4. Answer a webhook 2xx once the signature and tenant check out, even if the tenant's storage is unavailable, and run

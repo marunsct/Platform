@@ -1192,12 +1192,16 @@ Rules every SDK keeps:
 2. A session needs a placement in state `ready`; otherwise `tenant-not-ready` (503, `Retry-After`). A `409` of type
    `tenant-suspended` from the credentials call is its own refusal (403, `tenant-suspended`); any other `404` or `409`
    is `tenant-not-ready`.
-3. Cached credentials are asked for again after 60 s (configurable) or at `expires_at`, whichever comes first, and at
+3. Cached credentials are used for 60 s (configurable) or until `expires_at`, whichever comes first, and are asked for
+   again beside the requests from three quarters of that time on, one call per tenant at a time. They are dropped at
    once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
-   discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
-   used until `expires_at`, at most an hour after they were fetched.
-4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open), at most 200 pools are
-   kept, least recently used closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
+   discards them, and is itself answered for 5 s, or until such an event, without another call. While maturad cannot be
+   reached (network error, no answer within a second, `429`, `5xx` other than a tenant key's) they are used until
+   `expires_at`, at most an hour after they were fetched.
+4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open; at most the role's
+   `connection_limit` divided by the option `replicas`), at most 200 pools are kept, least recently used closed first,
+   unused ones after 60 s (the shared one 10 minutes), and never one in use. No connection within 5 s, and a server that
+   takes no more (`53300`, `53400`), is `tenant-not-ready`. Large installations put PgBouncer in front.
 5. App-managed placements are not routed: the app connects to its own storage.
 6. A login the server refuses (`28P01`, `28000`) is not passed on at once: the credentials are asked for again and the
    connection retried, at once and then after 0.2 s and 1 s, before the app's code runs. A rotation (§7.4) therefore
@@ -1274,7 +1278,7 @@ They are written as the owner (`{"purpose": "migrate"}`; app-managed storage thr
 |---|---|
 | of one tenant (`tenant`, `workspace`, `membership`, `grant`, `placement`, `tenant_app`) | that tenant's storage |
 | the app's roles and manifest | every storage |
-| a `user` | the storages that already have a row for the user; a membership that brings a user the storage knows nothing about also reads the profile from the tenant's snapshot |
+| a `user` | the storages that already have a row for the user; a membership that brings a user the storage knows nothing about also reads the profile from maturad, after the batch that brought it (contract §7, `users`) |
 | without a tenant otherwise (revocations of a user, pings) | none; the SDK's in-memory handling still sees it |
 
 **Nothing crosses.** An event that writes rows and names no tenant, or whose payload and envelope name different
@@ -1305,7 +1309,10 @@ tenant's status arrives at once; when every tenant of it is suspended, credentia
 it is in, get the tenant's snapshot: so does new storage, storage the tenant moved to (the note names the old place if
 the data came along), a tenant that enables the app again, and a storage whose place is older than the feed keeps
 (`410`). A copy is read a page at a time and written a page per transaction; the note is written with the last page.
-It runs the app's hooks with the snapshot's events (`matura.<object>.updated`, no event id), not with the history, so
+While a storage without a place gets its first copies, the stream `copy-floor` holds the lowest place in the feed of
+those made; a run that ends early leaves it, and the next one goes on from there without repeating them. An expired place
+and every note are deleted before the copies are made anew. A copy runs the app's hooks with the snapshot's events
+(`matura.<object>.updated`, no event id), not with the history, so
 hooks for changes before a storage existed are not delivered to it. A storage that starts afresh is then repaired with
 the index as contract §7 says (roles deleted, tenants that left or were purged).
 
@@ -1314,15 +1321,17 @@ event where it belongs, within 5 s overall, and move no storage's place. They an
 be written: Matura delivers to an endpoint in order, so refusing would hold up every tenant behind one. The next
 `catch_up` delivers it, so **`catch_up` must run at start-up and at least hourly**; without it, an acknowledged event
 for an unavailable storage is lost. A storage that just failed is not tried again by webhooks for 30 s. `401` is a bad
-signature, `400` an event that is malformed or names no tenant it should. Inbox rows and the version rule make the same
+signature, `400` an event that is malformed or names no tenant it should. Placements, and the list of tenants, are
+asked for at most once a minute, and again after an event that may change them. Inbox rows and the version rule make the same
 event by webhook and feed apply once (while `matura_inbox` keeps its id, 7 days if pruned).
 
 **Not covered.** A tenant being deleted has its `schema` or `database` storage dropped by Matura and is given no
 credentials for it: `catch_up` lists it under `retiring` on every run until the app confirms with `:deleted`, and
 `tenant.deleting` runs no database hook there. A tenant that has disabled the app is no longer listed; its
 `tenant_app.disabled` event is written to its storage if that can be written at the time, and is not repeated otherwise.
-Events for a tenant whose placement is not yet provisioned are covered by its later full copy, and those of a
-placement already `deleted` are written nowhere.
+Events for a tenant whose placement is not yet provisioned are covered by its later full copy. Those of a placement
+already `deleted` are written to `shared` storage while another tenant of it can be asked for credentials, and otherwise
+nowhere.
 
 ### 7.9 Services, bindings and drivers
 

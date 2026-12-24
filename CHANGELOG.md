@@ -296,6 +296,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Go SDK, tenant routing:** `TenantPool` and `TenantKeys` renew credentials beside the requests and remember a refusal
+  for 5 s or until the tenant's next event: pass your events to `HandleEvent`. A schema or database tenant's pool closes
+  after 60 s without use (10 minutes before) and keeps to the plan's `connection_limit` divided by the new option
+  `Replicas`. No connection within `AcquireTimeout` (5 s), or a database that takes no more, is `ErrTenantNotReady` (503).
+- **Go SDK, `TenantSync`:** `Timeout` now bounds each step, not a storage's whole copy, so a run may take longer. Copies
+  made are kept when a run ends early. A new member's profile is applied just after the membership, in a transaction of
+  its own. `matura.tenant.deleted` reaches shared storage, with its hooks. Up to `Connections` (32) stay open during a run.
 - **`matura app apply` prints new client and webhook secrets in a terminal only.** Elsewhere it applies nothing and exits 2
   when a secret would be made, unless `--secrets-file PATH` (or `--show-secrets`) is given; `--json` leaves secrets out
   ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
