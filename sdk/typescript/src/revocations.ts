@@ -5,8 +5,17 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { withoutRetry } from "./errors.js";
 
-/** How long a revocation matters: the longest token lifetime plus skew, with margin (seconds). */
+/**
+ * How long a revocation matters at least: the longest token lifetime plus skew, with margin (seconds). An installation
+ * that accepts longer tokens says so when the set is loaded, and the set then keeps them longer.
+ */
 export const REVOCATION_WINDOW_SECONDS = 15 * 60;
+
+/**
+ * How far the clock that sets a token's `iat` may be ahead of the one that sets `not_before` (seconds); maturad allows the
+ * same.
+ */
+export const REVOCATION_SKEW_SECONDS = 5;
 
 export interface Revocation {
   id: string;
@@ -15,7 +24,7 @@ export interface Revocation {
   actor_id?: string | null;
   tenant_id?: string | null;
   session_id?: string | null;
-  /** RFC 3339 time: tokens issued at or before it are revoked. */
+  /** RFC 3339 time: tokens issued up to 5 seconds after it are revoked. */
   not_before: string;
   reason?: string;
 }
@@ -26,11 +35,10 @@ function seconds(t: string): number {
 
 /**
  * Whether a revocation stops a token with these claims: `sub` (or `act.sub`) is its user, `tid` its tenant when it
- * names one, `sid` its session when it names one, and `iat` is at or before `not_before`.
+ * names one, `sid` its session when it names one, and `iat` is at most 5 seconds after `not_before`. A token without `iat` counts
+ * as issued before it.
  */
 export function covers(r: Revocation, claims: Record<string, unknown>): boolean {
-  const iat = claims["iat"];
-  if (typeof iat !== "number" || !iat) return false;
   const act = claims["act"];
   const actSub = act && typeof act === "object" ? (act as Record<string, unknown>)["sub"] : undefined;
   if (r.actor_id) {
@@ -38,7 +46,8 @@ export function covers(r: Revocation, claims: Record<string, unknown>): boolean 
   } else if (r.user_id !== claims["sub"] && r.user_id !== actSub) return false;
   if (r.tenant_id && r.tenant_id !== claims["tid"]) return false;
   if (r.session_id && r.session_id !== claims["sid"]) return false;
-  return iat <= seconds(r.not_before);
+  const iat = claims["iat"];
+  return typeof iat !== "number" || iat <= seconds(r.not_before) + REVOCATION_SKEW_SECONDS;
 }
 
 /**
@@ -50,13 +59,14 @@ export function covers(r: Revocation, claims: Record<string, unknown>): boolean 
 export class Revocations {
   private readonly byId = new Map<string, Revocation>();
   private readonly clock: () => number;
+  private window = REVOCATION_WINDOW_SECONDS;
 
   constructor(opts: { now?: () => number } = {}) {
     this.clock = opts.now ?? (() => Date.now() / 1000);
   }
 
   add(...revocations: Revocation[]): void {
-    const cutoff = this.clock() - REVOCATION_WINDOW_SECONDS;
+    const cutoff = this.clock() - this.window;
     for (const [id, r] of this.byId) if (seconds(r.not_before) < cutoff) this.byId.delete(id);
     for (const r of revocations) {
       if (r && r.id && r.user_id && seconds(r.not_before) >= cutoff) this.byId.set(r.id, r);
@@ -82,9 +92,13 @@ export class Revocations {
     return this.byId.size;
   }
 
-  /** Fetch the app's recent revocations (`GET /v1/apps/{app}/revocations`). */
-  async load(api: { revocations(app: string): Promise<{ items: Revocation[] }> }, app: string): Promise<void> {
+  /**
+   * Fetch the app's recent revocations (`GET /v1/apps/{app}/revocations`). The set keeps revocations as long as the
+   * answer's `window_seconds` says, never less than {@link REVOCATION_WINDOW_SECONDS}.
+   */
+  async load(api: RevocationSource, app: string): Promise<void> {
     const page = await api.revocations(app);
+    this.window = Math.max(REVOCATION_WINDOW_SECONDS, Number(page.window_seconds) || 0);
     this.add(...(page.items ?? []));
   }
 
@@ -93,7 +107,7 @@ export class Revocations {
    * without webhooks). A failed load keeps what is held and goes to `onError` when set; the next one tries again.
    */
   async poll(
-    api: { revocations(app: string): Promise<{ items: Revocation[] }> },
+    api: RevocationSource,
     app: string,
     opts: PollOptions = {},
   ): Promise<void> {
@@ -112,6 +126,11 @@ export class Revocations {
       }
     }
   }
+}
+
+/** A {@link MaturaAPI}. */
+export interface RevocationSource {
+  revocations(app: string): Promise<{ items: Revocation[]; window_seconds?: number }>;
 }
 
 export interface PollOptions {

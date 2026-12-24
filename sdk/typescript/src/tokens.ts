@@ -34,6 +34,22 @@ export class KeysUnavailable extends Error {
   }
 }
 
+/**
+ * The token is valid, but the permissions its `perms_ref` stands for could not be read (`rolePermissions` failed): answer
+ * 503 with `Retry-After`. It is not an {@link InvalidToken}.
+ */
+export class PermissionsUnavailable extends Error {
+  readonly status = 503;
+  readonly retryAfterSeconds = 5;
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "PermissionsUnavailable";
+  }
+}
+
+/** Returns the permissions of an app's roles, all of them together, in any order. */
+export type RolePermissions = (roles: readonly string[]) => readonly string[] | Promise<readonly string[]>;
+
 export interface Jwk extends JsonWebKey {
   kid?: string;
   alg?: string;
@@ -53,7 +69,7 @@ export interface VerifierOptions {
   jwksUrl?: string;
   /** A static JWK Set (no network), for tests with {@link FakeIssuer} or pinned keys. */
   jwks?: JwkSet;
-  /** Clock skew allowed on `exp` and `nbf`, in seconds (default 30). */
+  /** Clock skew allowed on `exp`, `nbf` and `iat`, in seconds (default 30). */
   leewaySeconds?: number;
   /** How long fetched keys are reused, in seconds (default 300). */
   jwksCacheSeconds?: number;
@@ -70,8 +86,17 @@ export interface VerifierOptions {
   now?: () => number;
   /** `fetch` implementation (default: the global one). */
   fetch?: typeof fetch;
-  /** Revocations checked after the signature and claims: a revoked token fails like an invalid one. */
+  /**
+   * Revocations checked after the signature and claims: a revoked token fails like an invalid one, and so does a token
+   * without `iat`, which no revocation could be compared with.
+   */
   revocations?: Revocations;
+  /**
+   * The permissions of a token that carries `perms_ref` instead of `perms` (over 40), so that `verify` returns a principal
+   * with them ({@link rolePermissions} reads them from `matura_app_role`). Without it such a principal has no
+   * permissions, and {@link requirePermission} throws {@link PermissionsNotExpanded} (500).
+   */
+  rolePermissions?: RolePermissions;
 }
 
 const HASH: Record<Algorithm, string> = {
@@ -150,6 +175,7 @@ export class Verifier {
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly isStatic: boolean;
   private readonly revocations: Revocations | undefined;
+  private readonly rolePermissions: RolePermissions | undefined;
   private keys: Jwk[] = [];
   private fetchedAt = -Infinity; // last successful fetch
   private triedAt = -Infinity; // last finished attempt
@@ -170,12 +196,13 @@ export class Verifier {
     this.fetchImpl = opts.fetch;
     this.isStatic = opts.jwks !== undefined;
     this.revocations = opts.revocations;
+    this.rolePermissions = opts.rolePermissions;
     if (opts.jwks) this.keys = [...(opts.jwks.keys ?? [])];
   }
 
   /**
-   * Verify a token and return its {@link Principal}; throws {@link InvalidToken}, or {@link KeysUnavailable} when no
-   * signing key could be loaded.
+   * Verify a token and return its {@link Principal}; throws {@link InvalidToken}, {@link KeysUnavailable} when no
+   * signing key could be loaded, or {@link PermissionsUnavailable} when `rolePermissions` failed.
    */
   async verify(token: string): Promise<Principal> {
     if (typeof token !== "string") throw new InvalidToken("malformed token");
@@ -196,8 +223,17 @@ export class Verifier {
     }
     this.checkClaims(claims);
     checkAccessToken(header, claims);
-    if (this.revocations?.revoked(claims)) throw new InvalidToken("token revoked");
-    return Principal.fromClaims(claims as Claims);
+    if (this.revocations) {
+      if (claims["iat"] === undefined) throw new InvalidToken('invalid token: Token is missing the "iat" claim');
+      if (this.revocations.revoked(claims)) throw new InvalidToken("token revoked");
+    }
+    const principal = Principal.fromClaims(claims as Claims);
+    if (!principal.permsRef || !this.rolePermissions) return principal;
+    try {
+      return principal.withPermissions(await this.rolePermissions(principal.roles));
+    } catch (err) {
+      throw new PermissionsUnavailable("cannot read the permissions of the caller's roles", { cause: err });
+    }
   }
 
   private signatureOk(alg: Algorithm, key: KeyObject, data: Buffer, sig: Buffer): boolean {
@@ -234,6 +270,9 @@ export class Verifier {
     }
     const iat = c["iat"];
     if (iat !== undefined && !isNumber(iat)) throw new InvalidToken("invalid token: iat must be a number");
+    if (iat !== undefined && iat > now + this.leewaySeconds) {
+      throw new InvalidToken("invalid token: the token is issued in the future (iat)");
+    }
     if (c["iss"] !== this.issuer) throw new InvalidToken("invalid token: invalid issuer");
     const aud = c["aud"];
     const auds = Array.isArray(aud) ? aud : [aud];

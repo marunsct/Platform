@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  BadSignature, FieldCipher, FieldError, InvalidToken, MaturaAPI, MaturaAPIError, Revocations, Sync, Verifier,
-  hasFeature, verifySignature,
+  BadSignature, Contract, FieldCipher, FieldError, InvalidEvent, InvalidToken, MaturaAPI, MaturaAPIError, Revocations, Sync, Verifier,
+  hasFeature, verifySignature, withPrincipal, type RolePermissions,
 } from "../src/index.js";
 import { contractDb, stubServer, VECTORS } from "./helpers.js";
 
@@ -72,6 +72,58 @@ describe("revocation vector", () => {
       await srv.close();
     }
   });
+});
+
+describe("revocation list vectors", () => {
+  const t = VECTORS.tokens;
+  for (const c of VECTORS.revocation.cases) {
+    it(c.name, async () => {
+      const revocations = new Revocations({ now: () => t.now });
+      await revocations.load({ revocations: async () => c.list }, "notes");
+      const verifier = new Verifier({ issuer: t.issuer, audience: t.audience, jwks: t.jwks, now: () => t.now, revocations });
+      if (c.valid) await verifier.verify(c.token);
+      else await assert.rejects(verifier.verify(c.token), InvalidToken);
+    });
+  }
+});
+
+describe("perms_ref vectors", () => {
+  const t = VECTORS.tokens;
+  const r = VECTORS.perms_ref;
+  const table = (roles: readonly string[]): string[] => roles.flatMap((role) => r.role_permissions[role] ?? []);
+  const get = (token: string, source?: RolePermissions): Promise<Response> => {
+    const verifier = new Verifier({ issuer: t.issuer, audience: t.audience, jwks: t.jwks, now: () => t.now,
+      ...(source ? { rolePermissions: source } : {}) });
+    const route = withPrincipal(verifier, (_request, p) => Response.json({ permissions: p.permissions, ref: p.permsRef }),
+      { permissions: ["note.read"] });
+    return route(new Request("http://app/notes", { headers: { authorization: `Bearer ${token}` } }), undefined);
+  };
+  for (const c of r.cases) {
+    it(c.name, async () => {
+      for (const source of [table, async (roles: readonly string[]) => table(roles)]) {
+        const answer = await get(c.token, source);
+        if (c.permissions.length) assert.deepEqual(await answer.json(), { permissions: c.permissions, ref: null });
+        else assert.equal(answer.status, 403);
+      }
+    });
+  }
+  it("without rolePermissions, and while they cannot be read", async () => {
+    const answer = await get(r.cases[0].token);
+    assert.deepEqual([answer.status, (await answer.json() as { detail: string }).detail],
+      [r.unconfigured.status, r.unconfigured.detail]);
+    const down = await get(r.cases[0].token, () => { throw new Error("db.internal: connection refused"); });
+    assert.equal(down.status, 503);
+    assert.ok(down.headers.get("retry-after"));
+    assert.doesNotMatch(await down.text(), /db\.internal/);
+  });
+});
+
+describe("invalid event vectors", () => {
+  for (const c of VECTORS.invalid_events.cases) {
+    it(c.name, () => {
+      assert.throws(() => new Contract("postgresql").statements(c.event), InvalidEvent);
+    });
+  }
 });
 
 describe("apply vectors", () => {

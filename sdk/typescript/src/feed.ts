@@ -3,7 +3,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 
-import { PRUNE_BATCH, listedIn, type Contract, type Executor, type MaturaEvent } from "./contract.js";
+import { InvalidEvent, PRUNE_BATCH, listedIn, type Contract, type Executor, type MaturaEvent } from "./contract.js";
 import { usageBody, type Quota, type TenantEntitlements, type Usage } from "./entitlements.js";
 import { DEFAULT_RETRIES, MaturaAPIError, retryAfterSeconds, withRetry, type Answer } from "./errors.js";
 import type { DataKey } from "./fields.js";
@@ -247,6 +247,9 @@ export class MaturaAPI {
   }
 
   private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string; safe?: boolean } = {}): Promise<T> {
+    // the URL parser resolves "." and ".." away, also when they are escaped, and another call would be made
+    const dots = path.split("/").find((part) => part === "." || part === "..");
+    if (dots) throw new RangeError(`"${dots}" is no tenant id, app or service`);
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
     const headers: Record<string, string> = { authorization: opts.authorization ?? this.auth, accept: "application/json" };
@@ -589,9 +592,41 @@ export interface SyncOptions {
   now?: () => number;
 }
 
+/** What one catch-up of {@link Sync} did. */
+export interface FeedReport {
+  /** Events that were new. */
+  applied: number;
+  /** Event id: why it is invalid. It is not tried again. */
+  skipped: Record<string, string>;
+  /** Tenant: why its events wait. The next catch-up tries again. */
+  blocked: Record<string, string>;
+}
+
+function newFeedReport(): FeedReport {
+  return { applied: 0, skipped: {}, blocked: {} };
+}
+
+function addReport(to: FeedReport, from: FeedReport): void {
+  to.applied += from.applied;
+  Object.assign(to.skipped, from.skipped);
+  Object.assign(to.blocked, from.blocked);
+}
+
+function tenantOf(event: MaturaEvent): string {
+  return typeof event["tenantid"] === "string" ? event["tenantid"].toLowerCase() : "";
+}
+
+function why(err: unknown): string {
+  return (err as Error | null)?.message || String(err);
+}
+
 /**
  * Keeps the contract tables current from the feed: `bootstrap` once, then `catchUp` at start-up and hourly.
  * Each page is applied and its cursor stored in one transaction, so a crash repeats at most one page.
+ *
+ * One tenant holds nobody back: when an event of a tenant cannot be applied (its hook fails, say), that tenant's events
+ * wait, in order, and the others go on. Its place in the feed is kept in `matura_sync_cursor`, under `blocked:<tenant>`,
+ * and the next catch-up starts with it. An event that lacks what the contract needs is skipped.
  */
 export class Sync {
   readonly api: MaturaAPI;
@@ -599,6 +634,8 @@ export class Sync {
   readonly contract: Contract;
   private readonly transaction: Transaction;
   private readonly stream: string;
+  /** What the streams of blocked tenants start with; the tenant's id follows. */
+  private readonly blockedPrefix: string;
   private readonly limit: number;
   private readonly snapshotLimit: number;
   private readonly revocations: Revocations | undefined;
@@ -611,6 +648,7 @@ export class Sync {
     this.contract = opts.contract;
     this.transaction = opts.transaction;
     this.stream = opts.stream ?? "changes";
+    this.blockedPrefix = this.stream === "changes" ? "blocked:" : `${this.stream}:blocked:`;
     this.limit = opts.limit ?? 500;
     this.snapshotLimit = opts.snapshotLimit ?? SNAPSHOT_PAGE;
     this.revocations = opts.revocations;
@@ -668,16 +706,68 @@ export class Sync {
     const done = index;
     await this.transaction(async (db) => {
       await this.contract.reconcile(db, done, listedIn(done));
+      // every tenant is as the snapshot has it: none waits for an event any more
+      await db.query(`DELETE FROM matura_sync_cursor WHERE ${this.isBlocked()}`, [this.blockedPrefix]);
       await this.contract.saveCursor(db, done.cursor, this.stream);
     });
     return done.cursor;
   }
 
-  /** Apply every change after the stored cursor, and prune `matura_inbox` now and then. Returns how many were new. */
+  /** The condition on `stream` for the places of blocked tenants; its parameter is the prefix. */
+  private isBlocked(): string {
+    return `substr(stream, 1, ${this.blockedPrefix.length}) = ${this.param(1)}`;
+  }
+
+  private param(n: number): string {
+    return this.contract.dialect === "postgresql" ? `$${n}` : "?";
+  }
+
+  /**
+   * {@link catchUpReport} for callers that only count the new events: it logs the events skipped and the tenants blocked.
+   */
   async catchUp(maxPages = 1000): Promise<number> {
-    let cursor = await this.transaction((db) => this.contract.cursor(db, this.stream));
-    if (cursor === null) cursor = await this.bootstrap();
-    let applied = 0;
+    const report = await this.catchUpReport(maxPages);
+    for (const [id, reason] of Object.entries(report.skipped)) console.warn(`matura: skipped the invalid event ${id}: ${reason}`);
+    for (const [tenant, reason] of Object.entries(report.blocked)) {
+      console.error(`matura: the events of tenant ${tenant} wait for the next catch-up: ${reason}`);
+    }
+    return report.applied;
+  }
+
+  /**
+   * Apply every change after the stored cursor, after those that blocked tenants wait for, prune `matura_inbox` now and
+   * then, and say what was done. It rejects with what concerns every tenant: maturad or the database cannot be reached,
+   * or an event of no tenant cannot be applied.
+   */
+  async catchUpReport(maxPages = 1000): Promise<FeedReport> {
+    const report = newFeedReport();
+    const start = await this.transaction(async (db) => ({
+      cursor: await this.contract.cursor(db, this.stream),
+      blocked: (await db.query(`SELECT stream, cursor FROM matura_sync_cursor WHERE ${this.isBlocked()} ORDER BY stream`,
+        [this.blockedPrefix])).rows ?? [],
+    }));
+    let cursor: string;
+    if (start.cursor === null) {
+      cursor = await this.bootstrap();
+    } else {
+      cursor = start.cursor;
+      for (const row of start.blocked) {
+        const tenant = String(row["stream"]).slice(this.blockedPrefix.length);
+        try {
+          await this.resume(tenant, String(row["cursor"]), cursor, maxPages, report);
+        } catch (err) {
+          if (!(err instanceof CursorExpired)) throw err;
+          try {
+            cursor = await this.bootstrap(); // the feed no longer has what it waits for
+          } catch (failed) {
+            report.blocked[tenant] = why(failed); // the others go on
+            continue;
+          }
+          report.blocked = {};
+          break;
+        }
+      }
+    }
     for (let i = 0; i < maxPages; i++) {
       let page: ChangesPage;
       try {
@@ -685,24 +775,86 @@ export class Sync {
       } catch (err) {
         if (err instanceof CursorExpired) {
           cursor = await this.bootstrap();
+          report.blocked = {};
           continue;
         }
         throw err;
       }
+      const from = cursor;
       const next = String(page.next_cursor);
-      applied += await this.transaction(async (db) => {
-        let n = 0;
+      addReport(report, await this.transaction(async (db) => {
+        const part = newFeedReport();
         for (const e of page.items ?? []) {
+          if (!e) continue;
           this.revocations?.apply(e as Record<string, unknown>);
-          if (await this.contract.apply(db, e)) n++;
+          const tenant = tenantOf(e);
+          if (Object.hasOwn(report.blocked, tenant) || Object.hasOwn(part.blocked, tenant)) continue;
+          await this.applyOne(db, e, part);
+          if (!Object.hasOwn(part.blocked, tenant)) continue;
+          // from this page on; where another process already has it waiting since earlier, from there
+          await db.query("INSERT INTO matura_sync_cursor (stream, cursor, synced_at) "
+            + `VALUES (${this.param(1)}, ${this.param(2)}, ${this.param(3)}) ON CONFLICT (stream) DO NOTHING`,
+          [this.blockedPrefix + tenant, from, new Date().toISOString()]);
         }
         await this.contract.saveCursor(db, next, this.stream);
-        return n;
-      });
+        return part;
+      }));
       cursor = next;
       if (!page.has_more) break;
     }
     await this.prune();
-    return applied;
+    return report;
+  }
+
+  /**
+   * Apply one event in a savepoint. An invalid event is noted as skipped, the failure of a tenant's event as blocking that
+   * tenant; what is thrown stops the feed.
+   */
+  private async applyOne(db: Executor, event: MaturaEvent, report: FeedReport): Promise<void> {
+    await db.query("SAVEPOINT matura_event", []);
+    try {
+      const isNew = await this.contract.apply(db, event);
+      await db.query("RELEASE SAVEPOINT matura_event", []);
+      if (isNew) report.applied++;
+    } catch (err) {
+      try {
+        await db.query("ROLLBACK TO SAVEPOINT matura_event", []);
+      } catch {
+        throw err; // the connection is gone: nobody's event is at fault
+      }
+      const tenant = tenantOf(event);
+      if (err instanceof InvalidEvent) report.skipped[String(event.id ?? "")] = why(err);
+      else if (tenant) report.blocked[tenant] = why(err);
+      else throw err;
+    }
+  }
+
+  /** Give a blocked tenant the events it waits for, up to the cursor the others are at or the end of the feed. */
+  private async resume(tenant: string, cursor: string, others: string, maxPages: number, report: FeedReport): Promise<void> {
+    const stream = this.blockedPrefix + tenant;
+    for (let i = 0; i < maxPages; i++) {
+      const page = await this.api.changes(this.app, cursor, this.limit);
+      const from = cursor;
+      const next = String(page.next_cursor);
+      const done = !page.has_more || next === others;
+      const part = await this.transaction(async (db) => {
+        const p = newFeedReport();
+        for (const e of page.items ?? []) {
+          if (!e || tenantOf(e) !== tenant) continue;
+          await this.applyOne(db, e, p);
+          if (Object.hasOwn(p.blocked, tenant)) return p; // it stays at the start of this page
+        }
+        if (done) { // unless another process moved it meanwhile
+          await db.query(`DELETE FROM matura_sync_cursor WHERE stream = ${this.param(1)} AND cursor = ${this.param(2)}`, [stream, from]);
+        } else {
+          await this.contract.saveCursor(db, next, stream);
+        }
+        return p;
+      });
+      addReport(report, part);
+      if (done || Object.hasOwn(part.blocked, tenant)) return;
+      cursor = next;
+    }
+    report.blocked[tenant] = "it has not caught up yet";
   }
 }

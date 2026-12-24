@@ -51,16 +51,17 @@ var checkedPools sync.Map // weak.Pointer[pgxpool.Pool] -> struct{}
 // itself and connects as the owner of its tables on purpose.
 func AllowOwnerRole(pool *pgxpool.Pool) { checkedPools.Store(weak.Make(pool), struct{}{}) }
 
-// checkRoleOnce checks the role of a pool that serves shared tenants the first time it is used, and logs an error when
-// row-level security does not bind it. It refuses nothing. Call it without holding a connection of the pool.
-func checkRoleOnce(ctx context.Context, pool *pgxpool.Pool) {
+// checkRoleOnce checks the role of a pool that serves shared tenants once, and logs an error when row-level security
+// does not bind it. It refuses nothing. Call it after a transaction that succeeded, when the pool is known to connect,
+// and without holding a connection of the pool.
+func checkRoleOnce(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) {
 	key := weak.Make(pool)
 	if _, done := checkedPools.LoadOrStore(key, struct{}{}); done {
 		return
 	}
 	switch err := CheckRuntimeRole(ctx, pool); {
 	case errors.Is(err, ErrRuntimeRole):
-		slog.Default().Error("matura: tenants are not kept apart by row-level security", "err", err)
+		log.Error("matura: tenants are not kept apart by row-level security", "err", err)
 	case err != nil: // not known: the next transaction asks again
 		checkedPools.Delete(key)
 	}

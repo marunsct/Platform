@@ -4,6 +4,7 @@ package maturapg
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,15 +34,16 @@ func WithTenant(ctx context.Context, db TxBeginner, tenantID string, fn func(pgx
 	if tenantID == "" {
 		return matura.ErrNoTenant
 	}
-	if pool, ok := db.(*pgxpool.Pool); ok && pool != nil {
-		checkRoleOnce(ctx, pool)
-	}
-	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		if err := SetTenant(ctx, tx, tenantID); err != nil {
 			return err
 		}
 		return fn(tx)
 	})
+	if pool, ok := db.(*pgxpool.Pool); ok && err == nil {
+		checkRoleOnce(ctx, pool, slog.Default())
+	}
+	return err
 }
 
 // WithPrincipalTenant is WithTenant for the tenant of the request's principal (see matura.Middleware).

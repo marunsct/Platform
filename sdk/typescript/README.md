@@ -54,8 +54,15 @@ Keys come from `${issuer}/protocol/openid-connect/certs` and are cached for 5 mi
 fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. A fetch times out after 10 seconds, the
 endpoint is asked at most every 10 seconds, and while it is down the known keys keep working. Only access tokens pass:
 ID, refresh and logout tokens are refused ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). Check permissions
-(`p.has("note.write")`, `*` grants all), not role names. When a token carries `perms_ref` instead of `perms`, call
-`p.expand(rolePermissions)` with the permissions per role from `matura_app_role`.
+(`p.has("note.write")`, `*` grants all), not role names.
+
+A token with over 40 permissions carries `perms_ref` instead of `perms`. Give the verifier a source for them, or a
+permission check answers 500 for such a token (`PermissionsNotExpanded`). `rolePermissions` reads `matura_app_role` and
+keeps it for 60 seconds; while it cannot be read the answer is 503:
+
+```ts
+new Verifier({ …, rolePermissions: rolePermissions(transaction) }); // or your own (roles) => permissions
+```
 
 Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
 without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
@@ -75,6 +82,9 @@ const api = new MaturaAPI({ baseUrl: MATURA_URL, clientId: "notes", clientSecret
 const stop = new AbortController();
 void revocations.poll(api, "notes", { signal: stop.signal, onError: console.warn }); // now, then every 5 s
 ```
+
+A revocation covers tokens issued up to 5 seconds after it, and with a set a token without `iat` is refused. The set keeps
+revocations for 15 minutes, or longer when the loaded list says so.
 
 ## The user's organisations
 
@@ -138,11 +148,16 @@ tenant's key for new values for an hour (`maxAgeMs`), keys that opened values fo
 
 ## Create the contract tables
 
+Shared mode needs **two database roles**: the owner of the tables (migrations, webhooks, `Sync`) and a runtime role that owns
+nothing and has no `BYPASSRLS`. With one role for both, row-level security binds nobody and every query sees every
+tenant's rows.
+
 ```ts
-import { Contract, ddl } from "@matura/sdk";
+import { Contract, checkRuntimeRole, ddl } from "@matura/sdk";
 
 const contract = new Contract("postgresql"); // or "sqlite"
-for (const sql of ddl("postgresql", { rls: true })) await pool.query(sql); // rls: shared mode only
+for (const sql of ddl("postgresql", { rls: true })) await ownerPool.query(sql); // rls: shared mode only
+await checkRuntimeRole(appPool); // at start-up: RuntimeRoleError if the policies do not bind this role
 ```
 
 The SQL is the same as `docs/contract/sql/` (MySQL and SQL Server files live there too). The SDK talks to the
@@ -188,7 +203,7 @@ contract.on("matura.placement.provisioned", async (db, event) => { /* run migrat
 
 The handler checks `Matura-Signature` (5 minutes tolerance), skips event ids
 already in `matura_inbox`, applies the change with the version rule and runs your hooks in the same transaction. It
-answers 204, 401 (bad signature) or 400 (not a Matura event); database errors are thrown so Matura retries.
+answers 204, 401 (bad signature) or 400 (not a Matura event); database errors are thrown so Matura retries. An empty secret throws when the handler is made.
 
 ## Apply the change feed
 
@@ -199,6 +214,10 @@ const api = new MaturaAPI({ baseUrl: "https://id.example.com", clientId: "notes"
 const sync = new Sync({ api, app: "notes", contract, transaction });
 await sync.catchUp(); // at start-up and hourly; takes a snapshot first, and again if the cursor expired (HTTP 410)
 ```
+
+An event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts with it. An
+event that lacks a needed field is skipped. `catchUp` logs both; `catchUpReport` returns them (`applied`, `skipped`,
+`blocked`). What concerns every tenant is thrown. `transaction` must be a real transaction: events use savepoints in it.
 
 `contract.apply` records each event id in `matura_inbox`. `Sync.catchUp` and `TenantSync.catchUp` delete ids older
 than 7 days, at most once an hour per object, in transactions of their own (at most 100,000 ids a time). An app that
