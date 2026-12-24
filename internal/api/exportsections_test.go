@@ -188,7 +188,7 @@ func TestTenantExportSections(t *testing.T) {
 			t.Errorf("%s: API %v\nbundle %v", name, a, b)
 		}
 	}
-	// drop removes the fields the API computes from this installation's addresses
+	// drop removes the fields the API computes from this installation's addresses and limits
 	drop := func(v any, names ...string) any {
 		var walk func(any)
 		walk = func(x any) {
@@ -216,7 +216,7 @@ func TestTenantExportSections(t *testing.T) {
 	same("scim users", drop(sc.must(http.StatusOK, "GET", "/Users", nil)["Resources"], "location", "$ref"), bundle.SCIMUsers)
 	same("scim groups", drop(sc.must(http.StatusOK, "GET", "/Groups", nil)["Resources"], "location", "$ref"), bundle.SCIMGroups)
 	same("group mappings", items(alice, base+"/scim/group-mappings"), bundle.SCIMGroupMappings)
-	same("signup links", drop(items(alice, base+"/signup-links"), "url"), bundle.SignupLinks)
+	same("signup links", drop(items(alice, base+"/signup-links"), "url", "joins_per_hour"), bundle.SignupLinks)
 	same("agents", items(alice, base+"/agents"), bundle.Agents)
 	same("access review", alice.must(http.StatusOK, "GET", base+"/access-reviews/"+rid, nil), bundle.AccessReviews[0])
 	same("entitlements", alice.must(http.StatusOK, "GET", base+"/entitlements", nil), bundle.Entitlements)

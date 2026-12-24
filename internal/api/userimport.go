@@ -18,6 +18,12 @@ import (
 // User import (TS27, technical specification §5.4): operators move people from another identity system (Auth0,
 // Clerk, Keycloak; `matura import` converts their exports) into Matura with their organisations and roles.
 
+const (
+	importPath = "/admin/v1/users:import"
+	// maxImportBody lets a request hold the 1,000 people an import takes with their organisations, roles and collections
+	maxImportBody = 8 << 20
+)
+
 type importTenant struct {
 	Slug       string              `json:"slug"`
 	Name       string              `json:"name"`

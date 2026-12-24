@@ -339,7 +339,8 @@ func TestTrustPageFailure(t *testing.T) {
 func TestDatabaseTimeoutsAnswerRetry(t *testing.T) {
 	s := New(nil, nil, nil, nil)
 	for code, want := range map[string]int{"57014": http.StatusServiceUnavailable, "55P03": http.StatusServiceUnavailable,
-		"40001": http.StatusInternalServerError} {
+		"40P01": http.StatusServiceUnavailable, "40001": http.StatusServiceUnavailable,
+		"23514": http.StatusInternalServerError} {
 		w := httptest.NewRecorder()
 		s.fail(w, httptest.NewRequest("GET", "/v1/me", nil), fmt.Errorf("reading: %w", &pgconn.PgError{Code: code}))
 		if w.Code != want || (want == http.StatusServiceUnavailable) != (w.Header().Get("Retry-After") != "") {

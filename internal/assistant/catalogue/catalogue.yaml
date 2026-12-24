@@ -93,14 +93,14 @@ operations:
   listSignupLinks:
     class: read
     once: true
-    safe: [allowed, max_uses, unverified_allowed, next_cursor, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.collections, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
+    safe: [allowed, max_uses, unverified_allowed, next_cursor, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.collections, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.joins_per_hour, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
     doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
     note: "a sign-up link is not a secret (section 4.5)"
   createSignupLink:
     class: sensitive
     confirm: organisation
     once: true
-    safe: [id, tenant_id, label, url, state, allowed_email_domains, app_roles.app, app_roles.role, app_roles.workspace_id, collections, grant_defaults, email_verification, expires_at, max_uses, used, members, created_at, created_by, created_by_email, revoked_at, version]
+    safe: [id, tenant_id, label, url, state, allowed_email_domains, app_roles.app, app_roles.role, app_roles.workspace_id, collections, grant_defaults, email_verification, expires_at, max_uses, joins_per_hour, used, members, created_at, created_by, created_by_email, revoked_at, version]
     card: "Make a sign-up link that lets people join without an invitation"
     action: "Create link"
     doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"

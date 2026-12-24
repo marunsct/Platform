@@ -100,13 +100,13 @@ func (s *Store) SendOwnerInvitation(ctx context.Context, sc Scope, tenantID uuid
 	in.TenantRole = "owner"
 	var out Invitation
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		// the order an acceptance locks in: the invitation, then the tenant
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM invitation WHERE tenant_id = $1 AND tenant_role = 'owner'
-			AND state = 'pending' FOR UPDATE`, tenantID); err != nil {
-			return err
-		}
+		// the order an acceptance locks in: the tenant, then the invitation
 		t, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1 FOR UPDATE`, tenantID))
 		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM invitation WHERE tenant_id = $1 AND tenant_role = 'owner'
+			AND state = 'pending' FOR UPDATE`, tenantID); err != nil {
 			return err
 		}
 		waiting, err := awaitingOwner(ctx, tx, tenantID)
