@@ -640,6 +640,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Invitation emails name the product set in `MATURA_PRODUCT_NAME`, as the trust page does.
 - **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
   wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good
   is given up at once.
