@@ -9906,6 +9906,12 @@ paths:
         the client's app enabled or whose own portal the client is (every one of theirs for the installation's portal
         client); else, and for unknown users, in the installation log. Failures are rate limited per user, and for
         unknown users per address and in all (429).
+
+        The body is one event, or an array of up to 100, which are recorded in order. An array is answered 200: `taken`
+        is how many of its first elements were dealt with, `refused` how many of those were failed sign-ins above the
+        limit. The listener sends the elements after `taken` again, and a whole post that got no answer or a 5xx, for
+        ten minutes; an event can therefore be recorded twice. An element may instead be `{"dropped": n}`: n events were
+        lost in Keycloak. It is recorded as `signin.events_lost` with the count in the installation log.
       tags: [internal]
       security:
         - internalToken: []
@@ -9914,36 +9920,30 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [type]
-              properties:
-                type:
-                  type: string
-                  enum: [LOGIN, LOGIN_ERROR, CODE_TO_TOKEN_ERROR, LOGOUT]
-                time:
-                  type: string
-                  format: date-time
-                user_id:
-                  type: string
-                  format: uuid
-                  description: Absent when Keycloak knows no such user.
-                client_id:
-                  type: string
-                tenant:
-                  type: string
-                  description: The organisation the sign-in's token is for, when there is one.
-                ip:
-                  type: string
-                error:
-                  type: string
-                  description: Keycloak's error code, for `LOGIN_ERROR`.
-                idp_alias:
-                  type: string
-                  description: The identity provider signed in through, if any.
+              oneOf:
+                - $ref: '#/components/schemas/SignInReport'
+                - type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    $ref: '#/components/schemas/SignInReport'
       responses:
+        '200':
+          description: The answer to an array.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taken, refused]
+                properties:
+                  taken:
+                    type: integer
+                    description: How many of the first elements were recorded or refused; send the others again.
+                  refused:
+                    type: integer
+                    description: How many of those were failed sign-ins above the limit, which are not recorded.
         '204':
-          description: Taken.
+          description: One event was taken.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12011,6 +12011,39 @@ components:
             $ref: '#/components/schemas/Problem'
 
   schemas:
+    SignInReport:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [LOGIN, LOGIN_ERROR, CODE_TO_TOKEN_ERROR, LOGOUT]
+          description: Required for an event; absent with `dropped`.
+        time:
+          type: string
+          format: date-time
+        user_id:
+          type: string
+          format: uuid
+          description: Absent when Keycloak knows no such user.
+        client_id:
+          type: string
+        tenant:
+          type: string
+          description: The organisation the sign-in's token is for, when there is one.
+        ip:
+          type: string
+        error:
+          type: string
+          description: Keycloak's error code, for `LOGIN_ERROR`.
+        idp_alias:
+          type: string
+          description: The identity provider signed in through, if any.
+        dropped:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Instead of an event, how many events were lost in Keycloak since the last such count.
     Job:
       type: object
       description: 'Operators'' long work, run in the background: an import or a rewrap sent with `Prefer: respond-async`.'

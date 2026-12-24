@@ -62,7 +62,7 @@
     "host": "${MATURA_KEYCLOAK_SMTP_HOST:}",
     "port": "${MATURA_KEYCLOAK_SMTP_PORT:}",
     "from": "${MATURA_KEYCLOAK_SMTP_FROM:no-reply@matura.local}",
-    "starttls": "${MATURA_KEYCLOAK_SMTP_STARTTLS:false}",
+    "starttls": "${MATURA_KEYCLOAK_SMTP_STARTTLS:true}",
     "ssl": "${MATURA_KEYCLOAK_SMTP_SSL:false}",
     "auth": "${MATURA_KEYCLOAK_SMTP_AUTH:false}",
     "user": "${MATURA_KEYCLOAK_SMTP_USER:}",
@@ -127,6 +127,15 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "admin-cli",
+      "name": "Keycloak's admin CLI (switched off here: administrators use the master realm's)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false
     }
   ],
   "users": [

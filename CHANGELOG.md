@@ -509,6 +509,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   are refused for the map or fail are in the organisation's audit log as `app.data.export_refused`.
 - `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
   the tables.
+- **Matura's Keycloak image checks its settings at start** and may refuse one it started with before: see
+  [the upgrade guide](docs/guide/upgrade.md#the-keycloak-image-checks-its-settings-no-migration) first.
 
 - **Performance on large installations.** A person's export of their data, adding someone by address, sign-in through an
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
@@ -637,6 +639,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
 - An app data export now needs the approved data map, as deletion does, and is refused when Matura cannot show that the
   export login reads the organisation's rows.
+- Matura's Keycloak image starts only with an internal token of 32 characters or more, and imports a realm only with a
+  `MATURA_PUBLIC_URL` that is `https://` and a host, and with TLS for mail. The realm file asks for STARTTLS unless
+  `MATURA_KEYCLOAK_SMTP_STARTTLS` says otherwise. Plain http and mail without TLS stay possible in development.
+- No client of the shipped realm takes a password at the token endpoint, Keycloak's `admin-cli` in that realm included;
+  `keycloak/update_realm.py --apply` sets the same in an existing realm.
+- Errors of key services quote at most 512 bytes of the answer, on one line, and tokens from a cloud's metadata service
+  are asked for without the process's HTTP proxy.
 
 ### Fixed
 
@@ -765,6 +774,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
 - The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
   as a login's purpose, and says what Matura does with the delete login.
+- **Sign-in events reach the audit log after an outage of maturad.** Keycloak's listener keeps them for ten minutes and
+  sends them again, in batches, with sign-ins and sign-outs ahead of failed sign-ins. What is lost all the same is
+  recorded as `signin.events_lost` in the installation log and counted in `matura_signin_events_lost_total`.
+- **Keycloak's log says why sign-ins fail** when the Matura extension cannot ask maturad (once a minute, at `ERROR`), and
+  maturad warns at start when it runs without `MATURA_INTERNAL_TOKEN` outside development.
+- Sealing and opening secrets no longer waits for new credentials of the key service while those held are still valid.
 
 ### Added
 

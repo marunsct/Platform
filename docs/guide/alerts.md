@@ -97,6 +97,7 @@ These start at zero when a replica starts, and a series with a label appears wit
 | `matura_token_context_total{result}` | counter | Keycloak's questions about a token's content: `issued`, `refused`, `error` |
 | `matura_denied_requests_total{reason}` | counter | requests refused for lack of permission, also those the audit log's limit left out of the log |
 | `matura_untrusted_forwarded_requests_total` | counter | requests with `X-Forwarded-For` from an address not in `MATURA_TRUSTED_PROXIES`. Behind a proxy, a rising count means the setting is wrong: every client shares the proxy's address |
+| `matura_signin_events_lost_total` | counter | sign-in events Keycloak could not deliver, as it reported them. Any increase is a gap in the audit log, recorded there as `signin.events_lost`; Keycloak's own event store still has the events |
 | `matura_db_pool_acquired_conns{pool}`, `…_idle_conns`, `…_max_conns` | gauge | database connections in use, free and allowed; `pool` is `main`, or `worker` with `MATURA_WORKER_DATABASE_URL` |
 | `matura_db_pool_acquire_wait_seconds_total{pool}` | counter | time callers waited because no connection was free |
 | `matura_db_pool_empty_acquire_total{pool}` | counter | times a caller found no free connection |
@@ -117,7 +118,8 @@ round that succeeds, such as one tenant's audit retention. Check readiness with 
 ([readiness](readiness.md)), and monitor PostgreSQL, Keycloak, OpenFGA and the ingress with their own tools.
 
 Log messages worth alerting on in your log system: `refusing to start`, `audit retention failed`,
-`a background loop lost its lock`, `a change cannot be applied and is skipped`.
+`a background loop lost its lock`, `a change cannot be applied and is skipped`; in Keycloak's log,
+`because maturad could not be asked`.
 
 The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
 `latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
@@ -618,5 +620,6 @@ Critical. More than half of sign-ins and token requests have ended in an error f
 
 1. `sum by (error, event) (rate(keycloak_user_events_total{error!=""}[5m]))` says which errors.
 2. Errors at `code_to_token` or `refresh_token` together with `MaturaDown` or a changed internal token: Keycloak cannot
-   ask maturad what to put in tokens ([the internal token](key-rotation.md#the-internal-token)).
+   ask maturad what to put in tokens ([the internal token](key-rotation.md#the-internal-token)). Keycloak's log says why,
+   once a minute: look for lines with `Matura:` at `ERROR`.
 3. `invalid_user_credentials` from few addresses is someone guessing passwords: see the sign-in events in the audit log.

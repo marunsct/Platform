@@ -205,3 +205,37 @@ func TestRealmSocialFirstLogin(t *testing.T) {
 		}
 	}
 }
+
+// TestRealmAllowsNoPasswordGrant: no client of the shipped realm takes a password at the token endpoint, Keycloak's own
+// admin-cli included, which Keycloak adds with that grant on to a realm whose file does not name it; and mail goes over
+// TLS unless a setting says otherwise.
+func TestRealmAllowsNoPasswordGrant(t *testing.T) {
+	raw, err := os.ReadFile("../../keycloak/realm/matura-realm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realm struct {
+		Clients []struct {
+			ClientID     string `json:"clientId"`
+			BearerOnly   bool   `json:"bearerOnly"`
+			DirectGrants *bool  `json:"directAccessGrantsEnabled"`
+		} `json:"clients"`
+		SMTP map[string]string `json:"smtpServer"`
+	}
+	if err := json.Unmarshal(raw, &realm); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range realm.Clients {
+		names = append(names, c.ClientID)
+		if !c.BearerOnly && (c.DirectGrants == nil || *c.DirectGrants) {
+			t.Errorf("client %s does not switch the password grant off", c.ClientID)
+		}
+	}
+	if !slices.Contains(names, "admin-cli") {
+		t.Errorf("the realm file does not name admin-cli: %v", names)
+	}
+	if got := realm.SMTP["starttls"]; got != "${MATURA_KEYCLOAK_SMTP_STARTTLS:true}" {
+		t.Errorf("starttls: %s", got)
+	}
+}

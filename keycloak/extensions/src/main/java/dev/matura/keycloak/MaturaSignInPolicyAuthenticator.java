@@ -49,6 +49,7 @@ import java.util.Map;
 public class MaturaSignInPolicyAuthenticator implements Authenticator {
 
     private static final Logger LOG = Logger.getLogger(MaturaSignInPolicyAuthenticator.class);
+    private static final RateLimitedLog FAILURES = new RateLimitedLog(LOG);
 
     static final String METHOD = "method";
     static final String SECOND_FACTOR_ROLE = "second_factor_role";
@@ -129,6 +130,7 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
         try {
             answer = MaturaTokenMapper.client().signInPolicy(user.getId(), user.getEmail(), method);
         } catch (Exception e) {
+            FAILURES.failure("a sign-in was refused, because maturad could not be asked about it", e);
             fail(context, method, AuthenticationFlowError.INTERNAL_ERROR, Response.Status.SERVICE_UNAVAILABLE,
                     "temporarily_unavailable", "Sign-in is unavailable right now. Try again in a minute.");
             return;

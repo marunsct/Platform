@@ -86,6 +86,7 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: username } }
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: password } }
+            - { name: MATURA_ENV, value: {{ .Values.env | quote }} }   # the entry script refuses http and mail in clear outside development
             - { name: MATURA_PUBLIC_URL, value: {{ trimSuffix "/" .Values.publicURL | quote }} }   # realm redirect URIs
             - { name: MATURA_URL, value: "http://{{ include "matura.internalService" . }}:6007" }
             - name: MATURA_INTERNAL_TOKEN
