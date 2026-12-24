@@ -944,6 +944,22 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_accepted_by ON invitation (ac
 
 The migration then finds everything there and does nothing.
 
+## Mail by address, usage billed once: migrations 0115 and 0116
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0115 (`_lookup`, `_fill`, `_index`) | `email_outbox.to_lower`, a trigger that keeps it, and an index | Mail waits while the column is filled (2 s for 300,000 messages on a test machine) and the index built (0.2 s) |
+| 0116 | Nullable columns on `usage_event` and `billing_export` | Brief; no table is rewritten |
+
+An earlier build of 1.0 keeps working beside them, and rolling back needs no restore. With very much mail, do 0115
+beforehand as for [0114](#invitations-by-address-and-whole-installation-reads-migration-0114).
+
+- **A new billing provider is not sent the usage reported before its first round**, also when you first switch billing
+  on: [rewind the export](billing.md#bill-usage-from-before) for that.
+- **Do not change the provider or rewind while an earlier version runs**: it does not mark what it sends.
+- **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start, for less than a
+  day: such ids get another form, and versions taking turns could bill an unfinished batch twice.
+
 ## The provisioner's work: migration 0111
 
 | Migration | What it does | Lock it takes |

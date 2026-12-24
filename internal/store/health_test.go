@@ -46,7 +46,7 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 	}
 	if empty.BindingsFailed != 0 || empty.OldestRequestedBindingAge != 0 || empty.OldestAppBindingWaitAge != 0 || empty.AuditChainsBroken != 0 ||
 		empty.DirectoryDeletions != 0 || empty.OldestDirectoryDeletionAge != 0 || empty.TenantsDeleting != 0 ||
-		empty.BillingPending != 0 || empty.BillingFailing || empty.PermissionSyncLag < 0 {
+		empty.BillingPending != 0 || empty.OldestWebhookAge != 0 || empty.BillingFailing || empty.PermissionSyncLag < 0 {
 		t.Fatalf("a new installation: %+v", empty)
 	}
 
@@ -95,6 +95,21 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 		`INSERT INTO directory_deletion (user_id, requested_at, attempts)
 			VALUES (gen_random_uuid(), now() - interval '2 hours', 7), (gen_random_uuid(), now(), 1)`,
 		`UPDATE fga_state SET skipped = 2`,
+		// events 1 to 3 are five, four and three hours old; the endpoint furthest behind has had the first. A failed
+		// endpoint, a disabled one, and that of a disabled app wait for nothing
+		`DELETE FROM outbox`,
+		`INSERT INTO outbox (seq, version, type, subject, payload, created_at)
+			SELECT n, 1, 'matura.workspace.updated', 'x', '{}', now() - make_interval(hours => 6 - n)
+			FROM generate_series(1, 3) n`,
+		`SELECT setval('outbox_seq', 3)`,
+		`INSERT INTO app (id, slug, name, client_id, manifest, status, version)
+			VALUES (md5('off')::uuid, 'off', 'O', 'off', '{}', 'disabled', 1)`,
+		`INSERT INTO webhook_endpoint (id, app_id, url, secret, status, cursor) VALUES
+			(gen_random_uuid(), '{app}', 'https://a.example.test', '\x01', 'active', 3),
+			(gen_random_uuid(), '{app}', 'https://b.example.test', '\x01', 'failing', 1),
+			(gen_random_uuid(), '{app}', 'https://c.example.test', '\x01', 'failed', 0),
+			(gen_random_uuid(), '{app}', 'https://d.example.test', '\x01', 'disabled', 0),
+			(gen_random_uuid(), md5('off')::uuid, 'https://e.example.test', '\x01', 'active', 0)`,
 		`INSERT INTO usage_event (tenant_id, app_id, meter, quantity, event_id, occurred_at, received_at)
 			VALUES ('{t}', '{app}', 'devflow.runs', 1, 'e1', now(), now() - interval '3 hours')`,
 		`INSERT INTO billing_export (provider, last_error) VALUES ('lago', 'answered 500')`,
@@ -140,6 +155,7 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 	about("oldest directory deletion", b.OldestDirectoryDeletionAge, 2*3600)
 	count("directory deletion attempts", b.DirectoryDeletionMaxAttempts, 7)
 	count("skipped changes", b.PermissionSyncSkipped, 2)
+	about("oldest undelivered event", b.OldestWebhookAge, 4*3600)
 	if b.PermissionSyncLag <= 0 { // nothing has been mirrored
 		t.Errorf("permission sync lag: %v", b.PermissionSyncLag)
 	}
@@ -153,6 +169,14 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 	about("oldest pending usage", b.BillingPendingAge, 3*3600)
 	if !b.BillingFailing {
 		t.Error("the last export's error is not reported")
+	}
+
+	// endpoints that have passed the end of the feed wait for nothing
+	if _, err := su.Exec(ctx, `UPDATE webhook_endpoint SET cursor = 3 WHERE status = 'failing'`); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = st.Backlog(ctx); err != nil || b.OldestWebhookAge != 0 {
+		t.Fatalf("webhooks that are up to date: %v %v", b.OldestWebhookAge, err)
 	}
 
 	// a mirror that is caught up has no lag

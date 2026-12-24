@@ -11,13 +11,16 @@ import (
 // Backlog is the work waiting in maturad's queues, and what in them has failed, for metrics. Ages are in seconds, 0
 // when nothing waits.
 type Backlog struct {
-	UnsequencedEvents int64   // changes not yet given a feed position
-	WebhookLag        int64   // largest number of events an active or failing endpoint is behind
-	WebhooksFailing   int64   // endpoints in the failing state
-	WebhooksFailed    int64   // endpoints stopped until an operator restarts them
-	EmailsPending     int64   // emails waiting to be sent
-	OldestEmailAge    float64 // seconds the oldest pending email has waited
-	EmailsFailed      int64   // emails given up on in the last 24 hours
+	UnsequencedEvents int64 // changes not yet given a feed position
+	WebhookLag        int64 // largest number of events an active or failing endpoint is behind
+	// how long ago the oldest event was made that an active or failing endpoint has not passed; without the endpoints of
+	// disabled apps, which are sent nothing
+	OldestWebhookAge float64
+	WebhooksFailing  int64   // endpoints in the failing state
+	WebhooksFailed   int64   // endpoints stopped until an operator restarts them
+	EmailsPending    int64   // emails waiting to be sent
+	OldestEmailAge   float64 // seconds the oldest pending email has waited
+	EmailsFailed     int64   // emails given up on in the last 24 hours
 	// usage the billing provider refused, waiting for an operator
 	BillingDeadLetters int64
 
@@ -85,6 +88,10 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 			(SELECT count(*) FROM outbox WHERE seq IS NULL),
 			coalesce((SELECT max(h.max_seq - w.cursor) FROM webhook_endpoint w,
 				(SELECT coalesce(max(seq), 0) AS max_seq FROM outbox) h WHERE w.status IN ('active','failing')), 0),
+			coalesce((SELECT greatest(extract(epoch FROM now() - o.created_at), 0) FROM outbox o
+				WHERE o.seq > (SELECT min(w.cursor) FROM webhook_endpoint w JOIN app a ON a.id = w.app_id
+					WHERE w.status IN ('active','failing') AND a.status = 'active')
+				ORDER BY o.seq LIMIT 1), 0),
 			(SELECT count(*) FROM webhook_endpoint WHERE status = 'failing'),
 			(SELECT count(*) FROM webhook_endpoint WHERE status = 'failed'),
 			(SELECT count(*) FROM email_outbox WHERE state = 'pending'),
@@ -93,8 +100,8 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 			(SELECT count(*) FROM email_outbox WHERE state = 'failed'
 				AND next_attempt_at > now() - interval '24 hours' + interval '64 minutes'),
 			(SELECT count(*) FROM billing_dead_letter)`).
-			Scan(&b.UnsequencedEvents, &b.WebhookLag, &b.WebhooksFailing, &b.WebhooksFailed, &b.EmailsPending,
-				&b.OldestEmailAge, &b.EmailsFailed, &b.BillingDeadLetters); err != nil {
+			Scan(&b.UnsequencedEvents, &b.WebhookLag, &b.OldestWebhookAge, &b.WebhooksFailing, &b.WebhooksFailed,
+				&b.EmailsPending, &b.OldestEmailAge, &b.EmailsFailed, &b.BillingDeadLetters); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT

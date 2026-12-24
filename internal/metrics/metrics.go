@@ -230,6 +230,9 @@ func (m *Registry) backlog(b *strings.Builder, bl store.Backlog) {
 	count("matura_events_unsequenced", "Changes not yet given a change-feed position.", bl.UnsequencedEvents)
 	count("matura_webhook_lag_events", "Events the furthest-behind active webhook endpoint has not received.",
 		bl.WebhookLag)
+	gauge(b, "matura_webhook_oldest_undelivered_seconds",
+		"Age of the oldest event an active or failing webhook endpoint has not passed; 0 when all are up to date.",
+		bl.OldestWebhookAge)
 	count("matura_webhooks_failing", "Webhook endpoints in the failing state.", bl.WebhooksFailing)
 	count("matura_webhooks_failed", "Webhook endpoints stopped until an operator restarts them.", bl.WebhooksFailed)
 	count("matura_emails_pending", "Emails waiting to be sent.", bl.EmailsPending)

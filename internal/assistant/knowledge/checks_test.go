@@ -261,12 +261,21 @@ func TestDocsProductMap(t *testing.T) {
 	}
 }
 
-// TestDocsExcluded checks that guides about developing Matura itself are not in the index.
+// TestDocsExcluded checks that guides about developing Matura itself are not in the index, and that every other one is.
 func TestDocsExcluded(t *testing.T) {
 	c := builtIndex(t).Corpus()
 	for p := range excluded {
 		if _, ok := c.Docs[p]; ok {
 			t.Errorf("%s is indexed", p)
+		}
+	}
+	guides, err := filepath.Glob(filepath.Join(repo, "docs", "guide", "*.md"))
+	if err != nil || len(guides) == 0 {
+		t.Fatalf("%d guides, %v", len(guides), err)
+	}
+	for _, g := range guides {
+		if p := "guide/" + filepath.Base(g); !excluded[p] && c.Docs[p] == nil {
+			t.Errorf("%s is not embedded: add it to the patterns of docs/corpus.go", p)
 		}
 	}
 	for _, want := range []string{"user-guide/glossary.md", "guide/sso.md", "spec/02-technical-specification.md",

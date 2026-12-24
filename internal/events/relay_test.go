@@ -762,3 +762,27 @@ func TestRelayGivesUpSoonerOnARefusal(t *testing.T) {
 		})
 	}
 }
+
+// TestRelayGoesOnWithoutTheTick: an endpoint with several pages to receive gets them one after the other, and does not
+// wait for the next round between them.
+func TestRelayGoesOnWithoutTheTick(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	e.exec(`INSERT INTO outbox (version, tenant_id, type, subject, payload)
+		SELECT 1, (SELECT id FROM tenant WHERE slug = 'acme'), 'matura.workspace.updated', 'x', '{}'
+		FROM generate_series(1, 300)`)
+	want := e.feed()
+	e.relay.Interval = time.Hour // the first round comes at once, no other does
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { e.relay.Run(run); close(done) }()
+	defer func() { stop(); <-done }()
+	for end := time.Now().Add(30 * time.Second); len(e.rc.seqs(t)) < len(want); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d of %d events without a tick", len(e.rc.seqs(t)), len(want))
+		}
+	}
+	if got := e.rc.seqs(t); len(want) < 300 || !slices.Equal(got, want) {
+		t.Errorf("delivered %d events, the feed has %d", len(got), len(want))
+	}
+}

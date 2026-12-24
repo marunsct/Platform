@@ -137,6 +137,7 @@ func (r *Relay) lead(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-pool.More(): // an endpoint with more to receive does not wait for the tick
 		}
 	}
 }
@@ -205,8 +206,12 @@ func (r *Relay) dispatch(ctx context.Context, pool *Pool, start func(receiver, g
 	Fair(pool, due, func(h store.DueWebhook) uuid.UUID { return h.ID })
 	for _, h := range due {
 		start(h.ID, h.ID, func() {
-			if err := r.deliver(ctx, h); err != nil && ctx.Err() == nil {
+			more, err := r.deliver(ctx, h)
+			if err != nil && ctx.Err() == nil {
 				r.Log.Warn("webhook delivery or its bookkeeping failed", "endpoint", h.ID, "err", err)
+			}
+			if more && err == nil {
+				pool.Again(h.ID)
 			}
 		})
 	}
@@ -214,50 +219,51 @@ func (r *Relay) dispatch(ctx context.Context, pool *Pool, start func(receiver, g
 }
 
 // deliver sends an endpoint its next events, one at a time and in order. The signing secrets are opened only when
-// there is something to sign (or to find out whether they open again).
-func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
-	changes, next, err := r.Store.Changes(ctx, h.AppRef, h.Cursor, 100)
+// there is something to sign (or to find out whether they open again). It says whether the feed may have more for the
+// endpoint that can be sent at once.
+func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) (more bool, err error) {
+	changes, next, more, err := r.Store.ChangesPage(ctx, h.AppRef, h.Cursor, 100)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// what the receiver answered is recorded even when the relay is stopping
 	keep := context.WithoutCancel(ctx)
 	if len(changes) == 0 && !h.SignsWithKeyUnavailable() {
 		if next == h.Cursor {
-			return nil // nothing new; looked at again when the feed moves
+			return false, nil // nothing new; looked at again when the feed moves
 		}
-		return r.Store.WebhookDelivered(keep, h.ID, next, 0, time.Now()) // past other apps' events
+		return more, r.Store.WebhookDelivered(keep, h.ID, next, 0, time.Now()) // past other apps' events
 	}
 	keys, err := r.Store.DueWebhookKeys(ctx, r.keys(), h, r.Keep)
 	if err != nil {
-		return err
+		return false, err
 	}
 	began := time.Now()
 	done := 0
 	for _, c := range changes {
 		if done > 0 && (ctx.Err() != nil || time.Since(began) > r.Budget) {
-			next = changes[done-1].Seq // the rest in a later turn
+			next, more = changes[done-1].Seq, true // the rest in a later turn
 			break
 		}
 		status, err := r.post(ctx, h.URL, keys, FromChange(r.Source, c))
 		if err != nil {
 			if done > 0 {
 				if err := r.Store.WebhookDelivered(keep, h.ID, changes[done-1].Seq, done, time.Now()); err != nil {
-					return err
+					return false, err
 				}
 			}
 			if ctx.Err() != nil {
-				return nil // interrupted, not the receiver's failure
+				return false, nil // interrupted, not the receiver's failure
 			}
 			r.Log.Info("webhook delivery failed", "endpoint", h.ID, "event", c.ID, "status", status, "err", err)
-			return r.Store.WebhookFailed(keep, h.ID, c.Seq, status, err.Error(), r.GiveUp, r.Keep)
+			return false, r.Store.WebhookFailed(keep, h.ID, c.Seq, status, err.Error(), r.GiveUp, r.Keep)
 		}
 		done++
 	}
 	if next == h.Cursor && done == 0 {
-		return nil // nothing new; stays due and is looked at next round
+		return false, nil // nothing new; stays due and is looked at next round
 	}
-	return r.Store.WebhookDelivered(keep, h.ID, next, done, time.Now())
+	return more, r.Store.WebhookDelivered(keep, h.ID, next, done, time.Now())
 }
 
 // post sends one event. Any 2xx is success; redirects are not followed.

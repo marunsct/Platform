@@ -374,7 +374,7 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ..
 				*cur.Email, Pseudonym(id)); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM email_outbox WHERE lower(to_address) = lower($1)`, *cur.Email); err != nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM email_outbox WHERE to_lower = lower($1)`, *cur.Email); err != nil {
 				return err
 			}
 		}

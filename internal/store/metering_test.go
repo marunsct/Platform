@@ -339,6 +339,15 @@ func TestBillingExportStore(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 
+	if _, _, err := m.st.PendingUsage(ctx, "lago", 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an export that was not started: %v", err)
+	}
+	if began, err := m.st.StartBillingExport(ctx, "lago"); err != nil || began == nil || began.Unbilled != 0 {
+		t.Fatalf("start: %+v %v", began, err)
+	}
+	if began, err := m.st.StartBillingExport(ctx, "lago"); err != nil || began != nil {
+		t.Fatalf("started already: %+v %v", began, err)
+	}
 	m.record(m.acme, "same", "runs", 1, time.Now())
 	m.record(m.other, "same", "runs", 2, time.Now())
 	m.record(m.acme, "next", "runs", 3, time.Now())
@@ -350,25 +359,29 @@ func TestBillingExportStore(t *testing.T) {
 		items[0].EventID == items[1].EventID || !strings.HasSuffix(items[0].EventID, ":same") || items[0].Seq >= items[1].Seq {
 		t.Fatalf("items: %+v", items)
 	}
-	// a link to another provider counts for nothing here
-	if other, _, err := m.st.PendingUsage(ctx, "stripe", 10); err != nil || len(other) != 3 || other[0].CustomerID != "" {
-		t.Fatalf("stripe: %+v %v", other, err)
+	// a link to another provider counts for nothing here, and what was reported before is not the new provider's
+	if began, err := m.st.StartBillingExport(ctx, "stripe"); err != nil || began == nil || began.Unbilled != 3 {
+		t.Fatalf("start of stripe: %+v %v", began, err)
+	}
+	m.record(m.acme, "linked to lago", "runs", 4, time.Now())
+	if other, cursor, err := m.st.PendingUsage(ctx, "stripe", 10); err != nil || len(other) != 0 || cursor != items[1].Seq+2 {
+		t.Fatalf("stripe: %+v %d %v", other, cursor, err)
 	}
 	refusal := []store.RejectedUsage{{Seq: items[0].Seq, Status: 422, Error: "no"}}
 	for range 2 { // recorded again, it stays one dead letter
-		if err := m.st.UsageExported(ctx, "lago", items[1].Seq, 0, 1, refusal, nil); err != nil {
+		if err := m.st.UsageExported(ctx, "lago", items[1].Seq, 0, 1, refusal, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// the cursor never goes back
-	if err := m.st.UsageExported(ctx, "lago", 0, 0, 0, nil, nil); err != nil {
+	if err := m.st.UsageExported(ctx, "lago", 0, 0, 0, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if rest, cursor, err := m.st.PendingUsage(ctx, "lago", 10); err != nil || cursor != items[1].Seq || len(rest) != 1 {
+	if rest, cursor, err := m.st.PendingUsage(ctx, "lago", 10); err != nil || cursor != items[1].Seq || len(rest) != 2 {
 		t.Fatalf("after export: %+v %d %v", rest, cursor, err)
 	}
 	status, err := m.st.BillingExports(ctx)
-	if err != nil || len(status) != 2 || status[0].Provider != "lago" || status[0].Pending != 1 || status[0].Skipped != 2 {
+	if err != nil || len(status) != 2 || status[0].Provider != "lago" || status[0].Pending != 2 || status[0].Skipped != 2 {
 		t.Fatalf("status: %+v %v", status, err)
 	}
 	letters, err := m.st.DeadLetters(ctx, 0, 10)
@@ -394,7 +407,7 @@ func TestBillingExportStore(t *testing.T) {
 		t.Fatalf("replay of nothing: %d %v", n, err)
 	}
 	again, _, err := m.st.PendingUsage(ctx, "lago", 10)
-	if err != nil || len(again) != 2 || again[1].EventID != items[0].EventID || again[1].Seq <= again[0].Seq {
+	if err != nil || len(again) != 3 || again[2].EventID != items[0].EventID || again[2].Seq <= again[1].Seq {
 		t.Fatalf("replayed event is queued behind the rest: %+v %v", again, err)
 	}
 }

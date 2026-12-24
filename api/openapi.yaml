@@ -6622,6 +6622,63 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/billing/exports/{provider}:rewind:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [stripe, lago, openmeter]
+    post:
+      operationId: rewindBillingExport
+      x-stability: stable
+      summary: Bill usage from before the export or the link began
+      description: |
+        Queues usage from `from` on that the export passed over and no provider was handed (§22.3), 50,000 events a call.
+        For an operator's own sign-in only; audited as `billing.export_rewound`.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from]
+              properties:
+                from:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: What was queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued, more, unknown]
+                properties:
+                  queued:
+                    type: integer
+                    description: Events that will be sent.
+                  more:
+                    type: boolean
+                    description: Call again for the rest.
+                  unknown:
+                    type: integer
+                    description: Events that stay unbilled, since an earlier version may have sent them.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/billing/dead-letters:
     get:
       operationId: listBillingDeadLetters
@@ -6656,7 +6713,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, provider, tenant_id, app, event_id, meter, quantity, time, status, error, failed_at]
+                      required: [id, provider, tenant_id, app, event_id, meter, quantity, time, status, error, failed_at, may_be_counted]
                       properties:
                         id:
                           type: integer
@@ -6678,12 +6735,15 @@ paths:
                           format: date-time
                         status:
                           type: integer
-                          description: The provider's HTTP status.
+                          description: The provider's HTTP status; 0 when Matura stopped asking.
                         error:
                           type: string
                         failed_at:
                           type: string
                           format: date-time
+                        may_be_counted:
+                          type: boolean
+                          description: The provider may have counted it. Replaying all leaves it out.
                   next_cursor:
                     type: [string, 'null']
         '400':
@@ -6697,7 +6757,9 @@ paths:
       operationId: replayBillingDeadLetters
       x-stability: stable
       summary: Send all refused usage again
-      description: Puts every dead letter back in the export queue. Audited as `billing.usage_replayed`.
+      description: |
+        Puts the dead letters back in the export queue, but those with `may_be_counted`. Audited as
+        `billing.usage_replayed`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -6727,7 +6789,8 @@ paths:
       operationId: replayBillingDeadLetter
       x-stability: stable
       summary: Send one refused usage event again
-      description: Puts the event back in the export queue. Audited as `billing.usage_replayed`.
+      description: |
+        Puts the event back in the export queue, also one with `may_be_counted`. Audited as `billing.usage_replayed`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'

@@ -357,6 +357,7 @@ operations:
   getBillingCustomer: {class: read, doc: "guide/billing.md#3-send-usage-to-billing"}
   putBillingCustomer: {class: handoff, doc: "guide/billing.md#3-send-usage-to-billing"}
   listBillingExports: {class: read, doc: "guide/billing.md#3-send-usage-to-billing"}
+  rewindBillingExport: {class: handoff, doc: "guide/billing.md#bill-usage-from-before"}
   listBillingDeadLetters: {class: read, doc: "guide/billing.md#refused-usage"}
   replayBillingDeadLetters: {class: change, card: "Send all refused usage again", doc: "guide/billing.md#refused-usage"}
   replayBillingDeadLetter: {class: change, card: "Send the refused usage event {id} again", doc: "guide/billing.md#refused-usage"}

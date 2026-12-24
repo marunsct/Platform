@@ -32,11 +32,12 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_schema_compatible` | gauge | 0 when a newer migration stopped this replica's version; in process, not from the database |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
 | `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
+| `matura_webhook_oldest_undelivered_seconds` | gauge | age of the oldest event an active or failing endpoint has not passed |
 | `matura_webhooks_failing` | gauge | endpoints in the `failing` state |
 | `matura_webhooks_failed` | gauge | endpoints in the `failed` state: stopped until an operator acts |
 | `matura_emails_pending` | gauge | emails waiting to be sent |
 | `matura_email_oldest_pending_seconds` | gauge | age of the oldest of them |
-| `matura_billing_dead_letters` | gauge | usage the billing provider refused, awaiting replay |
+| `matura_billing_dead_letters` | gauge | usage refused by the billing provider, or perhaps counted; waits for an operator |
 
 ### Work waiting or failed (from the database)
 
@@ -108,7 +109,7 @@ These start at zero when a replica starts, and a series with a label appears wit
 The loops are `relay`, `provisioner`, `role_changes`, `purger`, `audit_stream`, `privacy`, `directory_deletions`, `permission_sync`,
 `role_collections`, `mailer`, `billing_export`, `social_sign_in` and `jobs` (operators' imports and rewraps run as
 jobs; a round ends after each job, or after two seconds without one). A loop that is switched off reports nothing.
-`billing_export` and `social_sign_in` take their lock for one round at a time, `directory_deletions` runs under the
+`billing_export` takes its lock until no usage waits and `social_sign_in` for one round at a time, `directory_deletions` runs under the
 `privacy` leader and `role_changes` (organisations' logins) under the `provisioner` leader, so those four have no
 `matura_leader`.
 
@@ -124,7 +125,7 @@ Log messages worth alerting on in your log system: `refusing to start`, `audit r
 `because maturad could not be asked`.
 
 The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
-`latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
+`latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `webhookAgeSeconds` (1800), `emailAgeSeconds`, `poolSaturationRatio` (0.9),
 `dependencyErrorRatio` (0.2), `dependencyMinRequestRate` (0.02 a second), `keyServiceErrors` (5 in 15 minutes),
 `bindingRequestedSeconds` (1800), `roleChangeAgeSeconds` (600), `appBindingWaitingSeconds` (3600), `appDataHeldSeconds` (3600), `isolationCheckStaleSeconds` (259200, three days: set it to three times `MATURA_ISOLATION_CHECK_EVERY`), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
 `directoryDeletionAgeSeconds` (3600), `permissionSyncLagSeconds` (300) and `billingExportAgeSeconds` (3600).
@@ -300,6 +301,15 @@ the threshold, so lower it if every event matters.
 3. If the endpoint is no longer wanted, disable it (`"status":"disabled"`).
 4. Healthy receivers that cannot keep up: each endpoint gets one event at a time, so make the receiver answer faster.
 
+## MaturaWebhookOldestUndelivered
+
+Warning. For 10 minutes an active or failing endpoint has had an event waiting that is over 30 minutes old, however few
+wait. Somebody removed since may still have access in the app.
+
+1. List the endpoints ([above](#maturawebhooksfailing)): the one with the lowest `cursor` waits, and `last_error` says why.
+2. Fix the receiver and set `status` to `active`. Without an error it is too slow: see [MaturaWebhookLag](#maturawebhooklag).
+3. If no endpoint has an error, look at the relay: [MaturaEventsNotSequenced](#maturaeventsnotsequenced).
+
 ## MaturaEmailBacklog
 
 Warning. The oldest unsent email has waited more than 30 minutes. Invitations and notices are not arriving.
@@ -313,12 +323,14 @@ Warning. The oldest unsent email has waited more than 30 minutes. Invitations an
 
 ## MaturaBillingDeadLetters
 
-Warning. The billing provider refused usage events for good. Other usage is still exported.
+Warning. The billing provider refused usage events for good, or may have counted them without saying so. They are not
+billed. Other usage is still exported.
 
 ```sh
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters"     # status and error
 # fix the cause: a meter the provider does not know, a wrong customer id, MATURA_BILLING_METERS
 curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters:replay"
+# leaves out "may_be_counted": true: look each up at the provider, replay by id what it lacks
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/exports"          # pending, last_error
 ```
 

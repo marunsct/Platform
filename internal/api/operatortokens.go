@@ -128,6 +128,7 @@ var operatorTokenNever = map[string]string{
 	"GET /admin/v1/tenants/{tid}/billing":                          "billing has no scope yet",
 	"PUT /admin/v1/tenants/{tid}/billing":                          "billing has no scope yet",
 	"GET /admin/v1/billing/exports":                                "billing has no scope yet",
+	"POST /admin/v1/billing/exports/{provider}":                    "what organisations are billed for is an operator's own decision",
 	"GET /admin/v1/billing/dead-letters":                           "billing has no scope yet",
 	"POST /admin/v1/billing/dead-letters:replay":                   "billing has no scope yet",
 	"POST /admin/v1/billing/dead-letters/{id}":                     "billing has no scope yet",

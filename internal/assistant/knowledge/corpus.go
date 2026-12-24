@@ -39,7 +39,7 @@ var Audiences = []Audience{All, Member, Admin, Operator, Developer}
 // ChangelogPath is the path the changelog has in the corpus, beside the files of docs/.
 const ChangelogPath = "CHANGELOG.md"
 
-// excluded are embedded files that are about developing Matura itself, not about the product.
+// excluded are guides that are about developing Matura itself, not about the product. docs/corpus.go does not embed them.
 var excluded = map[string]bool{
 	"guide/releasing.md":        true,
 	"guide/end-to-end-tests.md": true,

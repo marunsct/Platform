@@ -17,6 +17,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **A new billing provider bills from its first round on**, not from the oldest usage kept; [rewind the
+  export](docs/guide/billing.md#bill-usage-from-before) for earlier usage. **Migrations 0115 and 0116** break nothing;
+  with Stripe and event ids over 50 characters read the
+  [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
@@ -298,6 +302,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **The policy templates say what the installation does**, from its settings, and name the limits of deletion,
   revocation, isolation and backups. Fill yours again; `backup_protection` and `internal_encryption` are new.
 - In OSCAL a finding names a fix only when its control is not satisfied.
+- **Usage is billed by one provider at most.** Where Matura cannot tell whether an event was counted, it does not bill:
+  the event becomes a dead letter with `may_be_counted: true` that `dead-letters:replay` leaves out
+  ([guide](docs/guide/billing.md#refused-usage)).
+- **Backlogs of usage and webhooks leave without pauses**: receivers see a higher rate while they catch up.
 - **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
   and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
   ([guide](docs/guide/data-agent.md#71-the-probes)).
@@ -905,6 +913,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 ### Added
 
 - `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
+- `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
+  alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;
   [data map guide §18](docs/guide/data-map.md#18-erasing-a-person-inside-your-app)). Erasing a person
   (`DELETE /v1/me`, `DELETE /admin/v1/users/{uid}`, a directory's delete) now makes one erase run per organisation the
