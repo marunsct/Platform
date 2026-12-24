@@ -43,8 +43,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"(POST /admin/v1/evidence), with an operator token of the scope app-conformance:<app slug> in MATURA_TOKEN; "+
 		"Matura records it only for the manifest it holds, and says that the operator reported it")
 	build := fs.String("build", "", "with --report-to: the app version or image digest tested, as the operator names it")
+	strict := fs.Bool("strict", false, "exit 3 when no check failed and one the manifest asks for was not made (a cache "+
+		"or tasks section and no --valkey, say); on by default with --report-to")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	strictSet := false
+	fs.Visit(func(f *flag.Flag) { strictSet = strictSet || f.Name == "strict" })
+	if !strictSet {
+		*strict = *reportTo != ""
 	}
 	if *app == "" || *manifest == "" {
 		fmt.Fprintln(stderr, "matura-conformance: --app and --manifest are required")
@@ -118,9 +125,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 		rep.WriteText(stdout)
 	}
-	code := 0
-	if !rep.OK {
-		code = 1
+	code := rep.ExitCode(*strict)
+	if code == 3 {
+		fmt.Fprintln(stderr, "matura-conformance: checks the manifest asks for were not made (see \"Not tested\", or "+
+			"\"wanted\" with --json); --strict=false accepts that")
 	}
 	if *reportTo != "" {
 		id, err := conformance.PostEvidence(ctx, nil, *reportTo, token, rep.Evidence(m, *build, time.Now()))

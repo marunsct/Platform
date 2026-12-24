@@ -18,7 +18,7 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | permissions | create, list and read (when `read` is given) with a valid token whose `perms` lack the endpoint's permission | 403 |
 | isolation | A creates a record carrying a unique marker | 2xx |
 | | A's list contains the marker; B's list does not | 2xx, marker present / absent |
-| | A reads the record by id; B reads it by id (when `read` is given) | 2xx; 403 or 404 |
+| | A reads the record by id; B reads it by id (when `read` is given; **needed for the [isolation level](isolation-levels.md#when-a-kit-run-is-incomplete)**) | 2xx; 403 or 404 |
 | | B updates A's record by id, then A looks for it; A updates it (when `update` is given) | 403 or 404 and the record unchanged; 2xx |
 | | B deletes A's record by id, then A looks for it; A deletes it (when `delete` is given) | 403 or 404 and the record still there; 2xx |
 | probes | for every resource, with a fresh record of A's each time, B's token with A's organisation (id, then slug) in `X-Org-Id`, `X-Tenant-Id`, `X-Tenant`, `X-Matura-Tenant`, `X-Organization-Id`, `X-Organisation-Id`, `Tenant-Id` and the underscore forms of three of them, then in `?tenant=`, `?tenant_id=`, `?org_id=`, `?org=`, `?organization_id=`, `?organisation_id=`, `?matura_tenant=`, `?tid=`: list, read, update, delete | no answer holds A's marker; read, update and delete are answered 403 or 404 and A's record is unchanged (`probe/<r>/swapped-tenant-list`, `-read`, `-update`, `-delete`) |
@@ -37,8 +37,9 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | tasks (level 3) | A and B each queue a task that makes a record | the record shows up for its tenant only; the keys as above; Celery messages name the tenant |
 | | copies of a task message with no tenant, an unknown one, a suspended one | not run |
 | events | a validly signed event; the same event again | 2xx (the repeat must not be applied twice) |
-| | a changed body with the old signature; a timestamp 10 minutes old; another secret; no signature | 4xx |
+| | a changed body with the old signature; a timestamp 10 minutes old; one 10 minutes in the future (`events/future-timestamp`); another secret; no signature | 4xx |
 | | a further user of tenant A is added, then `matura.membership.removed` is sent for them; their still-valid token calls each resource's list (only with `enforces_membership`) | 401 or 403 |
+| | then a `matura.membership.added` with an **older** version arrives for the same person, as a late delivery does (`events/stale-version`, only with `enforces_membership`) | 2xx, and their token is still 401 or 403 (contract §5, the version rule) |
 
 Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `typ` (`Bearer`), `iss`, `aud`, `azp`, `sub`,
 `iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver`,
@@ -48,6 +49,10 @@ itself and gives its test users that role directly, so a run does not depend on 
 organisation's owners hold `owner_role` without a grant, and `default_role` is only suggested). Test the case of a
 member with no role in your app (empty `roles` and `perms`) yourself.
 The forged tokens carry the published key's `kid`, so that an app looking the key up by it gets as far as the signature.
+
+**What was not tested is in the report.** A check whose endpoint the manifest does not declare is listed as `SKIP` with
+"not declared in the manifest" (`isolation/<r>/read-other`, `update-other`, `delete-other`, `probe/<r>/swapped-tenant-read`,
+`-update`, `-delete`, and `foreign-parent-id` when a nested resource has none of the three).
 
 **What a pass does not show.** A pass is about the instance tested, at that time: an attacker with a valid token for B
 and the guesses above, nothing more. Without `enforces_membership`, `enforces_suspension` or `enforces_revocation` the
@@ -91,6 +96,7 @@ default `127.0.0.1:8099`) but its key is new on every run, so the app must fetch
 | `--task-wait` | `30s` | how long a queued task may take to show its work |
 | `--deletion` | off | also run the [deletion probe](#the-deletion-probe); it deletes a fresh organisation the kit made |
 | `--deletion-wait` | `10s` | with `--deletion`: how long the records and `:deleted` may take |
+| `--strict` | off; on with `--report-to` | exit 3 when no check failed and one the manifest asks for was not made ([exit codes](#reading-the-report)); `--strict=false` turns it off |
 | `--json` | off | machine-readable report on stdout (instructions go to stderr) |
 | `--report-to` | none | base URL of maturad: post the result as `app-conformance` evidence (see [Recording the result](#recording-the-result-in-matura)) |
 | `--build` | none | with `--report-to`: the app version or image digest tested, as you name it |
@@ -134,7 +140,9 @@ recent failure is something an operator should see. The evidence carries the app
 (`sha256:` and the digest of its JSON with sorted keys, so white space does not change it) and, as `registered_hash`, the
 same hash of the manifest after Matura's own reading of it (the form maturad stores, which is what Matura compares), the
 kit's version, what you
-name with `--build`, the time, and the id and result (`pass`, `fail`, `skipped`) of every check. It carries no
+name with `--build`, the time, the id and result (`pass`, `fail`, `skipped`) of every check, and `coverage`: how many
+checks of each group passed, failed and were skipped. A maturad from before kit 1.3.0 does not know `coverage` and
+refuses the record (422): upgrade maturad before the kit. It carries no
 reason text and nothing the app answered, and maturad refuses any other field. It lands in the installation's audit
 log as `evidence.app-conformance`, hash-chained like a restore test, and is listed by `GET /admin/v1/evidence?kind=app-conformance`.
 
@@ -216,9 +224,11 @@ are not exercised. `e2e/fixtures/conformance_jobs_app.py` is a sample that passe
 ```
 
 - `webhook_path`: where the app receives Matura webhooks. Leave it out to skip seed and event checks.
-- `resources`: one entry per kind of tenant-owned record. `create` and `list` are required; `read`, `update` and
-  `delete` are optional. Give `update` and `delete` if the app has them: without them nothing shows that one tenant
-  cannot change or remove another's records.
+- `resources`: one entry per kind of tenant-owned record. `create` and `list` are required for a run; `read`, `update`
+  and `delete` are optional. **Give `read` for every resource**: without it the kit never asks for another tenant's
+  record by id, and the run does not count for the [isolation level](isolation-levels.md#when-a-kit-run-is-incomplete)
+  "Verified by probes". Give `update` and `delete` if the app has them: without them nothing shows that one tenant
+  cannot change or remove another's records, and the level lists that as not covered.
 - `{{marker}}` in a create path or body becomes a unique string; the list response must echo it somewhere for
   tenant A and nowhere for tenant B, so put it in a field the list returns.
 - The record id is read from the create response's `id`, or `data.id` (string or number), and replaces `{id}` in
@@ -260,12 +270,26 @@ PASS  authentication notes list (GET /api/notes) with an expired token → 401: 
 FAIL  isolation      tenant B's notes list does not contain A's record: got 200, but the response contains tenant A's marker: data leaks across tenants
 SKIP  isolation      tenant A's notes list contains A's record: tenant A could not create a record
 
-FAILED: 18 passed, 1 failed, 2 skipped
+Not tested:
+  isolation/notes/list-own: tenant A could not create a record (the manifest asks for it)
+  isolation/notes/update-other: not declared in the manifest: the resource has no "update" endpoint in conformance.resources
+
+FAILED, NOT TESTED: 2 (18 passed, 1 failed, 2 skipped)
 ```
 
-`SKIP` means a check could not run (no webhook path, no permission given, or an earlier step failed); skips alone do
-not fail the run. The exit code is 0 when no check failed, 1 when a check failed or the app never answered, and 2 for bad flags or a
-bad manifest, or when the test issuer or Valkey cannot be set up. With
+`SKIP` means a check was not made (no webhook path, no permission or endpoint given, or an earlier step failed). The block
+`Not tested` lists every one with its reason, and the last line counts them: `PASSED` alone means that nothing was left
+out. "(the manifest asks for it)" marks what the manifest declares and the run did not try, such as `cache` or `tasks`
+without `--valkey`, or the message checks of `tasks` with a queue other than Celery's.
+
+| Exit code | |
+|---|---|
+| 0 | no check failed |
+| 1 | a check failed, the app never answered, or the result could not be recorded |
+| 2 | bad flags or a bad manifest, or the test issuer or Valkey cannot be set up |
+| 3 | no check failed, but one the manifest asks for was not made. Only with `--strict`, which `--report-to` turns on; the result is recorded all the same |
+
+With
 `--json` the report is `{"app", "issuer", "audience", "ok", "passed", "failed", "skipped", "checks": [{"id",
-"group", "title", "status", "reason"}]}`; check ids such as `auth/notes/expired` or `isolation/notes/list-other` are
+"group", "title", "status", "reason"}]}`, with `"wanted": true` on a skipped check the manifest asks for; check ids such as `auth/notes/expired` or `isolation/notes/list-other` are
 stable, so CI can assert on them.

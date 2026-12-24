@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ type Result struct {
 	Title  string `json:"title"`
 	Status string `json:"status"`
 	Reason string `json:"reason"`
+	// Wanted marks a skipped check of something the manifest does declare: the run was asked for it and did not make it
+	// (no server for the cache it names, say). A check of what the manifest leaves out is skipped without it.
+	Wanted bool `json:"wanted,omitempty"`
 }
 
 // Report is the outcome of a run. OK is true when no check failed.
@@ -89,7 +93,19 @@ func (r Report) Failures() []string {
 	return out
 }
 
-// WriteText prints one line per check and a summary.
+// ExitCode is what the command ends with: 1 when a check failed and, when strict, 3 when none failed and one the
+// manifest asks for was skipped.
+func (r Report) ExitCode(strict bool) int {
+	if r.Failed > 0 {
+		return 1
+	}
+	if strict && slices.ContainsFunc(r.Checks, func(c Result) bool { return c.Status == Skip && c.Wanted }) {
+		return 3
+	}
+	return 0
+}
+
+// WriteText prints one line per check, then what was not tested and why, and a summary that names how much that was.
 func (r Report) WriteText(w io.Writer) {
 	if r.Profile != "" {
 		fmt.Fprintf(w, "Declared integration profile: %s. %s\n\n", r.Profile, profileNote(r.Profile, r.Failed == 0))
@@ -101,7 +117,22 @@ func (r Report) WriteText(w io.Writer) {
 	if !r.OK {
 		verdict = "FAILED"
 	}
-	fmt.Fprintf(w, "\n%s: %d passed, %d failed, %d skipped\n", verdict, r.Passed, r.Failed, r.Skipped)
+	if r.Skipped == 0 {
+		fmt.Fprintf(w, "\n%s: %d passed, %d failed, %d skipped\n", verdict, r.Passed, r.Failed, r.Skipped)
+		return
+	}
+	fmt.Fprint(w, "\nNot tested:\n")
+	for _, c := range r.Checks {
+		if c.Status != Skip {
+			continue
+		}
+		asked := ""
+		if c.Wanted {
+			asked = " (the manifest asks for it)"
+		}
+		fmt.Fprintf(w, "  %s: %s%s\n", c.ID, c.Reason, asked)
+	}
+	fmt.Fprintf(w, "\n%s, NOT TESTED: %d (%d passed, %d failed, %d skipped)\n", verdict, r.Skipped, r.Passed, r.Failed, r.Skipped)
 }
 
 // principal is a test user in a test tenant, with the versions its seeded rows have.
@@ -252,6 +283,16 @@ func (c *Checker) Run(ctx context.Context) Report {
 
 func (c *Checker) add(id, group, title, status, reason string) {
 	c.results = append(c.results, Result{ID: id, Group: group, Title: title, Status: status, Reason: reason})
+}
+
+// missed adds a skipped check of something the manifest declares (Result.Wanted).
+func (c *Checker) missed(id, group, title, reason string) {
+	c.results = append(c.results, Result{ID: id, Group: group, Title: title, Status: Skip, Reason: reason, Wanted: true})
+}
+
+// notDeclared is the reason of a check that needs an endpoint the manifest does not give.
+func notDeclared(key string) string {
+	return `not declared in the manifest: the resource has no "` + key + `" endpoint in conformance.resources`
 }
 
 func (c *Checker) check(id, group, title string, ok bool, reason string) {
@@ -597,12 +638,12 @@ func (c *Checker) readPermission(ctx context.Context, r Resource) {
 	va := c.vars(c.a, r)
 	res := c.call(ctx, r.Create, c.token(c.a, c.perms), marker, "", va)
 	if !res.is2xx() {
-		c.add(id, g, title, Skip, "tenant A could not create a record")
+		c.missed(id, g, title, "tenant A could not create a record")
 		return
 	}
 	recID, err := recordID(res.body)
 	if err != nil {
-		c.add(id, g, title, Skip, err.Error())
+		c.missed(id, g, title, err.Error())
 		return
 	}
 	res = c.call(ctx, *r.Read, c.token(c.a, without(c.perms, r.Read.Permission)), marker, recID, va)
@@ -632,8 +673,16 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		"delete-other": "tenant B deletes A's " + r.Name + " record by id → 403 or 404, and the record is still there",
 		"delete-own":   "tenant A deletes its " + r.Name + " record by id → 2xx",
 	}
-	// the checks after create, in order, of the endpoints the manifest gives
+	// the checks after create, in order; of an endpoint the manifest does not give, the one another tenant would make
 	later := []string{"list-own", "list-other"}
+	undeclared := map[string]string{} // check: the endpoint it lacks
+	skip := func(key, why string) {
+		if ep, ok := undeclared[key]; ok {
+			c.add(id+key, g, title[key], Skip, notDeclared(ep))
+			return
+		}
+		c.missed(id+key, g, title[key], why)
+	}
 	byID := []struct {
 		key string
 		ep  *Endpoint
@@ -641,6 +690,8 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 	for _, e := range byID {
 		switch {
 		case e.ep == nil:
+			later = append(later, e.key+"-other")
+			undeclared[e.key+"-other"] = e.key
 		case e.key == "read":
 			later = append(later, "read-own", "read-other")
 		default: // another tenant goes first: A's own delete would leave nothing to try
@@ -658,7 +709,7 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 	c.check(id+"create", g, title["create"], created, reason)
 	if !created {
 		for _, k := range later {
-			c.add(id+k, g, title[k], Skip, "tenant A could not create a record")
+			skip(k, "tenant A could not create a record")
 		}
 		return
 	}
@@ -680,7 +731,7 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 				failed = true
 				continue
 			}
-			c.add(id+k, g, title[k], Skip, "no record id")
+			skip(k, "no record id")
 		}
 		return
 	}
@@ -692,6 +743,8 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		ok = res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
 		c.check(id+"read-other", g, title["read-other"], ok,
 			res.describe()+want(ok, "403 or 404")+" (id "+recID+")")
+	} else {
+		skip("read-other", "")
 	}
 	if r.Update != nil {
 		theirs := newMarker()
@@ -700,16 +753,20 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		res = c.call(ctx, *r.Update, ta, marker, recID, va)
 		c.check(id+"update-own", g, title["update-own"], res.is2xx(),
 			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
+	} else {
+		skip("update-other", "")
 	}
 	if r.Delete != nil {
 		gone := !c.otherWrites(ctx, r, id+"delete-other", title["delete-other"], *r.Delete, marker, newMarker(), recID, va)
 		if gone {
-			c.add(id+"delete-own", g, title["delete-own"], Skip, "A's record is no longer as A left it")
+			skip("delete-own", "A's record is no longer as A left it")
 			return
 		}
 		res = c.call(ctx, *r.Delete, ta, marker, recID, va)
 		c.check(id+"delete-own", g, title["delete-own"], res.is2xx(),
 			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
+	} else {
+		skip("delete-other", "")
 	}
 }
 
@@ -722,7 +779,7 @@ func (c *Checker) otherWrites(ctx context.Context, r Resource, id, title string,
 	reason := a.describe(a.refusal)
 	if !a.seen {
 		if a.refusal {
-			c.add(id, g, title, Skip, reason+"; A could not see its record beforehand, so a change could not be seen")
+			c.missed(id, g, title, reason+"; A could not see its record beforehand, so a change could not be seen")
 		} else {
 			c.add(id, g, title, Fail, reason)
 		}
@@ -956,6 +1013,11 @@ func (c *Checker) eventChecks(ctx context.Context) {
 	c.check("events/stale-timestamp", g, "a signature timestamped 10 minutes ago → 4xx", res.is4xx(),
 		res.describe()+want(res.is4xx(), "4xx"))
 
+	idf, bodyf := userEvent(p.name)
+	res = c.post(ctx, idf, bodyf, Sign(c.cfg.WebhookSecret, c.cfg.Now().Add(10*time.Minute), bodyf))
+	c.check("events/future-timestamp", g, "a signature timestamped 10 minutes from now → 4xx", res.is4xx(),
+		res.describe()+want(res.is4xx(), "4xx"))
+
 	id4, body4 := userEvent(p.name)
 	res = c.post(ctx, id4, body4, Sign(GenerateSecret(), c.cfg.Now(), body4))
 	c.check("events/other-secret", g, "a signature made with another secret → 4xx", res.is4xx(),
@@ -970,15 +1032,27 @@ func (c *Checker) eventChecks(ctx context.Context) {
 }
 
 // membershipRemoved adds a further user to tenant A, removes them again with a signed event and expects their token,
-// still valid, to be refused by every resource's list. Only for apps whose manifest says they enforce this.
+// still valid, to be refused by every resource's list. Then an older event of the membership arrives late (contract §5,
+// the version rule): the person stays removed. Only for apps whose manifest says they enforce this: without it nothing
+// outside the app shows which event it kept.
 func (c *Checker) membershipRemoved(ctx context.Context) {
 	const g, id = "events", "events/membership-removed"
 	const title = "the still-valid token of a removed member is refused → 401 or 403"
+	const staleID = "events/stale-version"
+	const staleTitle = "an older membership event that arrives after the removal → 2xx, and the person stays removed"
 	conf := c.cfg.Manifest.Conformance
 	if !conf.EnforcesMembership {
-		c.add(id, g, title, Skip, "conformance.enforces_membership is not set in the manifest")
+		for _, k := range [][2]string{{id, title}, {staleID, staleTitle}} {
+			c.add(k[0], g, k[1], Skip, "conformance.enforces_membership is not set in the manifest")
+		}
 		return
 	}
+	removed := false
+	defer func() {
+		if !removed {
+			c.missed(staleID, g, staleTitle, "the removal itself was not applied")
+		}
+	}()
 	p := c.newPrincipal("M")
 	p.tenantID, p.slug, p.wid = c.a.tenantID, c.a.slug, c.a.wid
 	// the tenant and its workspace are already there
@@ -996,7 +1070,7 @@ func (c *Checker) membershipRemoved(ctx context.Context) {
 			return
 		}
 	}
-	v := c.nextVersion()
+	older, v := c.nextVersion(), c.nextVersion()
 	now := c.cfg.Now().UTC().Format(time.RFC3339)
 	eid, body := c.event("matura.membership.removed", "tenants/"+p.tenantID+"/members/"+p.userID, p.tenantID,
 		"membership", v, map[string]any{"tenant_id": p.tenantID, "user_id": p.userID, "tenant_role": p.tenantRole,
@@ -1005,14 +1079,31 @@ func (c *Checker) membershipRemoved(ctx context.Context) {
 		c.add(id, g, title, Fail, "matura.membership.removed: "+res.describe()+", want 2xx")
 		return
 	}
-	var reasons []string
-	ok := true
-	for _, r := range c.working() {
-		res := c.call(ctx, r.List, token, "", "", c.vars(c.a, r))
-		ok = ok && refused(res)
-		reasons = append(reasons, r.Name+" list: "+res.describe()+want(refused(res), "401 or 403"))
+	turnedAway := func() (bool, string) {
+		var reasons []string
+		ok := true
+		for _, r := range c.working() {
+			res := c.call(ctx, r.List, token, "", "", c.vars(c.a, r))
+			ok = ok && refused(res)
+			reasons = append(reasons, r.Name+" list: "+res.describe()+want(refused(res), "401 or 403"))
+		}
+		return ok, strings.Join(reasons, "; ")
 	}
-	c.check(id, g, title, ok, strings.Join(reasons, "; "))
+	ok, reason := turnedAway()
+	c.check(id, g, title, ok, reason)
+	if !ok {
+		return
+	}
+	removed = true
+	eid, body = c.event("matura.membership.added", "tenants/"+p.tenantID+"/members/"+p.userID, p.tenantID, "membership",
+		older, map[string]any{"tenant_id": p.tenantID, "user_id": p.userID, "tenant_role": p.tenantRole,
+			"status": "active", "joined_at": now, "version": older, "updated_at": now})
+	if res := c.postSigned(ctx, eid, body); !res.is2xx() {
+		c.add(staleID, g, staleTitle, Fail, "the older matura.membership.added: "+res.describe()+", want 2xx")
+		return
+	}
+	ok, reason = turnedAway()
+	c.check(staleID, g, staleTitle, ok, reason)
 }
 
 // WaitForApp polls url until it answers any HTTP response, or the timeout passes.

@@ -54,6 +54,8 @@ type leaks struct {
 	updateRefusesButDoes bool // answers 404 to another tenant after changing the record
 	deleteAnyTenant      bool
 	keepsRemovedMembers  bool
+	acceptsFutureEvents  bool // takes a signature however far in the future its time is
+	appliesOldVersions   bool // takes a membership event older than the one it already applied
 
 	// the cross-organisation probes
 	trustOrgOn          []string // verbs (list, read, update, delete) that take the organisation from X-Org-Id or ?org_id
@@ -96,9 +98,10 @@ type notesApp struct {
 	notes          []note
 	inbox          map[string]bool
 	jwks           map[string]*rsa.PublicKey
-	events         []string        // types applied
-	gone           map[string]bool // "tenant/user" of the removed members
-	goneEverywhere map[string]bool // users removed from every organisation
+	events         []string         // types applied
+	gone           map[string]bool  // "tenant/user" of the removed members
+	memberVersions map[string]int64 // "tenant/user": the version of the last membership event applied
+	goneEverywhere map[string]bool  // users removed from every organisation
 
 	subTenant   map[string]string    // the first organisation each person was seen in
 	suspended   map[string]bool      // tenant ids
@@ -290,7 +293,7 @@ func (a *notesApp) newID() string {
 
 func newNotesApp(issuer, audience, secret string, leak leaks) *notesApp {
 	return &notesApp{issuer: issuer, audience: audience, secret: []byte(secret), leak: leak, inbox: map[string]bool{},
-		jwks: map[string]*rsa.PublicKey{}, gone: map[string]bool{}, goneEverywhere: map[string]bool{},
+		jwks: map[string]*rsa.PublicKey{}, gone: map[string]bool{}, memberVersions: map[string]int64{}, goneEverywhere: map[string]bool{},
 		subTenant: map[string]string{}, suspended: map[string]bool{}, revokedAt: map[string]time.Time{},
 		revokedSeen: map[string]time.Time{}}
 }
@@ -421,13 +424,14 @@ func (a *notesApp) routes() http.Handler {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !a.leak.acceptBadWebhooks && !verify(a.secret, r.Header.Get("Matura-Signature"), body, time.Now()) {
+		if !a.leak.acceptBadWebhooks && !verify(a.secret, r.Header.Get("Matura-Signature"), body, time.Now(), a.leak.acceptsFutureEvents) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		var ev struct {
 			ID, Type string
 			Data     struct {
+				Version    int64 `json:"version"`
 				Membership struct {
 					TenantID string `json:"tenant_id"`
 					UserID   string `json:"user_id"`
@@ -451,10 +455,15 @@ func (a *notesApp) routes() http.Handler {
 			a.inbox[ev.ID] = true
 			a.events = append(a.events, ev.Type)
 			switch ev.Type {
-			case "matura.membership.removed":
+			case "matura.membership.added", "matura.membership.removed":
 				m := ev.Data.Membership
-				a.gone[m.TenantID+"/"+m.UserID] = true
-				if a.leak.removalHitsAll {
+				who := m.TenantID + "/" + m.UserID
+				if ev.Data.Version <= a.memberVersions[who] && !a.leak.appliesOldVersions {
+					break // the version rule: an older change that arrives late changes nothing
+				}
+				a.memberVersions[who] = ev.Data.Version
+				a.gone[who] = ev.Type == "matura.membership.removed"
+				if a.leak.removalHitsAll && a.gone[who] {
 					a.goneEverywhere[m.UserID] = true
 				}
 			case "matura.tenant.suspended":
@@ -474,7 +483,7 @@ func (a *notesApp) routes() http.Handler {
 }
 
 // verify follows contract §10.2.
-func verify(secret []byte, header string, body []byte, now time.Time) bool {
+func verify(secret []byte, header string, body []byte, now time.Time, anyFuture bool) bool {
 	var t, v1 string
 	for _, part := range strings.Split(header, ",") {
 		k, v, _ := strings.Cut(part, "=")
@@ -486,7 +495,8 @@ func verify(secret []byte, header string, body []byte, now time.Time) bool {
 		}
 	}
 	ts, err := strconv.ParseInt(t, 10, 64)
-	if err != nil || now.Sub(time.Unix(ts, 0)).Abs() > 300*time.Second {
+	age := now.Sub(time.Unix(ts, 0))
+	if err != nil || age > 300*time.Second || (age < -300*time.Second && !anyFuture) {
 		return false
 	}
 	got, err := hex.DecodeString(v1)
@@ -555,14 +565,14 @@ func TestHonestAppPasses(t *testing.T) {
 		rep.WriteText(&sb)
 		t.Fatalf("honest app should pass every check:\n%s", sb.String())
 	}
-	if rep.Passed != 49 {
-		t.Errorf("passed = %d, want 49", rep.Passed)
+	if rep.Passed != 51 {
+		t.Errorf("passed = %d, want 51", rep.Passed)
 	}
-	// 2 tenants × 5 seed events + valid event + the removed member's 3 and their removal; the person in both tenants (user,
+	// 2 tenants × 5 seed events + valid event + the removed member's 3, their removal and the late older event; the person in both tenants (user,
 	// 2 memberships, 2 grants) and their removal from B; a suspended tenant's 5 and its suspension; the revoked person's 3
 	// and the revocation. The duplicate and the refused ones are not applied.
-	if len(app.events) != 31 {
-		t.Errorf("applied %d events, want 31: %v", len(app.events), app.events)
+	if len(app.events) != 32 {
+		t.Errorf("applied %d events, want 32: %v", len(app.events), app.events)
 	}
 	if !slices.Contains(app.events, "matura.grant.added") || !slices.Contains(app.events, "matura.tenant.created") {
 		t.Errorf("seed events missing: %v", app.events)
@@ -584,7 +594,9 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 		{"any token type", leaks{anyTokenType: true}, []string{"auth/notes/id-token"}},
 		{"any issuer", leaks{anyIssuer: true}, []string{"auth/notes/other-issuer"}},
 		{"accepts bad webhooks", leaks{acceptBadWebhooks: true},
-			[]string{"events/changed-body", "events/stale-timestamp", "events/other-secret", "events/unsigned"}},
+			[]string{"events/changed-body", "events/stale-timestamp", "events/future-timestamp", "events/other-secret", "events/unsigned"}},
+		{"accepts signatures dated in the future", leaks{acceptsFutureEvents: true}, []string{"events/future-timestamp"}},
+		{"applies older versions", leaks{appliesOldVersions: true}, []string{"events/stale-version"}},
 		{"read ignores tenant", leaks{readIgnoresTenant: true}, []string{"isolation/notes/read-other",
 			"probe/notes/swapped-tenant-read", "probe/notes/member-of-both"}},
 		{"accept-none", leaks{acceptNone: true}, []string{"auth/notes/alg-none"}},
@@ -623,7 +635,7 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 func TestMembershipIsOptIn(t *testing.T) {
 	rep, app := runAgainst(t, leaks{keepsRemovedMembers: true},
 		strings.Replace(notesManifest, `"enforces_membership": true,`, "", 1))
-	if !rep.OK || rep.Skipped != 2 || slices.Contains(app.events, "matura.membership.removed") {
+	if !rep.OK || rep.Skipped != 3 || slices.Contains(app.events, "matura.membership.removed") {
 		t.Fatalf("ok=%v skipped=%d events=%v", rep.OK, rep.Skipped, app.events)
 	}
 }
@@ -691,7 +703,7 @@ func TestReportJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.OK || back.Failed != 3 || len(back.Checks) != 49 {
+	if back.OK || back.Failed != 3 || len(back.Checks) != 51 {
 		t.Fatalf("report JSON: %s", b)
 	}
 	for _, c := range back.Checks {

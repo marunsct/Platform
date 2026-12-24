@@ -52,6 +52,11 @@ func TestParse(t *testing.T) {
 		{"odd id", func(d *Details) { d.Checks[0].ID = "has space" }, false, "check id"},
 		{"duplicate id", func(d *Details) { d.Checks[2].ID = d.Checks[0].ID }, false, "twice"},
 		{"counts do not match", func(d *Details) { d.Passed = 5 }, false, "count"},
+		{"coverage does not add up", func(d *Details) { d.Coverage = map[string]Count{"probes": {Passed: 1}} }, false, "coverage"},
+		{"odd coverage group", func(d *Details) { d.Coverage = map[string]Count{"has space": {Passed: 1, Failed: 1, Skipped: 1}} }, false, "coverage"},
+		{"negative coverage", func(d *Details) {
+			d.Coverage = map[string]Count{"a": {Passed: 2, Failed: 1, Skipped: 1}, "b": {Passed: -1}}
+		}, false, "coverage"},
 		{"passed flag disagrees", func(d *Details) {}, true, "passed must be"},
 	}
 	for _, tc := range cases {
@@ -100,5 +105,25 @@ func TestCurrent(t *testing.T) {
 	}
 	if MaxAge != 30*24*time.Hour {
 		t.Errorf("MaxAge = %v", MaxAge)
+	}
+}
+
+func TestCoverageIsAccepted(t *testing.T) {
+	d := valid()
+	d.Coverage = map[string]Count{"authentication": {Passed: 1}, "probes": {Failed: 1}, "revocation": {Skipped: 1}}
+	if err := parse(t, d, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVersionAtLeast(t *testing.T) {
+	for _, c := range []struct {
+		v, min string
+		want   bool
+	}{{"1.3.0", "1.3.0", true}, {"1.10.0", "1.3.0", true}, {"2.0.0", "1.3.0", true}, {"1.2.9", "1.3.0", false}, {"1", "1.3.0", false},
+		{"1.3.0-rc1", "1.3.0", false}, {"", "1.3.0", false}, {"dev", "1.3.0", false}} {
+		if got := VersionAtLeast(c.v, c.min); got != c.want {
+			t.Errorf("VersionAtLeast(%q, %q) = %v", c.v, c.min, got)
+		}
 	}
 }

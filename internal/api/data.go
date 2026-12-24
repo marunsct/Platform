@@ -281,7 +281,7 @@ func (s *Server) tenantAppData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// how the app keeps organisations apart: information, so a failure to read it leaves it out
-	if lv, err := s.store.PublicLevels(r.Context(), tid, []string{out.App}); err != nil {
+	if lv, err := s.levels.get(r.Context(), tid, []string{out.App}, s.store.PublicLevels); err != nil {
 		s.log.WarnContext(r.Context(), "reading an app's isolation level", "err", err)
 	} else if l, ok := lv[out.App]; ok {
 		out.Isolation = &l

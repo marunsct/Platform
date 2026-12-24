@@ -71,6 +71,9 @@ type LevelMark struct {
 	At     *time.Time `json:"at"` // when the evidence was made (the kit's run, the check's end)
 	// Reason says in plain words why the mark is not held; empty when it is.
 	Reason string `json:"reason,omitempty"`
+	// Fix is what the app's maker or the operator does to make a kit run count again, when it left something untested.
+	// Operators only.
+	Fix string `json:"fix,omitempty"`
 	// Kinds is how many kinds of record the kit tested across organisations (probes).
 	Kinds int `json:"kinds,omitempty"`
 	// Operators only: what the record says it was made with.
@@ -83,6 +86,9 @@ type LevelMark struct {
 	// DatabaseTables of MapTables are the tables of the data maps the database protects (database).
 	DatabaseTables int `json:"database_tables,omitempty"`
 	MapTables      int `json:"map_tables,omitempty"`
+	// noUpdate and noDelete are the kinds of record a held kit run could not try to change or delete across
+	// organisations, because the manifest gives no endpoint for it (probes): the level lists them as not covered.
+	noUpdate, noDelete []string
 }
 
 // IsolationLevel is the answer for one app, as operators read it.
@@ -171,7 +177,8 @@ type KitRecorded struct {
 }
 
 // latestKitRuns reads, for each of these apps, the latest app-conformance evidence recorded in the installation's log.
-// The latest one governs even if an older one passed: a newer failing run lowers the level.
+// The latest one governs even if an older one passed: a newer failing run lowers the level. The conditions on tenant_id
+// and action are those of the index audit_event_evidence (migration 0107), which Postgres uses only while they match.
 func latestKitRuns(ctx context.Context, tx pgx.Tx, slugs []string) (map[string]*kitRun, error) {
 	out := map[string]*kitRun{}
 	if len(slugs) == 0 {
@@ -345,8 +352,8 @@ func levelWords(l IsolationLevel, org bool) (line, short string) {
 			kinds = "kind of record"
 		}
 		return fmt.Sprintf("The operator of this service reported a test from outside with Matura's test kit on %s: "+
-				"in %d %s, one organisation could not list another's records, and could not read, change or delete "+
-				"them where the app offers that. Matura did not run this test itself.", date, l.Probes.Kinds, kinds),
+				"in %d %s, one organisation could not list another's records or read them by id, and could not change "+
+				"or delete them where the app declared that to the test. Matura did not run this test itself.", date, l.Probes.Kinds, kinds),
 			"Verified by probes (reported), " + date
 	case LevelDoorOnly:
 		return "Matura controls who gets in. Separation inside the app is the app maker's statement. " +
@@ -362,6 +369,16 @@ func notCovered(l IsolationLevel, in levelInput) []string {
 	add := func(s string) {
 		if s != "" && !slices.Contains(out, s) {
 			out = append(out, s)
+		}
+	}
+	if l.Probes.Held && (l.Level == LevelProbes || l.Level == LevelDatabase) {
+		if n := l.Probes.noUpdate; len(n) > 0 {
+			add("Whether one organisation could change another organisation's records (" + strings.Join(n, ", ") +
+				"): the app declared no such route to the test from outside")
+		}
+		if n := l.Probes.noDelete; len(n) > 0 {
+			add("Whether one organisation could delete another organisation's records (" + strings.Join(n, ", ") +
+				"): the app declared no such route to the test from outside")
 		}
 	}
 	switch l.Level {
@@ -431,9 +448,120 @@ func reasonOf(r string) string {
 	return ""
 }
 
+// kitResource is a resource of the manifest's conformance section, as far as the level looks at it.
+type kitResource struct {
+	Name string `json:"name"`
+	List struct {
+		Path       string `json:"path"`
+		Permission string `json:"permission"`
+	} `json:"list"`
+	Read   *struct{} `json:"read"`
+	Update *struct{} `json:"update"`
+	Delete *struct{} `json:"delete"`
+}
+
+// kitResources are the resources the manifest gives the kit, by the names the kit uses in its check ids.
+func kitResources(m Manifest) map[string]kitResource {
+	var conf struct {
+		Resources []kitResource `json:"resources"`
+	}
+	out := map[string]kitResource{}
+	if len(m.Conformance) == 0 || json.Unmarshal(m.Conformance, &conf) != nil {
+		return out
+	}
+	for i, r := range conf.Resources {
+		if r.Name == "" {
+			r.Name = fmt.Sprintf("resource%d", i+1) // as conformance.ParseManifest names it
+		}
+		out[r.Name] = r
+	}
+	return out
+}
+
+// kitCoverage is what a kit run asked of each kind of record across organisations.
+type kitCoverage struct {
+	kinds    int      // whose lists were compared
+	noRead   []string // never asked for by id: the manifest gives no read endpoint
+	untested []string // a check of an endpoint the manifest does give was not made
+	noUpdate []string // the manifest gives no update endpoint
+	noDelete []string // the manifest gives no delete endpoint
+}
+
+// coverageOf compares a run's isolation checks with the manifest's resources. The kit skips the check of an endpoint the
+// manifest leaves out; the manifest, not the run, says which those are.
+func coverageOf(resources map[string]kitResource, checks []evidence.Check) kitCoverage {
+	seen := map[string]map[string]string{}
+	for name := range resources {
+		seen[name] = map[string]string{}
+	}
+	for _, c := range checks {
+		rest, ok := strings.CutPrefix(c.ID, "isolation/")
+		i := strings.LastIndex(rest, "/")
+		if !ok || i < 0 {
+			continue
+		}
+		if seen[rest[:i]] == nil {
+			seen[rest[:i]] = map[string]string{}
+		}
+		seen[rest[:i]][rest[i+1:]] = c.Status
+	}
+	var out kitCoverage
+	for _, name := range sortedKeys(seen) {
+		run, r := seen[name], resources[name]
+		complete := run["list-other"] == "pass"
+		if complete {
+			out.kinds++
+		}
+		for _, e := range []struct {
+			check    string
+			declared bool
+			missing  *[]string
+		}{{"read-other", r.Read != nil, &out.noRead}, {"update-other", r.Update != nil, &out.noUpdate},
+			{"delete-other", r.Delete != nil, &out.noDelete}} {
+			switch {
+			case run[e.check] == "pass":
+			case e.declared:
+				complete = false
+			default:
+				*e.missing = append(*e.missing, name)
+			}
+			delete(run, e.check)
+		}
+		for _, status := range run {
+			complete = complete && status == "pass"
+		}
+		if !complete {
+			out.untested = append(out.untested, name)
+		}
+	}
+	return out
+}
+
+// runTheKit is the last step of every way to make a run count.
+const runTheKit = "run the conformance kit (" + evidence.LevelKitVersion + " or later) with that manifest and --report-to"
+
+// declareRead says what to put in the manifest so that the kit asks for these kinds of record by id, with the first one
+// written out from its list endpoint.
+func declareRead(resources map[string]kitResource, names []string) string {
+	path, permission := "/api/"+names[0], ""
+	if l := resources[names[0]].List; l.Path != "" {
+		path, _, _ = strings.Cut(l.Path, "?")
+		permission = l.Permission
+	}
+	example := `"read": {"path": "` + strings.TrimRight(path, "/") + `/{id}"`
+	if permission != "" {
+		example += `, "permission": "` + permission + `"`
+	}
+	return "in the app's manifest, give each of these resources of conformance.resources a read endpoint, the route that " +
+		"answers one record by its {id}: " + strings.Join(names, ", ") + ". For " + names[0] + ", for example, " + example +
+		"}. Give update and delete too where the app has them. Then apply the manifest and " + runTheKit + "."
+}
+
 // probesMark judges the latest kit run: it counts when Matura recorded it at most 30 days ago, for this manifest as
-// Matura checked when recording it, passed, and tested at least one kind of record across organisations with nothing
-// skipped. A run that saw one organisation reach another's records is a leak (MarkLeak).
+// Matura checked when recording it, passed, and asked for every kind of record of another organisation, in lists and by
+// id, with a kit that says what it left out. An update or delete the manifest does not declare is not held against the
+// run (some records have none); the level then lists it as not covered. A run that saw one organisation reach another's
+// records is a leak (MarkLeak).
 func probesMark(in levelInput, hash string) LevelMark {
 	k := in.Kit
 	if k == nil {
@@ -446,24 +574,15 @@ func probesMark(in levelInput, hash string) LevelMark {
 	if k.Matura != nil {
 		mark.RecordedBy = k.Matura.RecordedBy
 	}
-	kinds := map[string]bool{}
-	problems, leak := false, false
+	leak := false
 	for _, c := range d.Checks {
 		if c.Status == "fail" && (strings.HasPrefix(c.ID, "isolation/") || strings.HasPrefix(c.ID, "probe/")) {
 			leak = true
 		}
-		rest, ok := strings.CutPrefix(c.ID, "isolation/")
-		if !ok {
-			continue
-		}
-		if c.Status != "pass" {
-			problems = true
-		}
-		if res, kind, ok := strings.Cut(rest, "/"); ok && kind == "list-other" && c.Status == "pass" {
-			kinds[res] = true
-		}
 	}
-	mark.Kinds = len(kinds)
+	resources := kitResources(in.App.Manifest)
+	cover := coverageOf(resources, d.Checks)
+	mark.Kinds = cover.kinds
 	switch {
 	case k.Matura == nil:
 		mark.Status, mark.Reason = MarkUnchecked, "it was recorded before Matura checked, when recording a test, the "+
@@ -476,9 +595,24 @@ func probesMark(in levelInput, hash string) LevelMark {
 		mark.Status, mark.Reason = MarkLeak, "the run reported on "+dayOf(at)+" found one organisation reaching another's records."
 	case !k.Passed || d.Failed > 0:
 		mark.Status, mark.Reason = MarkFailed, "the run reported on "+dayOf(at)+" failed a check."
-	case problems || len(kinds) == 0:
-		mark.Status, mark.Reason = MarkIncomplete, "the run reported on "+dayOf(at)+" did not test every kind of record across organisations."
+	case len(cover.noRead) > 0:
+		mark.Status, mark.Reason = MarkIncomplete, "the run reported on "+dayOf(at)+" never asked for another "+
+			"organisation's records by id ("+strings.Join(cover.noRead, ", ")+")."
+		mark.Fix = declareRead(resources, cover.noRead)
+	case !evidence.VersionAtLeast(d.KitVersion, evidence.LevelKitVersion):
+		mark.Status, mark.Reason = MarkIncomplete, "the run reported on "+dayOf(at)+" was made with an earlier version of "+
+			"the test kit, which did not say what it left out."
+		mark.Fix = "take the manifest Matura holds and " + runTheKit + "."
+	case len(cover.untested) > 0 || cover.kinds == 0:
+		mark.Status, mark.Reason = MarkIncomplete, "the run reported on "+dayOf(at)+" did not test every kind of record across organisations"
+		if len(cover.untested) > 0 {
+			mark.Reason += " (" + strings.Join(cover.untested, ", ") + ")"
+		}
+		mark.Reason += "."
+		mark.Fix = `see "Not tested" at the end of the kit's report for what was left out and why, put it right, take the ` +
+			"manifest Matura holds and " + runTheKit + "."
 	default:
+		mark.noUpdate, mark.noDelete = cover.noUpdate, cover.noDelete
 		mark.Held, mark.Status = true, MarkCurrent
 	}
 	return mark

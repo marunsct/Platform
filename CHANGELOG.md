@@ -20,6 +20,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
   after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
   their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
+- **Run the conformance kit again for apps shown as "Verified by probes (reported)".** A run now counts only when it was
+  made with kit 1.3.0 or later and asked for another organisation's records of every kind by id; until then the app is
+  shown as *Door only*, to its customers too, unless its database or its storage holds a higher level. Give every entry of
+  the manifest's `conformance.resources` a `read` endpoint with `{id}`, apply it, and run the kit with `--report-to`. The
+  app's page says what is missing ([steps](docs/guide/isolation-levels.md#when-a-kit-run-is-incomplete)). **Migration
+  0107** (an index on `audit_event` for the kit's results) holds writes to the audit log while it is built: on a large
+  log create it beforehand ([upgrade guide](docs/guide/upgrade.md#the-conformance-kits-evidence-migration-0107)).
 - **Migration 0105** (erasing a person inside apps: two nullable columns on `data_run`, `subject_id` and
   `next_attempt_at`, and two partial indexes) runs after the others and breaks nothing. **Maps that mark person
   columns now erase.** A `person` mark was stored and did nothing; after the upgrade, erasing a person erases their
@@ -171,6 +178,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation, search and export, one person in two organisations, expired tokens on every verb, what refusals say);
   a manifest that already lists `read`, `update` and `delete` is probed on those too. The kit's own check ids are
   stable; the new ones start with `probe/`.
+- **Conformance kit 1.3.0** says what it did not test: checks of endpoints the manifest does not declare are listed as
+  skipped, the report ends with a block `Not tested`, and the last line reads `PASSED, NOT TESTED: n (...)` when anything
+  was left out. New `--strict`, on by default with `--report-to`: exit code 3 when a check the manifest asks for was not
+  made (`cache` or `tasks` without `--valkey`, say). New checks: an event signature dated in the future is refused, and an
+  older membership event that arrives late changes nothing (with `enforces_membership`). The evidence carries `coverage`,
+  which an older maturad refuses: upgrade maturad before the kit ([guide](docs/guide/conformance.md#reading-the-report)).
+- **Isolation levels:** kinds of record with no `update` or `delete` endpoint declared to the kit are named under *Not
+  covered*. What organisations are shown may be up to a minute old.
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
   ([Send real email](docs/user-guide/getting-started.md#send-real-email)); without them mail still goes to Mailpit.
   Each start now sets the realm's mail server from these settings, replacing one entered by hand in Keycloak.

@@ -69,7 +69,7 @@ describe("the isolation level on an app's page", () => {
           label: "Verified by probes",
           line: "The operator of this service reported a test from outside with Matura's test kit on 1 Dec 2026: in 2 kinds of record, one organisation could not list another's records.",
           checked_at: ago(1),
-          probes: mark({ held: true, status: "current", at: ago(1), kinds: 2, kit_version: "1.2.0", build: "sha256:abc123", recorded_by: 'operator token "kit-ci"' }),
+          probes: mark({ held: true, status: "current", at: ago(1), kinds: 2, kit_version: "1.3.0", build: "sha256:abc123", recorded_by: 'operator token "kit-ci"' }),
           database: mark({ status: "out_of_date", at: ago(40), reason: "the last check of service main was on 1 Oct 2026, more than 30 days ago." }),
           notes: ["The check of the app's database is not counted: the last check of service main was on 1 Oct 2026, more than 30 days ago."],
         }),
@@ -78,9 +78,25 @@ describe("the isolation level on an app's page", () => {
     const section = within(await screen.findByRole("region", { name: "Separation between organisations" }));
     await section.findByText("Verified by probes");
     const rows = within(section.getByRole("table", { name: "Evidence behind the level" }));
-    expect(rows.getByRole("row", { name: /Tested from outside/ }).textContent).toMatch(/Counts.*2 kinds of record.*Kit 1\.2\.0, build sha256:abc123 \(named by whoever recorded the run\)\. Recorded by operator token "kit-ci"/);
+    expect(rows.getByRole("row", { name: /Tested from outside/ }).textContent).toMatch(/Counts.*2 kinds of record.*Kit 1\.3\.0, build sha256:abc123 \(named by whoever recorded the run\)\. Recorded by operator token "kit-ci"/);
     expect(rows.getByRole("row", { name: /Checked in the app's database/ }).textContent).toMatch(/Out of date.*more than 30 days ago/);
     expect(section.getByRole("list", { name: "Evidence that does not count" })).toBeTruthy();
+  });
+});
+
+describe("a test from outside that left something out", () => {
+  it("says why it does not count and what to declare so that it does", async () => {
+    const fix =
+      'in the app\'s manifest, give each of these resources of conformance.resources a read endpoint, the route that answers one record by its {id}: notes. For notes, for example, "read": {"path": "/api/notes/{id}", "permission": "note.read"}.';
+    renderPortal("/operator/apps/notes", routes({
+      "GET /admin/v1/apps/notes/isolation": isolation(
+        level({ probes: mark({ status: "incomplete", at: ago(1), kinds: 1, kit_version: "1.3.0", reason: "the run reported on 1 Dec 2026 never asked for another organisation's records by id (notes).", fix }) }),
+      ),
+    }));
+    const section = within(await screen.findByRole("region", { name: "Separation between organisations" }));
+    const row = within(await section.findByRole("table", { name: "Evidence behind the level" })).getByRole("row", { name: /Tested from outside/ });
+    expect(row.textContent).toMatch(/incomplete.*Not counted: the run reported on 1 Dec 2026 never asked for another organisation's records by id \(notes\)\./);
+    expect(row.textContent).toContain(`To make it count: ${fix}`);
   });
 });
 

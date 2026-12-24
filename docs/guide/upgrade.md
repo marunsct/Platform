@@ -793,6 +793,31 @@ their rows in apps whose data map marks person columns (`person`), one organisat
   mailer it sends as it did before.
 - **Rolling back** needs no restore.
 
+## The conformance kit's evidence: migration 0107
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0107 | A partial index on `audit_event` that holds the conformance kit's results only, for the isolation levels | Writes to `audit_event`, so every audited change, wait for the whole build. Reads the whole log |
+
+On a large log, create the index beforehand as for [0061](#before-the-upgrade-the-audit-indexes-of-0061), as the owner role
+and outside a transaction, and look for invalid indexes with the query given there:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_evidence ON audit_event ((data #>> '{details,app}'), seq DESC)
+    WHERE tenant_id IS NULL AND action = 'evidence.app-conformance';
+```
+
+How long either takes on a large installation has not been measured. An older maturad works beside the index, and rolling
+back needs no restore.
+
+**Apps shown as "Verified by probes (reported)" fall back until the kit has run again.** A kit run now counts only when it
+was made with kit 1.3.0 or later and asked for another organisation's records of every kind by id. Each such app is shown
+as *Door only* after the upgrade (or keeps *Database-enforced* or *Separate storage* where that holds), to its customers
+too. To keep the gap short, before you upgrade add a `read` endpoint to every entry of the app's `conformance.resources`;
+after it, run the new kit with `--report-to`. The app's page says what is missing
+([the steps](isolation-levels.md#when-a-kit-run-is-incomplete)). Upgrade maturad before the kit: an older maturad refuses
+the new kit's record.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

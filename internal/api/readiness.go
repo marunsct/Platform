@@ -250,6 +250,7 @@ func (s *Server) recordEvidence(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.trust.reset()
+		s.levels.reset()
 		writeJSON(w, http.StatusCreated, rec)
 		return
 	}

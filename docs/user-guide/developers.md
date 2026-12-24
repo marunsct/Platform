@@ -601,7 +601,9 @@ assert caller.has("note.read") and not caller.has("note.write")
 Then:
 
 1. Create records as one organisation and try to read them as another, through every route.
-2. Run the [conformance kit](../guide/conformance.md) before each release.
+2. Run the [conformance kit](../guide/conformance.md) before each release. Give every resource of the manifest's
+   `conformance.resources` a `read` endpoint with `{id}`: without it the run does not count for the
+   [isolation level](../guide/isolation-levels.md#when-a-kit-run-is-incomplete) customers are shown.
 3. Go through the [ship checklist](../guide/designing-apps-for-matura.md#12-checklist-before-you-ship).
 
 SDK guides: [Python](../../sdk/python/README.md), [TypeScript](../../sdk/typescript/README.md),

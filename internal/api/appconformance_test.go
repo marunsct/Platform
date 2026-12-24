@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marunsct/Platform/internal/conformance/evidence"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/readiness"
 )
@@ -130,8 +131,9 @@ func TestAppConformanceEvidenceNeedsTheAppsScope(t *testing.T) {
 		"scopes": []string{"app-conformance:Not A Slug"}})
 
 	passing := kitDetails(false, hash)
+	passing["kit_version"] = evidence.LevelKitVersion
 	passing["checks"], passing["passed"], passing["skipped"] = []map[string]string{{"id": "isolation/note/list-other",
-		"status": "pass"}}, 1, 0
+		"status": "pass"}, {"id": "isolation/note/read-other", "status": "pass"}}, 2, 0
 	run := map[string]any{"kind": "app-conformance", "passed": true, "details": passing}
 	if code, out := withToken(t, srv, backup, "POST", "/admin/v1/evidence", run); code != http.StatusForbidden ||
 		out["type"] != "urn:matura:problem:operator-token-scope" {
