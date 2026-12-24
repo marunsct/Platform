@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"sync"
@@ -69,36 +70,76 @@ type trustCache struct {
 	html []byte
 	json []byte
 	err  error // why the last rendering failed, when there is no earlier page to serve
+	// rendering is closed when the rendering under way has ended; nil: none is
+	rendering chan struct{}
+	resets    int // reset calls so far
 }
 
 func (c *trustCache) reset() {
 	c.mu.Lock()
 	c.at = time.Time{}
+	c.resets++
 	c.mu.Unlock()
 }
 
-// render returns the page and its JSON, rendering them again when older than trustTTL. When that fails, the previous
-// page is served, and the next attempt waits for trustRetry.
+// renderTrust returns the page and its JSON, rendering them again when older than trustTTL. One request renders, and
+// waits for the result; others get the previous page meanwhile, or wait too while there is none. When rendering fails,
+// the previous page is served, and the next attempt waits for trustRetry.
 func (s *Server) renderTrust(r *http.Request) (page, doc []byte, err error) {
 	c := &s.trust
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.at.IsZero() && time.Since(c.at) < trustTTL {
-		if c.html == nil {
-			return nil, nil, c.err
+	for c.at.IsZero() || time.Since(c.at) >= trustTTL {
+		done := c.rendering
+		if done == nil {
+			s.renderTrustAgain(r, c)
+			break
 		}
-		return c.html, c.json, nil
-	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		c.at, c.err = time.Now().Add(trustRetry-trustTTL), err
 		if c.html != nil {
-			s.log.ErrorContext(r.Context(), "trust page not rendered again; serving the previous one", "err", err)
-			page, doc, err = c.html, c.json, nil
+			break
 		}
+		c.mu.Unlock()
+		select {
+		case <-done:
+			c.mu.Lock()
+		case <-r.Context().Done():
+			c.mu.Lock()
+			return nil, nil, r.Context().Err()
+		}
+	}
+	if c.html == nil {
+		return nil, nil, c.err
+	}
+	return c.html, c.json, nil
+}
+
+// renderTrustAgain renders the page into c. The caller holds c.mu, which is free during the rendering.
+func (s *Server) renderTrustAgain(r *http.Request, c *trustCache) {
+	done, resets := make(chan struct{}), c.resets
+	c.rendering = done
+	c.mu.Unlock()
+	var page, doc []byte
+	err := errors.New("the rendering did not end")
+	defer func() { // also after a panic: others may be waiting
+		c.mu.Lock()
+		c.rendering = nil
+		if c.err = err; err == nil {
+			c.html, c.json = page, doc
+		} else if c.html != nil {
+			s.log.ErrorContext(r.Context(), "trust page not rendered again; serving the previous one", "err", err)
+		}
+		if c.resets == resets { // else the page may lack what changed, and the next visitor renders it again
+			if c.at = time.Now(); err != nil {
+				c.at = c.at.Add(trustRetry - trustTTL)
+			}
+		}
+		close(done)
 	}()
+	page, doc, err = s.trustDocuments(r)
+}
+
+// trustDocuments makes the page and its JSON from the installation's state now.
+func (s *Server) trustDocuments(r *http.Request) (page, doc []byte, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), trustTimeout)
 	defer cancel()
 	rep, err := s.report(ctx)
@@ -115,8 +156,7 @@ func (s *Server) renderTrust(r *http.Request) (page, doc []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	c.html, c.json, c.at, c.err = b.Bytes(), append(j, '\n'), time.Now(), nil
-	return c.html, c.json, nil
+	return b.Bytes(), append(j, '\n'), nil
 }
 
 func (s *Server) trustPage(asJSON bool) http.HandlerFunc {

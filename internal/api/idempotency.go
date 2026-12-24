@@ -18,24 +18,44 @@ import (
 	"github.com/marunsct/Platform/internal/store"
 )
 
-// recorder keeps a copy of the response so it can be stored for replays.
+// maxReplay is the largest response kept for replays.
+const maxReplay = 1 << 20
+
+// recorder keeps a copy of the response so it can be stored for replays, unless it is one that is never stored.
 type recorder struct {
 	http.ResponseWriter
 	status int
 	body   bytes.Buffer
+	// withheld: the response is marked no-store or is over maxReplay, so no copy of it is kept
+	withheld bool
 }
 
 func (r *recorder) WriteHeader(code int) {
 	r.status = code
+	r.withheld = r.withheld || strings.Contains(r.Header().Get("Cache-Control"), "no-store")
 	r.ResponseWriter.WriteHeader(code)
 }
 
 func (r *recorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
-		r.status = http.StatusOK
+		r.WriteHeader(http.StatusOK)
 	}
-	r.body.Write(b)
+	if !r.withheld && r.body.Len()+len(b) > maxReplay {
+		r.withheld, r.body = true, bytes.Buffer{}
+	}
+	if !r.withheld {
+		r.body.Write(b)
+	}
 	return r.ResponseWriter.Write(b)
+}
+
+// temporary says whether the response asks for the same request again later: it is not the request's outcome.
+func (r *recorder) temporary() bool {
+	switch r.status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return r.status >= 400 && r.Header().Get("Retry-After") != ""
 }
 
 // keyOwner is whose idempotency keys a caller uses. A token that names an actor or a tenant has keys of its own for
@@ -87,10 +107,11 @@ func keepKey(ctx context.Context, write func(context.Context) error) (err error)
 
 // idempotent makes a POST with an Idempotency-Key safe to retry (technical specification §2): the first request
 // runs, its response is stored for 24 hours, and a retry with the same key and body gets the same response
-// (`Idempotency-Replayed: true`) without running again. A server error releases the key so the retry runs.
+// (`Idempotency-Replayed: true`) without running again. A server error, and a refusal that asks to
+// try again later (recorder.temporary), release the key so the retry runs.
 //
 // A response sent with `Cache-Control: no-store` holds a one-time secret: it is never stored, and a retry gets 409
-// `idempotency-not-replayable`. A first attempt that ended without recording a response (the process stopped, or the
+// `idempotency-not-replayable`, as it does when the response was larger than maxReplay. A first attempt that ended without recording a response (the process stopped, or the
 // database refused every try) answers 409 `idempotency-in-flight` with Retry-After while its lease lasts and 409
 // `idempotency-unknown` after it; it never runs again under the same key. Keys belong to the caller (keyOwner), so replaying before the handler's tenant checks
 // only ever returns a caller its own response.
@@ -106,9 +127,9 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 			problem(w, http.StatusBadRequest, "bad-request", "Idempotency-Key is longer than 255 characters")
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit(r)))
 		if err != nil {
-			problem(w, http.StatusRequestEntityTooLarge, "too-large", "request body over 1 MB")
+			bodyRefused(w, err)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -142,7 +163,7 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 			return
 		case stored != nil && stored.Withheld:
 			problemWith(w, http.StatusConflict, "idempotency-not-replayable", "this request already ran; its response "+
-				"held a one-time secret and was not kept. Check what it made, and rotate or recreate it with a new "+
+				"held a one-time secret, or was too large, and was not kept. Check what it made, and rotate or recreate it with a new "+
 				"Idempotency-Key if the secret was lost", map[string]any{"original_status": stored.Status})
 			return
 		case stored != nil:
@@ -172,13 +193,13 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(rec, r)
 		returned = true
-		if rec.status >= 500 || rec.status == 0 {
+		if rec.status >= 500 || rec.status == 0 || rec.temporary() {
 			release()
 			return
 		}
 		response := store.StoredResponse{Status: rec.status, Body: rec.body.Bytes(),
 			ContentType: rec.Header().Get("Content-Type"),
-			Withheld:    strings.Contains(rec.Header().Get("Cache-Control"), "no-store")}
+			Withheld:    rec.withheld}
 		if err := keepKey(ctx, func(ctx context.Context) error {
 			return s.store.CompleteIdempotencyKey(ctx, principal, key, response)
 		}); err != nil {

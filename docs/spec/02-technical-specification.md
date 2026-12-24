@@ -51,6 +51,8 @@ interface until TS17).
   secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data
   keys, placement credentials) and is **never stored**: the retry answers 409 `idempotency-not-replayable` with
   `original_status` and does not run again. A handler that returns a secret must set that header.
+  A response over 1 MiB is not stored either, with the same answer to a retry. A refusal that asks for the request
+  again (408, 425, 429, or any 4xx with `Retry-After`) and a server error release the key: the retry runs.
   A first attempt that recorded no response (the process stopped mid-request, or the response could not be stored
   after several tries) is taken as running for a lease: 2 minutes, or, on a route whose request deadline is longer,
   that deadline plus a minute. Meanwhile a retry gets 409 `idempotency-in-flight` with `Retry-After`; after it, 409
@@ -63,12 +65,17 @@ interface until TS17).
   `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads and app
   snapshots), and their response may be written until 30 seconds after that, in place of the server's 30 second write
   timeout. The streamed audit export has none.
+- Request bodies: one JSON value of at most 1 MiB (the user import: 8 MiB). A larger one answers 413 `too-large` with
+  the limit, and anything but white space after the value 400 `bad-request`.
 - Database limits: every transaction of maturad sets `statement_timeout` and `lock_timeout` for itself
   (`MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT`), in the statement that sets the `matura.*` settings.
   Background loops, tenant exports, `keys:rewrap` and the calls with 10 minutes may run a statement for 10 minutes (or
   the configured time, if longer); lock waits keep the same limit, except the wait for the advisory lock under which an
   app's Keycloak client is kept, which ends after 2 minutes. Reaching a limit (SQLSTATE `57014` or `55P03`) answers 503
-  `timeout`. Migrations and leader lock connections are not affected.
+  `timeout`. Migrations and leader lock connections are not affected. A transaction that Postgres ends because of
+  another one (a deadlock or a serialization failure, `40P01` or `40001`) answers 503 `busy` with `Retry-After: 1`. A
+  transaction that writes an organisation's audit chain and the installation's locks the organisation's first and the
+  installation's last (§13).
 
 ## 3. Control-plane schema
 
@@ -2132,11 +2139,14 @@ under `/scim/v2`) with `Retry-After` in seconds.
 
 | Setting | Default | Counts |
 |---|---|---|
-| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover`, `GET /invitations/preview` and `GET /v1/launch` together, per client address |
+| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover`, `GET /invitations/preview`, `GET /signup/preview`, `GET /v1/launch`, `GET /trust`, `GET /trust.json` and the Portal API's CORS preflights together, per client address |
 | `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic), SCIM and `/internal/v1` credentials, per client address and kind. While an address has none left, an app or SCIM credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count. The right internal token is always served; a wrong one then answers 429 instead of 401 |
 | `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
 | `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
 | `MATURA_RATE_LIMIT_USER` | `50:200` | all `/v1` and `/admin/v1` requests with a verified bearer token, per principal: the user in `sub`, or the agent in `act.sub` for a delegated token (one budget for all the people it acts for) |
+
+A sign-up link takes `max_uses` people an hour on each replica, or 30 if that is more (`joins_per_hour` in the API);
+each person counts once, and may use it 10 more times within the hour.
 
 The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
 that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
@@ -2530,7 +2540,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 - A record the API also returns has the same JSON (`TestTenantExport`, `TestTenantExportSections` compare them),
   without what the API adds for its screens: the tenant's `access`; a grant's `created_at`, `sources` and
   `earlier_rule`; and what is made from the installation's addresses (a domain's DNS record, the connection's
-  `idp_hint`, redirect and metadata addresses, a sign-up link's `url`).
+  `idp_hint`, redirect and metadata addresses, a sign-up link's `url` and `joins_per_hour`).
 - Erased people appear under their pseudonym (§14.3): in audit events, in invitations, and in `scim_users` and
   `scim_groups`, where nothing else the directory sent about them is exported.
 - **Never in it:** secrets and their hashes (database credentials, invitation tokens, sign-up codes, the identity

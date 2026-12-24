@@ -665,6 +665,25 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
+  installation's (agents, SCIM users, manifests) lock them in one order, as do an owner invitation sent again and its
+  acceptance. If the database still ends a change because of another one, the answer is 503 `busy` with
+  `Retry-After: 1`, not 500.
+- **Two requests to connect single sign-on at once** leave one working connection: the second answers 409. An identity
+  provider left at Keycloak by a request that did not finish does not stop the next one.
+- **`Idempotency-Key`:** after a 408, 425 or 429, or a refusal with `Retry-After`, the retry runs, where it got the
+  stored refusal for 24 hours. A response over 1 MiB is not kept for replays; its retry answers 409
+  `idempotency-not-replayable`.
+- **Sign-up links take everyone they are for.** A link takes as many people an hour as it has uses (at least 30; before,
+  30 for every link), a person's repeated calls count against that person only, and `GET …/signup-links` returns
+  `joins_per_hour`.
+- **Request bodies:** one over the limit answers 413 `too-large` with the limit, not 400; data after the JSON value is
+  400; the user import takes 8 MiB.
+- A failed domain check says "no such name", "timed out" or "the resolver did not answer"; the resolver's own words are
+  in maturad's log.
+- SCIM answers 503 with `Retry-After`, not 500, when a request runs out of time.
+- `/trust` and the Portal API's preflights answer from what they last read while one request reads the database again,
+  and count against `MATURA_RATE_LIMIT_PUBLIC`.
 - Invitation emails name the product set in `MATURA_PRODUCT_NAME`, as the trust page does.
 - **Mail outlives an outage of the mail server.** While the server cannot be reached or refuses maturad itself, messages
   wait with their text and use up no attempt, for up to 72 hours (`MATURA_MAIL_GIVE_UP`). A message refused for good
