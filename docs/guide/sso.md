@@ -210,7 +210,8 @@ password grant of the realm's client `admin-cli`, so that people sign in through
 ## 7. Change the connection
 
 When your identity provider's settings change (an expired or rotated OIDC client secret, a new discovery URL, a new
-SAML metadata address), owners send the new settings with `PUT`; the protocol stays the same:
+SAML metadata address), owners click **Edit** on the connection in the portal, or send the new settings with `PUT`; the protocol stays
+the same:
 
 ```sh
 curl -X PUT "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

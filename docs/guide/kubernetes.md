@@ -648,6 +648,8 @@ operator who lost every factor uses a recovery code; without one, a Keycloak adm
 the routes of the scopes it was given, lives at most 90 days (the default), and stops at once when revoked. A leaked
 CI variable is then that job's few routes until the token is revoked, not an operator.
 
+In the portal: **Installation** → **Operator tokens** → **New token**. The token is shown once. Or by the API:
+
 ```sh
 # as an operator, with your own access token (signed in with the second factor) in $OP_ACCESS_TOKEN
 curl -fsS -X POST "$MATURA_URL/admin/v1/operator-tokens" -H "Authorization: Bearer $OP_ACCESS_TOKEN" \

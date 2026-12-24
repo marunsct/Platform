@@ -11,6 +11,13 @@ import (
 // A tenant an operator creates for a customer (spec §5.3): it has no member until the invited owner accepts. The
 // operator never joins it.
 
+// createdTenant is a tenant just made, with the link of its owner's invitation when it awaits one: without a mail
+// server the operator passes the link on. The link is not stored.
+type createdTenant struct {
+	store.Tenant
+	AcceptURL string `json:"accept_url,omitempty"`
+}
+
 // createTenantAwaitingOwner is POST /v1/tenants with owner_email (operators; the caller checks).
 func (s *Server) createTenantAwaitingOwner(w http.ResponseWriter, r *http.Request, in store.NewTenant, email string) {
 	token, err := newInvitationToken()
@@ -25,7 +32,8 @@ func (s *Server) createTenantAwaitingOwner(w http.ResponseWriter, r *http.Reques
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, t)
+	w.Header().Set("Cache-Control", "no-store") // the link is a secret
+	writeJSON(w, http.StatusCreated, createdTenant{t, s.acceptLink(token)})
 }
 
 // composeOwner writes the owner invitation, in the same words as any invitation.

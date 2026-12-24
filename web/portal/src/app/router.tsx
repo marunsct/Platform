@@ -175,6 +175,12 @@ const operatorAssistant = createRoute({
   component: lazyRouteComponent(operatorPages, "AssistantAdminPage"),
   loader: operatorPage("assistant"),
 });
+const operatorTokens = createRoute({
+  getParentRoute: () => operator,
+  path: "/tokens",
+  component: lazyRouteComponent(() => import("../operator/OperatorTokens"), "OperatorTokensPage"),
+  loader: operatorPage("tokens"),
+});
 const operatorAudit = createRoute({
   getParentRoute: () => operator,
   path: "/audit",
@@ -183,7 +189,7 @@ const operatorAudit = createRoute({
   validateSearch: strings("actor", "action", "from", "to", "via"),
 });
 
-const operatorRoutes = operator.addChildren([operatorAudit, dashboard, operatorTenants, operatorTenant, operatorDeletions, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans, operatorServices, operatorAssistant]);
+const operatorRoutes = operator.addChildren([operatorAudit, dashboard, operatorTenants, operatorTenant, operatorDeletions, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans, operatorServices, operatorAssistant, operatorTokens]);
 const routeTree = root.addChildren([
   home,
   organisations,

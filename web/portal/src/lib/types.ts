@@ -528,6 +528,8 @@ export interface SSOConnection {
   updated_at: string;
   /** Addresses in the verified domains can sign in only through this connection. */
   sso_only: boolean;
+  /** Whether signing in through it makes a person a member. */
+  jit_provisioning: "on" | "off";
   idp_hint: string;
   redirect_uri: string;
   entity_id?: string;
@@ -574,6 +576,7 @@ export interface Limits {
   max_members?: number; // missing or negative: no limit
   max_workspaces?: number;
   max_agents?: number;
+  max_invitations_per_day?: number; // missing: the installation's
   apps?: string[]; // missing or containing "*": every app
   features?: Record<string, boolean>;
 }
