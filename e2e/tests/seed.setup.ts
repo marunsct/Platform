@@ -17,7 +17,8 @@ async function firstSignIn(browser: Browser, role: Role, email: string): Promise
   await signIn(page, email);
   // the shipped realm asks an operator for a second factor (plan 23, D4); nobody else is asked
   if (role === "operator") await enrolSecondFactor(page);
-  await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible();
+  // the first sign-in of a stack that has just started
+  await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("verified", { exact: true })).toBeVisible(); // maturad has made the account
   const { access_token } = await token;
   const { acr } = JSON.parse(Buffer.from(access_token.split(".")[1], "base64url").toString());
