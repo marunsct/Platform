@@ -1,5 +1,10 @@
 # 24 — Data-service tenancy: linking Postgres, Valkey, Celery and other services to an app
 
+> **Built and merged on 2026-11-27.** Sections 1 to 3 describe the state before that work. What is built now:
+> [specification §7.9](../spec/02-technical-specification.md#79-services-bindings-and-drivers) and
+> [designing apps §7.3](../guide/designing-apps-for-matura.md#73-storage-modes). Of decision D7 the API answer is
+> built; writing credentials as files (`matura bind`, §4.5) comes after 1.0.
+
 Research and plan of 2026-11-26 on branch `launch-readiness` (commit `769065c`). Nothing was changed in code.
 
 The request: "where for example postgres db is used in app i want the db to be part of the matura and the platform
@@ -435,7 +440,8 @@ with its acceptance test. Every item updates spec 02, the OpenAPI file and the c
 
 Phase A is about 9 sessions, phase B about 11.
 
-**Status 2026-11-27:** everything planned before 1.0 is built and merged (A1 to A10, B1 to B11, and `TenantSync`).
+**Status 2026-11-27:** everything planned before 1.0 is built and merged (A1 to A10, B1 to B11, and
+`TenantSync`), except the files of decision D7, which come after 1.0.
 
 ## 7. Decisions for the owner
 
@@ -449,7 +455,7 @@ Phase A is about 9 sessions, phase B about 11.
 | D4 | First Celery broker | **Valkey**, because its driver is built in phase B. RabbitMQ in C1 for those who want stronger delivery and priorities. |
 | D5 | Accept that the shared rung for cache and jobs is enforced by the SDK, not the engine | **Yes**, stated plainly in the guide, with the `tenant` mode and dedicated instances for tenants that need engine enforcement. |
 | D6 | Names: keep `placement` and `tenancy`, or move to `binding` and `services` | **Add** `services` and `bindings`; keep the old names as aliases through 1.x. |
-| D7 | Credential format | **Service Binding Specification key names**, in the API answer and as files. |
+| D7 | Credential format | **Service Binding Specification key names**, in the API answer and as files. *Built: the API answer; files after 1.0.* |
 | D8 | Rotation at 1.0 | **In place with SDK retry** (A9). Dynamic credentials with OpenBao after 1.0. |
 | D9 | Postgres versions for registered servers | **15 and newer**; test 16 and 18 in CI; add 19 when it has a few minor releases. |
 | D10 | Moves between modes | **After 1.0.** Until then say clearly that a tenant's mode is fixed when it enables the app and a plan change does not move data. |

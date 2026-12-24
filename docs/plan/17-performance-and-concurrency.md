@@ -1,5 +1,11 @@
 # 17 — Performance and concurrency
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+> **The figures here are design targets, several for components that are not built. For capacity, availability and
+> recovery use only [the sizing guide](../guide/sizing.md)** and [the backup guide](../guide/backup.md).
+
 *2026-10-11 · distilled from [research/performance.md](../research/performance.md), which has the numbers, sources and
 reasoning. Where docs 02 and 08 disagree with this document, this one wins. Figures marked [est] are targets to be
 replaced by measured values in sprint TS21 (doc 13).*

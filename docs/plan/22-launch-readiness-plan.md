@@ -1,7 +1,7 @@
 # 22. Launch-readiness review and improvement plan
 
-*Written 2026-11-26 from an end-to-end review of branch `launch-readiness`. Nothing in this plan is built yet. Each
-work item is written so that a development session can pick it up without the review conversation.*
+*Written 2026-11-26 from an end-to-end review of branch `launch-readiness`. Sections 1 to 8
+describe the state at that review. Status: see [section 10](#10-status).*
 
 ## 1. Verdict
 
@@ -64,18 +64,9 @@ the store through HTTP, so the store figure understates real coverage.)
 
 ### 2.4 Building and testing without a local Go
 
-The review machine has Docker, Node, `uv` and `helm` but no Go, `psql` or Maven, so `make test` does not work there.
-This does:
-
-```sh
-docker network create matura-review
-docker run -d --name matura-review-pg --network matura-review -e POSTGRES_PASSWORD=postgres postgres:16 -c max_connections=300
-docker run --rm --network matura-review -v "$PWD":/src -w /src \
-  -v matura-review-gocache:/gocache -v matura-review-gomod:/gomod \
-  -e GOCACHE=/gocache -e GOMODCACHE=/gomod -e GOFLAGS=-buildvcs=false \
-  -e MATURA_TEST_DATABASE_URL='postgres://postgres:postgres@matura-review-pg:5432/postgres?sslmode=disable' \
-  golang:1.24 go test -count=1 -race ./...
-```
+`make test` starts a throwaway Postgres (`scripts/test-postgres.sh`, in Docker) and runs every Go test. It needs the
+Go release that `go.mod` names. Without a local Go, run the same tests in the image `golang:<that release>`, with
+`MATURA_TEST_DATABASE_URL` pointing at a Postgres superuser.
 
 Do not run `npm run build` in `web/portal` while Go tests are running: the build rewrites `internal/portal/dist`,
 which the Go build embeds.
@@ -255,7 +246,7 @@ Rules for the development sessions:
 | Step | Status |
 |---|---|
 | 1: T1, T2, T3 | done 2026-11-26 (Go 1.27.4, the newest release; 1.25 is also out of support since 1.27 shipped) |
-| 1: B1 | waiting for the owner: needs push access |
+| 1: B1 | done |
 | 2 to 6: S1 to S16, R1 to R15, K1 to K6, P1 to P5, D2 to D6 | built and merged into `launch-readiness` 2026-11-26 |
 | 7: C3, C4, image pinning from C5 | done |
 | 8: V1; 1: T4; 6: P6; 7: C1, C6, rest of C5; 8: V2 and the mock SAML provider | done and merged |
@@ -266,7 +257,8 @@ Rules for the development sessions:
 | 8: V3 to V7 | need the owner: live provider accounts, a cluster, load and recovery environments, a penetration tester |
 
 `scripts/e2e.sh` passed on the merged tree on 2026-11-26: 22 browser tests, onboarding, identity (including SSO-only,
-step-up, recovery codes and SAML), the Python SDK script and 22 conformance checks. CI has never run on GitHub.
+step-up, recovery codes and SAML), the Python SDK script and 22 conformance checks. CI runs on GitHub since
+December 2026.
 
 Found while building and fixed: ID tokens accepted by `maturad` (F1); role renames leaving old names in app tables,
 SCIM mappings, invitations and OpenFGA, and a deadlock in the fix (F2, F6 to F8); the invitation accept URL not
@@ -281,24 +273,60 @@ Decided by the owner and done afterwards:
   signed in as an owner who had a second factor). Only owners now create, change and delete the connection.
 - A deactivated owner still counts as owner, so a tenant whose only owner left is recovered by reactivating them.
 - The four live Keycloak tests (`TestAgainstKeycloak`, `TestRealmExportImports`, `TestAgentsAgainstKeycloak` and
-  `TestSCIMAgainstKeycloak`) are updated and pass against Keycloak 26.8.2. CI does not run them.
+  `TestSCIMAgainstKeycloak`) are updated and run in CI (job `keycloak-live`).
 
 Open:
 
 - Whoever runs a tenant's identity provider (the owners choose it; often a company IT administrator runs it) can sign
   in as any account whose address is in a verified domain, without a second factor Keycloak holds, including an account
-  that also belongs to other tenants or is an operator's. Consider asking for that factor after single sign-on.
-- The portal has no switch for SSO-only. Existing realms do not receive the new sign-in flows (manual steps in the
-  guide, untested). Every active owner is a break-glass account. Keycloak issues 12 recovery codes; plan 03 says 10.
+  that also belongs to other tenants; an operator's account is excepted. Consider asking for that factor after single
+  sign-on.
+- Existing realms receive new sign-in flows only when `keycloak/update_realm.py` is run. Every active owner is a
+  break-glass account. Keycloak issues 12 recovery codes; plan 03 says 10.
 - Moving between key-management keys is tested against fakes only; an Azure key URL without a version is expected to
   stop opening old secrets (V3).
-- `SECURITY.md` needs a contact address and support period, and `NOTICE` a copyright holder.
+- `SECURITY.md` needs a contact address, and `NOTICE` a copyright holder.
 - User import still links accounts by unverified email; account erasure still matches on unverified email.
 - BYOK stays preview: a tenant can still name any cloud key the installation's identity can use.
-- Keycloak fetches SSO metadata itself, so its egress must be restricted. The realm's SMTP has no authentication or
-  StartTLS settings.
+- Keycloak fetches SSO metadata itself, so its egress must be restricted.
 - No cluster run yet: Helm hooks, `preStop`, upgrades and rolling restarts are unproven (V4).
 - Data made stale by role renames before F2 is not repaired.
+
+### Not in 1.0
+
+What earlier plans or the specification describe and this release does not have. "After 1.0" means wanted, without a
+date; "dropped" means not planned.
+
+| Not built | Described in | When |
+|---|---|---|
+| `matura-gateway`, `matura-sync` and SDK set-up from the environment (`from_env()`) | [ADR 0013](../adr/0013-matura-gateway.md), [plug-and-play](../review/2026-12-02-plug-and-play.md) | after 1.0 * |
+| Backup of apps' databases and files, restoring one tenant, immutable copies | doc 16 §3 | after 1.0 * |
+| Data residency: choosing a server by region. An instance's region is a label | doc 16 §3, doc 04 | after 1.0 * |
+| API keys and API tokens for tenant owners; agents' client credentials exist | doc 16 §3, doc 03 | after 1.0 * |
+| A route for apps to write their own events to the tenant's audit log | doc 16 §6 | after 1.0 * |
+| Audit destinations other than a webhook (S3, Splunk, Sentinel, Datadog, syslog), OCSF | doc 19 change 3 | after 1.0 * |
+| Any language but English in the portal; right-to-left layout | doc 18 decision 14 | after 1.0 * |
+| Moving a tenant between storage modes or servers | DP-8, doc 24 D10 | after 1.0 |
+| App credentials as files (Service Binding) | doc 24 D7 | after 1.0 |
+| Roles a tenant makes itself | RL-7 | after 1.0 |
+| Components to embed in an app (`@matura/react`, `@matura/elements`) | CO-4, doc 18 decision 11 | after 1.0 |
+| Java and .NET SDKs; Node and Java sample apps; recipes per framework | IN-1, IN-5, doc 20 TS7e | after 1.0 |
+| MCP Client ID Metadata Documents | doc 19 change 2 | after 1.0 |
+| `matura check` on an app's repository, and fixes as pull requests | doc 16 §4, doc 19 change 6 | after 1.0 |
+| Policy templates for information security and data retention; organisational controls of ISO 42001 and the EU AI Act; MFA coverage measured from Keycloak | doc 16 §4 | after 1.0 |
+| A request limit per tenant (limits are per address, person, app and SCIM token) | backend review, capability 11 | after 1.0 |
+| TLS on maturad's own listeners; a FIPS build | capability 6 | after 1.0 |
+| `traceparent` passed on to other services | capability 10 | after 1.0 |
+| A support bundle | capability 14 | after 1.0 |
+| Several identity providers for one tenant; sign-out started by a tenant's provider | capability 5 | after 1.0 |
+| `security.txt` and a bug bounty | doc 19 change 14 | after 1.0 |
+| Live tail of the audit log and server-sent cache messages | doc 18 decisions 7 and 10 | after 1.0 |
+| Storybook, Lighthouse, Web Vitals and size-limit gates | doc 18 decision 16 | after 1.0 |
+| Charts in the portal | doc 18 decision 8 | dropped * |
+| ClickHouse for audit and metering | doc 19 change 11 | dropped * |
+| App hosting, a Kubernetes operator, NATS, Temporal | docs 02 and 06 | dropped |
+
+\* A default: the owner has still to confirm it.
 
 ## 11. Sources for the version findings
 

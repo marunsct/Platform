@@ -1,5 +1,9 @@
 # 06 — Hosting apps on Matura
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 > **Scope (2026-10-11, doc 16):** Matura does not host apps. Read this document as *integrating* an app: the
 > manifest's auth, roles, tenancy, events and entitlements sections, the "what every app gets" list and the AgentCanvas
 > table apply. The `hosting` section of the manifest and §2–4 (deploying, marketplace) are dropped from the plan.

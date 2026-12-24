@@ -1,5 +1,9 @@
 # 01 — Open-source landscape
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 Licences as reported in October 2026. Several projects changed licence in 2021–2025, so sprint P0 re-checks every
 `LICENSE` file and records it in `deps/licences.yaml`, and CI fails on a disallowed licence (doc 12). Legend:
 **Adopt** = required component, **Option** = supported alternative, **Avoid** = not open source or a poor fit.
