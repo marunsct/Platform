@@ -44,7 +44,7 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
       <QueryView query={invitation} rows={1}>
         {(inv) => (
           <Card className="flex flex-wrap items-center gap-3 p-4">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-56">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium break-all text-fg">{inv.email}</span>
                 <StatusBadge kind="invitation" status={inv.state} />

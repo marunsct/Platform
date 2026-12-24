@@ -40,6 +40,7 @@ roles they are given.
 - [How to answer a support request](#how-to-answer-a-support-request)
 - [How to turn the assistant on or off](#how-to-turn-the-assistant-on-or-off)
 - [How to delete or restore your organisation](#how-to-delete-or-restore-your-organisation)
+- [Exports, audit retention and key renewal through the API](api-tasks.md)
 
 ## How to invite people
 
@@ -60,7 +61,9 @@ collections it names when they accept.
 
 - An owner needs nothing: owners hold every app's owner role. An admin is invited with no app roles unless you choose
   some.
-- A CSV upload of invitations takes a `collections` column: collection names separated by `;`.
+- **Several people at once:** type or paste their addresses into **Email**, separated by commas, spaces or new lines
+  (up to 500). All get the same roles and collections. You then see who was invited, each with a link, and who was not
+  and why.
 
 - **Send again:** click **Resend**. This makes a new link.
 - **Withdraw:** click **Revoke** and confirm.
@@ -142,7 +145,7 @@ Verify your domain, or ask the operator.
 ## How to review who has access
 
 An **access review** is a list of who holds which role, which you mark keep or revoke. The portal has no page for it
-yet: it is done through the API ([how](../guide/readiness.md#tenant-access-review)).
+yet: it is done [through the API](api-tasks.md#how-to-run-an-access-review).
 
 - Nobody decides about their own access.
 - Only an owner decides whether someone stays an owner. An owner nobody decided about is always kept.
@@ -384,8 +387,13 @@ Okta or Microsoft Entra ID).
    fields your identity provider gave you, and click **Connect**.
 5. Copy the shown addresses (such as the **Redirect URI**) into your identity provider.
 6. Test by signing in through it.
-7. Optional, owners only: in **Settings**, tick **Require single sign-on**. Owners keep a password or passkey sign-in,
+7. Optional, owners only: turn **Create accounts at first sign-in** off if only people you invited, or your directory
+   added, should get in.
+8. Optional, owners only: in **Settings**, tick **Require single sign-on**. Owners keep a password or passkey sign-in,
    with a second factor, in case SSO breaks. Make sure an owner has set one up first.
+
+**When the client secret expires or an address changes**, an owner clicks **Edit** on the connection. Leave the secret
+empty to keep it. People stay connected to their accounts.
 
 Only connect an identity provider whose administrators you trust like owners: it can sign in as your people.
 
@@ -442,16 +450,15 @@ Your organisation's own export lists where each app keeps your data. For an app 
 your rows, you can also download the data itself: one file per table and a `manifest.json` that lists, for each file,
 how many rows it holds and a SHA-256 you can check. Only owners can do this.
 
-1. Ask: `POST /v1/tenants/{tid}/apps/{app}/data-export` (the portal has no button for it yet). The answer is a
-   zip, or a short JSON answer when the app holds no rows for your organisation.
+1. Open **App access**, open the app, and click **Download this data** under **What … holds and who deletes it**. You
+   get a zip, or are told that the app holds nothing of your organisation.
 2. Open `manifest.json` first. It says which tables are in the zip, how many rows each has, and which tables or
    columns were left out and why.
 
 What you will not find: other organisations' rows (never read), columns the app marks secret (an encrypted key, a token's
-hash), and files the app keeps outside its database. If the app has an export of its own, the answer is its address
-instead: use it. If the answer says exporting is not set up, that the
-map waits for approval, or that the data could not be shown to be readable, ask your installation's operator: nothing was
-exported. A very large export (over 64 MiB) is refused; the operator can make it from the command line. Every export is recorded in your audit log
+hash), and files the app keeps outside its database. If the app has an export of its own, you get a link to it
+instead. If you are told that downloading is not set up, that an operator has to approve the data map, or that Matura
+could not prove it can read your rows, ask your installation's operator: nothing was downloaded. A very large export (over 64 MiB) is refused; the operator can make it from the command line. Every export is recorded in your audit log
 (`app.data.exported`), with the tables and numbers of rows, never a row.
 
 ## How to answer a support request

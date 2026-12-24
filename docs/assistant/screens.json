@@ -31,7 +31,7 @@
       "who": ["anyone signed in"],
       "can": [
         "see your profile as Matura knows it and open the identity provider to edit it (password, second factor, passkeys)",
-        "see the organisations you belong to and open one"
+        "see the organisations you belong to and open one", "download what Matura holds about you", "delete your account, unless you are the last owner of an organisation"
       ],
       "doc": "user-guide/members.md#how-to-look-after-your-account",
       "suggestions": ["How do I set up a second factor?", "How do I sign out everywhere?", "What does Matura keep about me?"]
@@ -101,7 +101,7 @@
       "area": "organisation",
       "who": ["admin", "owner"],
       "can": [
-        "invite by email with an organisation role and a role in each enabled app",
+        "invite one person, or up to 500 at once, by email with an organisation role and a role in each enabled app",
         "resend an invitation, which makes a new link; revoke an invitation",
         "see each invitation's state: pending, accepted, revoked, expired",
         "only owners invite an owner or change an owner's invitation"
@@ -119,7 +119,7 @@
         "owners and admins enable or disable apps",
         "owners and admins grant a member an app role for the whole organisation or one workspace, and revoke it",
         "owners and admins see each app's services (database, cache, queue) with their state, mode and place",
-        "owners and admins see what each app holds of the organisation's data, who deletes it, whether Matura counts afterwards and what stays outside",
+        "owners and admins see what each app holds of the organisation's data, who deletes it, whether Matura counts afterwards and what stays outside", "owners download the organisation's data in an app, where an operator set that up",
         "owners and admins see how each app keeps organisations apart: its isolation level, the date of the evidence, what fell back and what the level does not cover",
         "owners and admins see how the app says it joins Matura (gateway, standard sign-in, people directory, separate storage) and, for the first three, that it is protected at the door only"
       ],
@@ -220,7 +220,7 @@
       "can": [
         "owners and admins add and verify email domains (a TXT record to copy)",
         "only owners remove a verified domain",
-        "only owners connect an OIDC or SAML identity provider and disconnect it; admins see the connection",
+        "only owners connect an OIDC or SAML identity provider, edit it (a new client secret), choose whether first sign-ins create accounts, and disconnect it; admins see the connection",
         "copy the redirect URI, entity ID and metadata for the identity provider's administrator"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-set-up-single-sign-on",
