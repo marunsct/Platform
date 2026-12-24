@@ -7,7 +7,7 @@ import base64
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -17,6 +17,7 @@ import httpx
 from .contract import PRUNE_BATCH, Contract, InvalidEvent, _maybe, listed_in
 from .entitlements import Quota, TenantEntitlements, Usage, usage_body, usage_results
 from .errors import DEFAULT_RETRIES, MaturaAPIError, send, send_sync
+from .placements import RoutingError
 
 log = logging.getLogger("matura")
 
@@ -28,6 +29,8 @@ PRUNE_BATCHES = 10
 
 #: The page size :meth:`MaturaAPI.snapshot_pages` asks for.
 SNAPSHOT_PAGE = 1000
+#: The most users one call of the snapshot endpoint names.
+SNAPSHOT_USERS_CAP = 100
 
 
 class CursorExpired(Exception):
@@ -150,6 +153,22 @@ class MaturaAPI:
             if following == page:
                 raise RuntimeError(f"matura: the snapshot of {tenant or 'the index'} does not move on from {page}")
             page = following
+
+    async def snapshot_users(self, tenant: str, users: Iterable[str]) -> list[dict[str, Any]]:
+        """The user rows, as a snapshot carries them, of those of these users who are members of the tenant, in calls of
+        at most 100 ids. Users who are not members are left out. A maturad that does not know the call yet answers with
+        the whole snapshot, which is then read a page at a time when it is large."""
+        wanted = _Wanted(tenant, users)
+        try:
+            for params in wanted.calls():
+                wanted.take(await self._get(f"/v1/apps/{_seg(self.app)}/snapshot", params))
+        except MaturaAPIError as exc:
+            if exc.problem != "too-many-rows":
+                raise
+            async for page in self.snapshot_pages(tenant):
+                if wanted.take(page):
+                    break
+        return wanted.found
 
     async def index(self, *, limit: int = SNAPSHOT_PAGE) -> dict[str, Any]:
         """The whole index, its pages put together: the first page's ``cursor``, ``as_of_version`` and ``roles``, and
@@ -368,6 +387,20 @@ class SyncMaturaAPI:
                 raise RuntimeError(f"matura: the snapshot of {tenant or 'the index'} does not move on from {page}")
             page = following
 
+    def snapshot_users(self, tenant: str, users: Iterable[str]) -> list[dict[str, Any]]:
+        """:meth:`MaturaAPI.snapshot_users`."""
+        wanted = _Wanted(tenant, users)
+        try:
+            for params in wanted.calls():
+                wanted.take(self._send("GET", f"/v1/apps/{_seg(self.app)}/snapshot", params=params))
+        except MaturaAPIError as exc:
+            if exc.problem != "too-many-rows":
+                raise
+            for page in self.snapshot_pages(tenant):
+                if wanted.take(page):
+                    break
+        return wanted.found
+
     def index(self, *, limit: int = SNAPSHOT_PAGE) -> dict[str, Any]:
         """:meth:`MaturaAPI.index`."""
         return _merge_index(list(self.snapshot_pages(limit=limit)))
@@ -472,6 +505,31 @@ def _snapshot_params(tenant: str | None, limit: int | None, page: str | None) ->
     if page:
         params["page"] = page
     return params or None
+
+
+class _Wanted:
+    """The users :meth:`MaturaAPI.snapshot_users` asks for, and those found."""
+
+    def __init__(self, tenant: str, users: Iterable[str]):
+        self.tenant = _tenant(tenant)
+        self.users = [str(u) for u in users]
+        self.missing = {u.lower() for u in self.users}
+        self.found: list[dict[str, Any]] = []
+
+    def calls(self) -> Iterator[dict[str, Any]]:
+        for at in range(0, len(self.users), SNAPSHOT_USERS_CAP):
+            yield {"tenant": self.tenant, "users": ",".join(self.users[at:at + SNAPSHOT_USERS_CAP])}
+
+    def take(self, snap: dict[str, Any]) -> bool:
+        """Keep the rows asked for; whether none is missing any more."""
+        if str((snap.get("tenant") or {}).get("id")).lower() != str(self.tenant).lower():
+            raise RoutingError(f"maturad answered with another tenant's users when asked for {self.tenant}")
+        for row in snap.get("users") or []:
+            user = str(row.get("id")).lower()
+            if user in self.missing:
+                self.missing.discard(user)
+                self.found.append(row)
+        return not self.missing
 
 
 def _merge_index(pages: list[dict[str, Any]]) -> dict[str, Any]:
