@@ -143,16 +143,16 @@ func NewTenantPool(source PlacementSource, app string, opts *TenantPoolOptions) 
 }
 
 // judge says what a failed fetch means for a tenant (held.Cache.Judge).
-func judge(tid string, err error) (error, bool, time.Duration) {
+func judge(tid string, err error) (passing bool, remember time.Duration, answer error) {
 	refusal, passing := matura.ClassifyError(tid, err)
 	if refusal != nil {
-		return refusal, false, refusal.RetryAfter
+		return false, refusal.RetryAfter, refusal
 	}
 	var te *matura.TenantError
 	if errors.As(err, &te) {
-		return err, false, te.RetryAfter
+		return false, te.RetryAfter, err
 	}
-	return err, passing, 0
+	return passing, 0, err
 }
 
 // idle is when a pool, and its connections, are closed for want of use.

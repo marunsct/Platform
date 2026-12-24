@@ -39,7 +39,7 @@ type Cache[T any] struct {
 	Fetch func(ctx context.Context, tenant string) (value T, expires time.Time, err error)
 	// Judge says what a failed fetch means: the error callers get, whether it may pass (a value held is then still
 	// used), and for how long to remember one that does not pass (0, or longer than Remembered: Remembered).
-	Judge func(tenant string, err error) (answer error, passing bool, remember time.Duration)
+	Judge func(tenant string, err error) (passing bool, remember time.Duration, answer error)
 	// Changing is the error for a tenant that was forgotten each time it was fetched.
 	Changing func(tenant string) error
 	// Refused, when set, is told of each tenant whose value was dropped because maturad refused it.
@@ -175,7 +175,7 @@ func (c *Cache[T]) settle(tenant string, value T, expires time.Time, err error) 
 		delete(c.refusals, tenant)
 		return value, nil, false
 	}
-	answer, passing, remember := c.Judge(tenant, err)
+	passing, remember, answer := c.Judge(tenant, err)
 	if passing {
 		if e := c.entries[tenant]; e != nil && now.Before(e.validUntil) {
 			e.refreshAt, e.waitAt = now.Add(Retry), e.validUntil

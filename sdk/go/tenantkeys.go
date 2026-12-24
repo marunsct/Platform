@@ -58,12 +58,12 @@ func NewTenantKeys(source BindingSource, app, service string, opts *TenantKeysOp
 	}
 	t := &TenantKeys{source: source, app: app, service: service}
 	t.cache = held.Cache[BindingCredentials]{MaxAge: o.MaxAge, Now: time.Now, Fetch: t.fetch,
-		Judge: func(tid string, err error) (error, bool, time.Duration) {
+		Judge: func(tid string, err error) (bool, time.Duration, error) {
 			refusal, passing := ClassifyError(tid, err)
 			if refusal != nil {
-				return refusal, false, refusal.RetryAfter
+				return false, refusal.RetryAfter, refusal
 			}
-			return err, passing, 0
+			return passing, 0, err
 		},
 		Changing: func(tid string) error {
 			return notReady(tid, "", "the organisation's binding is changing; try again", nil)
