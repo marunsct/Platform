@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -71,16 +72,23 @@ func (e *ProviderError) transient() bool {
 // retryDelays are the pauses before each further attempt at a call that got no answer or was asked to come back.
 var retryDelays = []time.Duration{100 * time.Millisecond, 400 * time.Millisecond, 1600 * time.Millisecond}
 
+// testDelays replaces retryDelays in tests; a refresh in the background may read it while a test sets it.
+var testDelays atomic.Pointer[[]time.Duration]
+
 // retried makes attempt, and makes it again while it fails transiently, up to len(retryDelays) more times with a
 // jittered pause before each, within ctx. attempt builds its request anew every time.
 func retried(ctx context.Context, attempt func() error) error {
+	delays := retryDelays
+	if d := testDelays.Load(); d != nil {
+		delays = *d
+	}
 	for i := 0; ; i++ {
 		err := attempt()
 		var pe *ProviderError
-		if err == nil || i >= len(retryDelays) || ctx.Err() != nil || !errors.As(err, &pe) || !pe.transient() {
+		if err == nil || i >= len(delays) || ctx.Err() != nil || !errors.As(err, &pe) || !pe.transient() {
 			return err
 		}
-		pause := retryDelays[i]/2 + rand.N(retryDelays[i]) // half to one and a half times, so that replicas spread
+		pause := delays[i]/2 + rand.N(delays[i]) // half to one and a half times, so that replicas spread
 		select {
 		case <-ctx.Done():
 			return err

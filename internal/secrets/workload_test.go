@@ -44,9 +44,8 @@ func env(m map[string]string) func(string) string { return func(k string) string
 
 // quickRetries shortens the pauses between attempts.
 func quickRetries(t *testing.T) {
-	was := retryDelays
-	retryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { retryDelays = was })
+	t.Cleanup(func() { testDelays.Store(nil) })
+	testDelays.Store(&[]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond})
 }
 
 // kmsStub answers AWS KMS Encrypt after failing with the statuses given, and records each attempt.
@@ -157,7 +156,7 @@ func TestKeyServiceNoAnswer(t *testing.T) {
 	if _, err := k.Wrap(context.Background(), []byte("k"), nil); err != nil || n != 2 {
 		t.Fatalf("%d attempts, %v", n, err)
 	}
-	retryDelays = []time.Duration{time.Hour}
+	testDelays.Store(&[]time.Duration{time.Hour})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	stub := &kmsStub{fail: []int{503, 503}}
