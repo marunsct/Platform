@@ -14993,6 +14993,20 @@ components:
               type: integer
             idle_in_transaction_session_timeout_ms:
               type: integer
+        services:
+          type: object
+          description: |
+            Plans only, not overrides: per kind of service (`postgres`, `valkey`), where the tenants of the plan keep
+            their data.
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              mode:
+                $ref: '#/components/schemas/BindingMode'
+              dedicated:
+                type: boolean
+                description: An instance of the tenant's own.
     MeterLimit:
       type: object
       properties:
@@ -15419,8 +15433,9 @@ components:
                 description: The value sent (absent for a removal).
               effect:
                 type: string
-                enum: [deletion, integration, webhook, claims, logout]
+                enum: [deletion, erasure, integration, webhook, claims, logout]
                 description: |
+                  `erasure` on a change of a data map's person marks: it changes what erasing a person removes.
                   `deletion` on the one change `data.services.<name>` per service whose data map changes: it changes
                   what Matura deletes or checks. `before` and `after` hold the map's `hash` and `delete_by`; `after`
                   also `tables_added` and `tables_removed`. `integration` on a change of `integration.profile`: it
@@ -15541,6 +15556,13 @@ components:
               description: |
                 Origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect URIs for
                 a public client, none for a confidential one.
+              items:
+                type: string
+            resources:
+              type: array
+              description: |
+                The app's protected-resource identifiers (RFC 9728), such as its MCP server's URL: an agent that asks
+                for a token with `resource` set to one of them gets a token for this app.
               items:
                 type: string
             claims:
@@ -16306,6 +16328,12 @@ components:
                 oneOf:
                   - $ref: '#/components/schemas/DataRun'
                   - type: 'null'
+              last_verdict:
+                description: |
+                  The latest run that could be made (its result is not `failed`), without its report: when the latest
+                  could not be made, this one stands for a day.
+                allOf:
+                  - $ref: '#/components/schemas/DataRun'
               last_passed_at:
                 type: [string, 'null']
                 format: date-time
@@ -16566,7 +16594,7 @@ components:
               tables:
                 type: integer
               map:
-                type: object
+                type: [object, 'null']
                 additionalProperties: true
               approval:
                 oneOf:
@@ -18284,6 +18312,10 @@ components:
         aud:
           type: string
           description: Agent tokens only; the client id of the app the token is for, added to the token's audience.
+        x:
+          type: object
+          additionalProperties: true
+          description: Claims the app's manifest asks for under names of its own (`auth.claims`).
     TokenRefusal:
       type: object
       required: [error, error_description, detail]
@@ -18876,7 +18908,9 @@ components:
       type: object
       description: A tenant export (`format` `matura.tenant-export/v1`). Secrets are never included.
       required: [format, export_id, generated_at, tenant, workspaces, members, invitations, grants, roles, placements,
-        security_policy, retention, audit]
+        security_policy, retention, role_collections, role_collection_assignments, signup_links, domains,
+        scim_connections, scim_users, scim_groups, scim_group_mappings, agents, agent_consents, access_reviews,
+        oversight_records, entitlements, usage_counters, support_access, audit_sinks, audit]
       properties:
         format:
           type: string
@@ -18896,7 +18930,7 @@ components:
         members:
           type: array
           items:
-            $ref: '#/components/schemas/Membership'
+            $ref: '#/components/schemas/MemberListing'
         invitations:
           type: array
           items:
@@ -18926,6 +18960,174 @@ components:
           description: The portal's settings, when the tenant changed any; without the client's internal id.
           allOf:
             - $ref: '#/components/schemas/TenantPortal'
+        bindings:
+          type: array
+          description: Of the services other than `main`, whose are the `placements`; absent when there are none.
+          items:
+            $ref: '#/components/schemas/Binding'
+        role_collection_assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCollectionAssignment'
+        signup_links:
+          type: array
+          description: Without their addresses.
+          items:
+            $ref: '#/components/schemas/SignupLink'
+        domains:
+          type: array
+          items:
+            type: object
+            required: [tenant_id, domain, verified, version, created_at]
+            properties:
+              tenant_id:
+                type: string
+                format: uuid
+              domain:
+                type: string
+              verified:
+                type: boolean
+              verified_at:
+                type: [string, 'null']
+                format: date-time
+              last_checked_at:
+                type: [string, 'null']
+                format: date-time
+              last_error:
+                type: [string, 'null']
+              version:
+                type: integer
+                format: int64
+              created_at:
+                type: string
+                format: date-time
+        sso:
+          type: object
+          description: The single sign-on connection, when there is one; its fields are as in `SSOConnection`.
+          properties:
+            tenant_id:
+              type: string
+              format: uuid
+            alias:
+              type: string
+            protocol:
+              type: string
+              enum: [oidc, saml]
+            display_name:
+              type: string
+            config:
+              type: object
+              additionalProperties:
+                type: string
+            default_tenant_role:
+              type: string
+            sso_only:
+              type: boolean
+            jit_provisioning:
+              type: string
+              enum: ['on', 'off']
+            certificate_expires_at:
+              type: [string, 'null']
+              format: date-time
+            has_client_secret:
+              type: boolean
+            version:
+              type: integer
+              format: int64
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+        scim_connections:
+          type: array
+          items:
+            $ref: '#/components/schemas/SCIMToken'
+        scim_users:
+          type: array
+          items:
+            $ref: '#/components/schemas/SCIMUser'
+        scim_groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/SCIMGroup'
+        scim_group_mappings:
+          type: array
+          items:
+            $ref: '#/components/schemas/SCIMGroupMapping'
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+        agent_consents:
+          type: array
+          description: Withdrawn and expired ones too.
+          items:
+            $ref: '#/components/schemas/Consent'
+        access_reviews:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessReview'
+        oversight_records:
+          type: array
+          items:
+            type: object
+            required: [app, id, kind, agent_id, person_id, action, occurred_at, recorded_at]
+            properties:
+              app:
+                type: string
+              id:
+                type: string
+                description: The app's id for it.
+              kind:
+                type: string
+                enum: [approval, rejection, override, intervention, stop]
+              agent_id:
+                type: string
+                format: uuid
+              person_id:
+                type: string
+                format: uuid
+              action:
+                type: string
+              occurred_at:
+                type: string
+                format: date-time
+              recorded_at:
+                type: string
+                format: date-time
+        entitlements:
+          $ref: '#/components/schemas/Entitlements'
+        usage_counters:
+          type: array
+          items:
+            type: object
+            required: [meter, period, period_start, quantity]
+            properties:
+              meter:
+                type: string
+              period:
+                type: string
+                enum: [month, day, total]
+              period_start:
+                type: string
+                format: date-time
+              quantity:
+                type: integer
+                format: int64
+        billing:
+          description: The link to the billing system, when there is one.
+          allOf:
+            - $ref: '#/components/schemas/BillingCustomer'
+        support_access:
+          type: array
+          items:
+            $ref: '#/components/schemas/SupportAccess'
+        audit_sinks:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditSink'
         audit:
           type: object
           required: [anchor_seq, anchor_hash, head_seq, head_hash, events]
@@ -18948,7 +19150,7 @@ components:
     UserData:
       type: object
       description: Everything Matura holds about one user (`format` `matura.user-export/v1`).
-      required: [format, generated_at, profile, memberships, grants, invitations, audit]
+      required: [format, generated_at, profile, memberships, grants, invitations, audit, assistant_conversations, identities]
       properties:
         format:
           type: string
@@ -18989,6 +19191,23 @@ components:
                 $ref: '#/components/schemas/AuditEvent'
             truncated:
               type: boolean
+        assistant_conversations:
+          type: array
+          description: The person's conversations with the in-product assistant, in every organisation.
+          items:
+            allOf:
+              - $ref: '#/components/schemas/AssistantConversation'
+              - type: object
+                required: [messages, actions]
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssistantMessage'
+                  actions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssistantAction'
         identities:
           type: array
           description: The Google and GitHub accounts linked to the user's, as Matura last saw them.
