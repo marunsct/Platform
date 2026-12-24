@@ -76,6 +76,7 @@ function Marks({ level }: { level: IsolationOperator }) {
       cell: (r) => (
         <div className="max-w-md py-1 text-small break-words">
           {r.mark.held ? null : r.mark.reason ? <span>Not counted: {r.mark.reason}</span> : null}
+          {!r.mark.held && r.mark.fix ? <div>To make it count: {r.mark.fix}</div> : null}
           {r.extra ? <div className="text-fg-muted">{r.extra}</div> : null}
         </div>
       ),
