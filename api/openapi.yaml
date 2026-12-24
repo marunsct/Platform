@@ -1999,8 +1999,17 @@ paths:
       operationId: listAgentConsents
       x-stability: stable
       summary: Who approved an agent
-      description: Owners and admins. Active, unexpired consents (§20.5).
+      description: Owners and admins. Active, unexpired consents, newest first (§20.5).
       tags: [agents]
+      parameters:
+        - name: limit
+          in: query
+          description: How many consents a page holds at most. Default 1,000, which is also the most.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1000
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The consents.
@@ -2010,10 +2019,14 @@ paths:
                 type: object
                 required: [items]
                 properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/Consent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -5847,7 +5860,8 @@ paths:
         `{"message_id", "stop"}`, always last. A widget event's `id` is the id of the message it is stored as. An
         answer that starts a form is followed by no `next`.
         Lines starting with `:` keep the connection open. A refusal before the answer starts is a problem response:
-        429 `rate-limited` with `Retry-After`, 409 `assistant-busy` (another answer of yours is running),
+        429 `rate-limited` and `assistant-busy` (too many answers are running at the moment), both with
+        `Retry-After`, 409 `assistant-busy` (another answer of yours is running),
         `conversation-too-long`, `question-answered` (the question was answered, or a newer one asked) or
         `action-waiting` (a repeat of a proposal still waiting), 402 `plan-limit`, 422 `secret-in-message` or
         `invalid` (an answer that is not one of the stored options), 503 `assistant-budget` or
@@ -6559,6 +6573,63 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/billing/exports/{provider}:rewind:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [stripe, lago, openmeter]
+    post:
+      operationId: rewindBillingExport
+      x-stability: stable
+      summary: Bill usage from before the export or the link began
+      description: |
+        Queues usage from `from` on that the export passed over and no provider was handed (§22.3), 50,000 events a call.
+        For an operator's own sign-in only; audited as `billing.export_rewound`.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from]
+              properties:
+                from:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: What was queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued, more, unknown]
+                properties:
+                  queued:
+                    type: integer
+                    description: Events that will be sent.
+                  more:
+                    type: boolean
+                    description: Call again for the rest.
+                  unknown:
+                    type: integer
+                    description: Events that stay unbilled, since an earlier version may have sent them.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/billing/dead-letters:
     get:
       operationId: listBillingDeadLetters
@@ -6593,7 +6664,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, provider, tenant_id, app, event_id, meter, quantity, time, status, error, failed_at]
+                      required: [id, provider, tenant_id, app, event_id, meter, quantity, time, status, error, failed_at, may_be_counted]
                       properties:
                         id:
                           type: integer
@@ -6615,12 +6686,15 @@ paths:
                           format: date-time
                         status:
                           type: integer
-                          description: The provider's HTTP status.
+                          description: The provider's HTTP status; 0 when Matura stopped asking.
                         error:
                           type: string
                         failed_at:
                           type: string
                           format: date-time
+                        may_be_counted:
+                          type: boolean
+                          description: The provider may have counted it. Replaying all leaves it out.
                   next_cursor:
                     type: [string, 'null']
         '400':
@@ -6634,7 +6708,9 @@ paths:
       operationId: replayBillingDeadLetters
       x-stability: stable
       summary: Send all refused usage again
-      description: Puts every dead letter back in the export queue. Audited as `billing.usage_replayed`.
+      description: |
+        Puts the dead letters back in the export queue, but those with `may_be_counted`. Audited as
+        `billing.usage_replayed`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -6664,7 +6740,8 @@ paths:
       operationId: replayBillingDeadLetter
       x-stability: stable
       summary: Send one refused usage event again
-      description: Puts the event back in the export queue. Audited as `billing.usage_replayed`.
+      description: |
+        Puts the event back in the export queue, also one with `may_be_counted`. Audited as `billing.usage_replayed`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -8466,7 +8543,7 @@ paths:
                   default: true
       responses:
         '201':
-          description: The review with its items.
+          description: The review with its items, or without them when there are more than 1,000 (`items_truncated`).
           content:
             application/json:
               schema:
@@ -8485,6 +8562,9 @@ paths:
       operationId: getAccessReview
       x-stability: stable
       summary: An access review with its items
+      description: |
+        Owners and admins. A review with more than 1,000 items is answered with `items` empty and `items_truncated`
+        true: read them in pages (`GET …/items`). `item_count` always says how many there are.
       tags: [members]
       responses:
         '200':
@@ -8511,10 +8591,21 @@ paths:
         Revokes items marked revoke, and undecided items unless the review keeps them. An owner is lowered only when
         someone who still is an owner marked that item revoke (otherwise its outcome is `owner_kept`), and the last
         owner never (`last_owner_kept`).
+
+        A review with more than 500 grants is applied in several steps: the answer is 202 with `status: completing`,
+        the tenant roles and the first grants are done, and the rest follows in the background within minutes. From
+        the first step on no item can be decided and the review cannot be cancelled. `kept` and `revoked` count what
+        is done so far; read the review until its status is `completed`.
       tags: [members]
       responses:
         '200':
           description: The completed review with each item's outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessReview'
+        '202':
+          description: The review is being applied (`status` is `completing`).
           content:
             application/json:
               schema:
@@ -8539,6 +8630,42 @@ paths:
       responses:
         '204':
           description: Cancelled.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/access-reviews/{id}/items:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: listAccessReviewItems
+      x-stability: stable
+      summary: The items of an access review, in pages
+      description: Owners and admins. By the person's email address; people without one come last.
+      tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: The items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AccessReviewItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -10632,7 +10759,9 @@ paths:
       operationId: scimCreateGroup
       x-stability: stable
       summary: Create a group
-      description: Members must be users provisioned in this tenant (400 otherwise). Mapped roles are granted to them.
+      description: |
+        Members must be users provisioned in this tenant (400 otherwise). Mapped roles are granted to them.
+        The body may be 8 MB, as for PUT and PATCH of a group; other SCIM requests take 1 MB.
       tags: [scim]
       security:
         - scimToken: []
@@ -10734,6 +10863,8 @@ paths:
       description: |
         Rename, add members, remove members (`members[value eq "…"]`, or Entra ID's value list). Answers 204 (with
         the new ETag); with `attributes=` it answers 200 with the group. Re-adding a member is a no-op.
+        Operations that only add and remove members by id touch those members alone, whatever the size of the group,
+        and never conflict with one another.
       tags: [scim]
       security:
         - scimToken: []
@@ -11166,7 +11297,7 @@ paths:
       description: |
         Owners and admins. `items` replaces the roles: everyone who holds the collection gets the roles added and
         loses the roles removed that nothing else gives them (`grant.added`, `grant.revoked`). Up to 1,000 people
-        are changed in the request (200); above that the answer is 202 with `state: applying`, and the change is
+        and 5,000 roles in all (people times roles changed) are changed in the request (200); above that the answer is 202 with `state: applying`, and the change is
         applied in the background. Adding an app's owner role or a role holding `*` to a collection a sign-up link
         names is refused (422), and so is, while any sign-up link works, a change of `items` or `on_join` that leaves
         such a role in a collection with `on_join`.
@@ -11228,7 +11359,7 @@ paths:
       summary: Delete a role collection
       description: |
         Owners and admins. Everyone who held it loses the roles it gave that nothing else gives them. Refused (409)
-        while a pending invitation or a sign-up link that works names it. For more than 1,000 people the request
+        while a pending invitation or a sign-up link that works names it. For more than 1,000 people, or 5,000 roles in all, the request
         works in batches of 500 before it answers; if it is cut short, the collection is left empty (`applying`
         until the background finishes the revocations) and can be deleted again.
       tags: [grants]
@@ -11287,8 +11418,8 @@ paths:
       summary: Give a role collection to a member or a directory group
       description: |
         Owners and admins. `user_id` (an active member) or `group` (a directory group, named as group mappings name
-        them). The roles are granted at once; for a group with more than 1,000 members the answer is 202 and the
-        grants are made in the background.
+        them). The roles are granted at once; for a group with more than 1,000 members, or 5,000 grants to make (members times
+        roles), the answer is 202 and the grants are made in the background.
       tags: [grants]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -11355,7 +11486,7 @@ paths:
         '204':
           description: Taken back.
         '202':
-          description: Being taken back in the background (a group of more than 1,000 members).
+          description: Being taken back in the background (a group of more than 1,000 members, or 5,000 grants).
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -12641,7 +12772,7 @@ components:
     AssistantSettings:
       type: object
       required: [enabled, provider, base_url, model, effort, max_output_tokens, refusal_fallback, label, level,
-        tenant_default, version, api_key_set, status, model_is_local, usage_today, daily_token_budget]
+        tenant_default, version, api_key_set, status, model_is_local, usage_today, daily_token_budget, warnings]
       properties:
         enabled:
           type: boolean
@@ -12698,6 +12829,11 @@ components:
         daily_token_budget:
           type: integer
           description: MATURA_ASSISTANT_DAILY_TOKEN_BUDGET; 0 for none.
+        warnings:
+          type: array
+          description: What an operator should know about the settings, such as "no daily budget is set". Empty for none.
+          items:
+            type: string
     AssistantSettingsUpdate:
       type: object
       additionalProperties: false
@@ -17578,7 +17714,7 @@ components:
           format: date-time
     AccessReview:
       type: object
-      required: [id, tenant_id, name, status, on_pending, due_at, created_at, kept, revoked, pending, version]
+      required: [id, tenant_id, name, status, on_pending, due_at, created_at, kept, revoked, pending, item_count, version]
       properties:
         id:
           type: string
@@ -17590,7 +17726,8 @@ components:
           type: string
         status:
           type: string
-          enum: [open, completed, cancelled]
+          enum: [open, completing, completed, cancelled]
+          description: "`completing`: the decisions are being applied, in several steps."
         on_pending:
           type: string
           enum: [revoke, keep]
@@ -17609,13 +17746,19 @@ components:
         completed_by:
           type: [string, 'null']
           format: uuid
-          description: Null when the deadline completed it.
+          description: Who completed it, from the start of `completing` on. Null when the deadline did.
         kept:
           type: integer
         revoked:
           type: integer
         pending:
           type: integer
+        item_count:
+          type: integer
+          description: How many items the review has.
+        items_truncated:
+          type: boolean
+          description: True when the review has more than 1,000 items and `items` is empty; read them in pages.
         version:
           type: integer
           format: int64

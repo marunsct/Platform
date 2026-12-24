@@ -560,7 +560,7 @@ func billingAdapter() (billing.Adapter, error) {
 		if key == "" {
 			return nil, errors.New("MATURA_BILLING_API_KEY is required for Stripe")
 		}
-		return &billing.Stripe{APIKey: key, BaseURL: base, Events: names}, nil
+		return &billing.Stripe{APIKey: key, BaseURL: base, Events: names, Workers: 4}, nil
 	case "lago":
 		if key == "" {
 			return nil, errors.New("MATURA_BILLING_API_KEY is required for Lago")

@@ -234,6 +234,14 @@ func TestSCIMPatchRetriesConcurrentChange(t *testing.T) {
 	add := func(uid string) map[string]any {
 		return scimPatch("add", "members", []any{map[string]any{"value": uid}})
 	}
+	// members alone are changed without reading the group (TestSCIMGroupMemberPatchIsSmall); with its externalId it is
+	// read and saved
+	addAndKey := func(uid string) map[string]any {
+		body := add(uid)
+		body["Operations"] = append(body["Operations"].([]any),
+			map[string]any{"op": "replace", "path": "externalId", "value": "eng-1"})
+		return body
+	}
 
 	// interfere runs change, outside the hook, between the read and the save of the next n attempts
 	var attempts atomic.Int32
@@ -253,7 +261,7 @@ func TestSCIMPatchRetriesConcurrentChange(t *testing.T) {
 	}
 
 	restore := interfere(1, func(int32) { e.scim.must(http.StatusNoContent, "PATCH", "/Groups/"+gid, add(bea)) })
-	e.scim.must(http.StatusNoContent, "PATCH", "/Groups/"+gid, add(ann))
+	e.scim.must(http.StatusNoContent, "PATCH", "/Groups/"+gid, addAndKey(ann))
 	restore()
 	if n := len(e.scim.must(http.StatusOK, "GET", "/Groups/"+gid, nil)["members"].([]any)); n != 2 || attempts.Load() != 2 {
 		t.Fatalf("members %d after %d attempts", n, attempts.Load())
@@ -274,7 +282,7 @@ func TestSCIMPatchRetriesConcurrentChange(t *testing.T) {
 		e.scim.must(http.StatusOK, "PUT", "/Groups/"+gid, scimGroupBody("Engineering "+strings.Repeat("x", int(i)), ""))
 	}
 	restore = interfere(100, rename)
-	e.scim.must(http.StatusPreconditionFailed, "PATCH", "/Groups/"+gid, add(ann))
+	e.scim.must(http.StatusPreconditionFailed, "PATCH", "/Groups/"+gid, addAndKey(ann))
 	restore()
 	if attempts.Load() != 4 {
 		t.Fatalf("attempts: %d", attempts.Load())
@@ -283,7 +291,7 @@ func TestSCIMPatchRetriesConcurrentChange(t *testing.T) {
 	// If-Match asked for the check: no retry
 	_, _, h := e.scim.call("GET", "/Groups/"+gid, nil)
 	restore = interfere(100, func(i int32) { rename(i + 10) })
-	e.scim.must(http.StatusPreconditionFailed, "PATCH", "/Groups/"+gid, add(ann), "If-Match", h.Get("ETag"))
+	e.scim.must(http.StatusPreconditionFailed, "PATCH", "/Groups/"+gid, addAndKey(ann), "If-Match", h.Get("ETag"))
 	restore()
 	if attempts.Load() != 1 {
 		t.Fatalf("attempts with If-Match: %d", attempts.Load())

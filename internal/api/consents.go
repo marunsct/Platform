@@ -143,12 +143,19 @@ func (s *Server) agentConsents(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.AgentConsents(r.Context(), sc, tid, aid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	if page.Limit == 0 { // the list was not paged at first: who sends no limit gets as many as a page holds
+		page.Limit = store.MaxPageLimit
+	}
+	out, next, err := s.store.AgentConsents(r.Context(), sc, tid, aid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}: owners and admins withdraw a person's consent.

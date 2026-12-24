@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -41,7 +44,10 @@ type Error struct {
 	// Message is short and safe to show an operator: the provider's own error message when its answer had the
 	// provider's error shape, cut to 200 characters, with the key removed; never a response body.
 	Message string
-	err     error
+	// RetryAfter is how long the provider asked to wait before the next request (its Retry-After header); 0 when it
+	// did not say.
+	RetryAfter time.Duration
+	err        error
 }
 
 func (e *Error) Error() string {
@@ -72,6 +78,9 @@ func (e *Error) Retryable() bool {
 // CountsForBreaker says whether the failure is the provider's or the network's, which opens the breaker, rather
 // than the request's.
 func (e *Error) CountsForBreaker() bool {
+	if e.Code == CodeRateLimited { // it works, and has a limit: the breaker waits as long as it asks, if it does
+		return false
+	}
 	return e.Retryable() || e.Code == CodeAuth || e.Code == CodeProtocol || e.Code == CodeTLS
 }
 
@@ -103,6 +112,18 @@ func CodeForStatus(status int) Code {
 // one; key is removed from it.
 func StatusError(status int, message string, key Secret) *Error {
 	return &Error{Code: CodeForStatus(status), Status: status, Message: Clean(message, key)}
+}
+
+// RetryAfter reads a Retry-After header: seconds or a date. 0 when there is none, or it is past or not readable.
+func RetryAfter(h http.Header) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if n, err := strconv.ParseInt(v, 10, 32); err == nil {
+		return max(0, time.Duration(n)*time.Second)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
 }
 
 // Transport turns an error from the HTTP client into an *Error.

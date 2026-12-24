@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/marunsct/Platform/internal/billing"
 	"github.com/marunsct/Platform/internal/ids"
@@ -41,6 +42,14 @@ func (p *provider) Send(_ context.Context, records []store.BillableUsage) (int, 
 	return len(records), nil
 }
 
+// startExport has an adapter's first round, from which on usage is sent to it.
+func startExport(t *testing.T, st *store.Store, a billing.Adapter) {
+	t.Helper()
+	if n, err := (&billing.Exporter{Store: st, Adapter: a}).Round(context.Background()); n != 0 || err != nil {
+		t.Fatalf("the first round: %d %v", n, err)
+	}
+}
+
 // TestBillingExportLateCommit: usage whose transaction commits after later-numbered usage was exported is still
 // exported. A slow 1,000-event report and a fast one both reach the provider, once each.
 func TestBillingExportLateCommit(t *testing.T) {
@@ -55,6 +64,7 @@ func TestBillingExportLateCommit(t *testing.T) {
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/notes", nil)
 	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/billing", map[string]any{"provider": "stripe", "customer_id": "cus_a"})
 
+	startExport(t, st, &billing.Stripe{})
 	slow, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +140,7 @@ func TestBillingExportDeadLetters(t *testing.T) {
 			t.Fatalf("usage: %d %v", code, out)
 		}
 	}
+	startExport(t, st, &billing.Lago{})
 	for i := range 250 {
 		meter := "calls"
 		if i == 3 || i == 180 {
@@ -233,5 +244,50 @@ func TestBillingExportDeadLetters(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%s delivered %d times", id, n)
 		}
+	}
+}
+
+// TestBillingExportRewind: an operator has usage from before the export began sent, once, and it is in the audit log.
+func TestBillingExportRewind(t *testing.T) {
+	srv, st, _ := setupFull(t)
+	ctx := context.Background()
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/notes/secrets", map[string]any{"label": "b"})
+	notes := appClient{t: t, srv: srv, clientID: "notes", pass: sec["secret"].(string)}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/notes", nil)
+	if code, out := notes.post("/v1/apps/notes/tenants/"+aid+"/usage", map[string]any{"events": []any{
+		map[string]any{"id": "before", "meter": "calls", "quantity": 1}}}); code != 200 {
+		t.Fatalf("usage: %d %v", code, out)
+	}
+	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/billing", map[string]any{"provider": "stripe", "customer_id": "cus_a"})
+	st.SetBillingProvider("stripe")
+	const rewind = "/admin/v1/billing/exports/stripe:rewind"
+	from := map[string]any{"from": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
+	op.must(http.StatusNotFound, "POST", rewind, from) // nothing was exported yet
+	p := &provider{}
+	exp := &billing.Exporter{Store: st, Adapter: p}
+	if n, err := exp.Round(ctx); n != 0 || err != nil {
+		t.Fatalf("the first round: %d %v", n, err)
+	}
+	if code, _ := alice.do("POST", rewind, from); code != http.StatusForbidden {
+		t.Errorf("a tenant owner rewinds: %d", code)
+	}
+	op.must(http.StatusUnprocessableEntity, "POST", rewind, map[string]any{})
+	op.must(http.StatusNotFound, "POST", "/admin/v1/billing/exports/stripe", from)
+	for _, want := range []float64{1, 0} {
+		out := op.must(http.StatusOK, "POST", rewind, from)
+		if out["queued"] != want || out["more"] != false || out["unknown"] != 0.0 {
+			t.Fatalf("rewind: %v, want %v queued", out, want)
+		}
+		if n, err := exp.Round(ctx); n != int(want) || err != nil {
+			t.Fatalf("after a rewind: %d %v", n, err)
+		}
+	}
+	events, err := st.ListAudit(ctx, store.Scope{Operator: true}, store.AuditQuery{Action: "billing.export_rewound", Limit: 10})
+	if err != nil || len(events) != 2 {
+		t.Errorf("audited %d times, %v", len(events), err)
 	}
 }

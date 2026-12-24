@@ -134,18 +134,27 @@ const (
 
 // Limits are the assistant's rate and cost limits (§10). Zero values are the defaults.
 type Limits struct {
-	TurnsPerMinute   int           // per person, per replica; default 10
-	TurnsPerDay      int           // per person and organisation; default 200
-	MaxToolCalls     int           // per turn; default 12
-	MaxProposals     int           // per turn; default 3
-	MaxBatch         int           // proposals of one operation in one turn, and confirmed together; default 10
-	TurnTimeout      time.Duration // wall clock per turn; default 120 s
-	MaxOutputTokens  int           // per turn, over all its model requests; default 4000
-	MaxTurns         int           // per conversation; default 40
-	MaxHistoryTokens int           // the history sent with a turn; default 60000
-	MaxMessageChars  int           // what a person may type in one message; default 8000
+	TurnsPerMinute  int           // per person, per replica; default 10
+	TurnsPerDay     int           // per person and organisation; default 200
+	MaxToolCalls    int           // per turn; default 12
+	MaxProposals    int           // per turn; default 3
+	MaxBatch        int           // proposals of one operation in one turn, and confirmed together; default 10
+	TurnTimeout     time.Duration // wall clock per turn; default 120 s
+	MaxOutputTokens int           // per turn, over all its model requests; default 4000
+	// MaxInputTokens is per turn, over all its model requests, each of which sends the conversation and the results so
+	// far again; default 150000. A turn's first request is always made.
+	MaxInputTokens   int
+	MaxTurns         int // per conversation; default 40
+	MaxHistoryTokens int // the history sent with a turn; default 60000
+	MaxMessageChars  int // what a person may type in one message; default 8000
 	// DailyTokenBudget is the installation's tokens per day (UTC); 0 is none.
 	DailyTokenBudget int64
+	// TenantShare is the percentage of DailyTokenBudget one organisation may use in a day while the installation has
+	// other active organisations; default 25, 100 for no share.
+	TenantShare int
+	// MaxConcurrentTurns is how many turns run at once on this replica; default 16. While the installation has other
+	// active organisations, one organisation has at most a quarter of them.
+	MaxConcurrentTurns int
 	// RetentionDays is how long a conversation is kept after its last message; 0 keeps it for an hour, for pending
 	// confirmations. Default 30.
 	RetentionDays int
@@ -154,8 +163,8 @@ type Limits struct {
 // DefaultLimits are the limits of §10.
 func DefaultLimits() Limits {
 	return Limits{TurnsPerMinute: 10, TurnsPerDay: 200, MaxToolCalls: 12, MaxProposals: 3, MaxBatch: 10,
-		TurnTimeout: 120 * time.Second, MaxOutputTokens: 4000, MaxTurns: 40, MaxHistoryTokens: 60000,
-		MaxMessageChars: 8000, RetentionDays: 30}
+		TurnTimeout: 120 * time.Second, MaxOutputTokens: 4000, MaxInputTokens: 150000, MaxTurns: 40,
+		MaxHistoryTokens: 60000, MaxMessageChars: 8000, TenantShare: 25, MaxConcurrentTurns: 16, RetentionDays: 30}
 }
 
 func (l Limits) withDefaults() Limits {
@@ -171,6 +180,9 @@ func (l Limits) withDefaults() Limits {
 	set(&l.MaxProposals, d.MaxProposals)
 	set(&l.MaxBatch, d.MaxBatch)
 	set(&l.MaxOutputTokens, d.MaxOutputTokens)
+	set(&l.MaxInputTokens, d.MaxInputTokens)
+	set(&l.TenantShare, d.TenantShare)
+	set(&l.MaxConcurrentTurns, d.MaxConcurrentTurns)
 	set(&l.MaxTurns, d.MaxTurns)
 	set(&l.MaxHistoryTokens, d.MaxHistoryTokens)
 	set(&l.MaxMessageChars, d.MaxMessageChars)
@@ -191,13 +203,16 @@ const (
 	EnvMaxToolCalls    = "MATURA_ASSISTANT_MAX_TOOL_CALLS"
 	EnvTurnTimeout     = "MATURA_ASSISTANT_TURN_TIMEOUT"
 	EnvMaxOutputTokens = "MATURA_ASSISTANT_MAX_OUTPUT_TOKENS"
+	EnvMaxInputTokens  = "MATURA_ASSISTANT_MAX_INPUT_TOKENS"
 	EnvDailyBudget     = "MATURA_ASSISTANT_DAILY_TOKEN_BUDGET"
+	EnvTenantShare     = "MATURA_ASSISTANT_TENANT_SHARE"
+	EnvMaxTurns        = "MATURA_ASSISTANT_MAX_TURNS"
 	EnvRetentionDays   = "MATURA_ASSISTANT_RETENTION_DAYS"
 )
 
 // LimitsFromEnv reads the limits from the environment (getenv is os.Getenv). MATURA_ASSISTANT_RATE_USER is
-// "<n>/minute,<n>/day" (either part may be left out); MATURA_ASSISTANT_TURN_TIMEOUT a Go duration ("120s"); the
-// others whole numbers. The returned bool is MATURA_ASSISTANT=off.
+// "<n>/minute,<n>/day" (either part may be left out); MATURA_ASSISTANT_TURN_TIMEOUT a Go duration ("120s");
+// MATURA_ASSISTANT_TENANT_SHARE a percentage from 1 to 100; the others whole numbers. The returned bool is MATURA_ASSISTANT=off.
 func LimitsFromEnv(getenv func(string) string) (Limits, bool, error) {
 	l := DefaultLimits()
 	off := false
@@ -229,7 +244,8 @@ func LimitsFromEnv(getenv func(string) string) (Limits, bool, error) {
 		name string
 		dst  *int
 		min  int
-	}{{EnvMaxToolCalls, &l.MaxToolCalls, 1}, {EnvMaxOutputTokens, &l.MaxOutputTokens, 100}, {EnvRetentionDays, &l.RetentionDays, 0}}
+	}{{EnvMaxToolCalls, &l.MaxToolCalls, 1}, {EnvMaxOutputTokens, &l.MaxOutputTokens, 100}, {EnvRetentionDays, &l.RetentionDays, 0},
+		{EnvMaxInputTokens, &l.MaxInputTokens, 1000}, {EnvMaxTurns, &l.MaxConcurrentTurns, 1}, {EnvTenantShare, &l.TenantShare, 1}}
 	for _, s := range ints {
 		if v := strings.TrimSpace(getenv(s.name)); v != "" {
 			n, err := strconv.Atoi(v)
@@ -238,6 +254,9 @@ func LimitsFromEnv(getenv func(string) string) (Limits, bool, error) {
 			}
 			*s.dst = n
 		}
+	}
+	if l.TenantShare > 100 {
+		return l, off, fmt.Errorf("%s: a percentage from 1 to 100, got %q", EnvTenantShare, getenv(EnvTenantShare))
 	}
 	if v := strings.TrimSpace(getenv(EnvDailyBudget)); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -291,6 +310,7 @@ type Service struct {
 	limits  Limits
 	redact  *redact.Redactor
 	minute  *ratelimit.Limiter
+	turns   *places
 	tools   []*tool
 	byName  map[string]*tool
 	system  string
@@ -317,6 +337,7 @@ func New(o Options) (*Service, error) {
 	}
 	// a token bucket of TurnsPerMinute that refills over a minute
 	s.minute = ratelimit.New(ratelimit.Limit{Rate: float64(s.limits.TurnsPerMinute) / 60, Burst: s.limits.TurnsPerMinute})
+	s.turns = newPlaces(s.limits.MaxConcurrentTurns)
 	s.tools = s.buildTools()
 	s.byName = map[string]*tool{}
 	for _, t := range s.tools {

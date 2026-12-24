@@ -84,8 +84,8 @@ maturad:
 # The in-product assistant (docs/guide/kubernetes.md, "The in-product assistant"). true: operators choose and turn on
 # its model on Installation › Assistant; it starts turned off, so nothing connects to a model until one does. false
 # sets MATURA_ASSISTANT=off: no assistant routes, no button, no model connection, whatever the page says. Its limits
-# (MATURA_ASSISTANT_RATE_USER, _MAX_TOOL_CALLS, _TURN_TIMEOUT, _MAX_OUTPUT_TOKENS, _DAILY_TOKEN_BUDGET,
-# _RETENTION_DAYS) go in maturad.extraEnv. With networkPolicy.egress.enabled, a model server at a private address
+# (MATURA_ASSISTANT_RATE_USER, _MAX_TOOL_CALLS, _TURN_TIMEOUT, _MAX_OUTPUT_TOKENS, _MAX_INPUT_TOKENS, _MAX_TURNS,
+# _TENANT_SHARE, _DAILY_TOKEN_BUDGET, _RETENTION_DAYS) go in maturad.extraEnv. With networkPolicy.egress.enabled, a model server at a private address
 # (a local model in the cluster) must be listed in networkPolicy.egress.maturadTo.
 assistant:
   enabled: true
@@ -339,6 +339,7 @@ metrics:
       latencyP95Seconds: 1
       unsequencedEvents: 100
       webhookLagEvents: 100
+      webhookAgeSeconds: 1800           # an event a webhook endpoint has not received
       emailAgeSeconds: 1800
       poolSaturationRatio: 0.9          # connections in use of a database pool's maximum
       dependencyErrorRatio: 0.2         # share of calls to Keycloak or OpenFGA that fail (no answer or 5xx)

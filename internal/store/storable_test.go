@@ -43,6 +43,9 @@ func TestForeignErrorTextIsStored(t *testing.T) {
 		t.Fatalf("placement: %+v %v", p, err)
 	}
 
+	if _, err := st.StartBillingExport(ctx, "stripe"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.RecordUsage(ctx, app, tn.ID, []store.UsageEvent{{ID: ids.New().String(), Meter: "runs", Quantity: 1}}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestForeignErrorTextIsStored(t *testing.T) {
 		t.Fatalf("pending: %v %v", items, err)
 	}
 	rejected := []store.RejectedUsage{{Seq: items[0].Seq, Status: 400, Error: bad}}
-	if err := st.UsageExported(ctx, "stripe", items[0].Seq, 0, 0, rejected, errors.New(bad)); err != nil {
+	if err := st.UsageExported(ctx, "stripe", items[0].Seq, 0, 0, rejected, nil, errors.New(bad)); err != nil {
 		t.Fatalf("recording a refusal: %v", err)
 	}
 	letters, err := st.DeadLetters(ctx, 0, 10)

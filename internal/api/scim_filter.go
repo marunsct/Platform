@@ -344,8 +344,16 @@ func patchAt(res map[string]any, kind string, p scimPath, value any) error {
 		switch kind {
 		case "remove":
 			list, isList := cur.([]any)
-			items, hasItems := value.([]any)
-			if isList && hasItems { // remove the listed values (Entra ID removes group members this way)
+			if isList && value != nil {
+				// remove the values named, in a list (Entra ID removes group members this way) or as one object; only
+				// a removal that names none takes them all
+				items, hasItems := value.([]any)
+				if !hasItems {
+					if _, one := elemValue(value); !one {
+						return scimErr(400, "invalidValue", "the value of a remove must be a list, or an object with a value")
+					}
+					items = []any{value}
+				}
 				setCI(res, p.Attr, removeValues(list, items))
 				return nil
 			}

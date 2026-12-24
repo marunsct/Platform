@@ -17,6 +17,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **A new billing provider bills from its first round on**, not from the oldest usage kept; [rewind the
+  export](docs/guide/billing.md#bill-usage-from-before) for earlier usage. **Migrations 0115 and 0116** break nothing;
+  with Stripe and event ids over 50 characters read the
+  [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
+- **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
+  nothing. Scripts that complete large access reviews must expect 202
+  ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
 - **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
   and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
   ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
@@ -285,6 +292,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Usage is billed by one provider at most.** Where Matura cannot tell whether an event was counted, it does not bill:
+  the event becomes a dead letter with `may_be_counted: true` that `dead-letters:replay` leaves out
+  ([guide](docs/guide/billing.md#refused-usage)).
+- **Backlogs of usage and webhooks leave without pauses**: receivers see a higher rate while they catch up.
 - **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
   and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
   ([guide](docs/guide/data-agent.md#71-the-probes)).
@@ -292,6 +303,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   is 409. An app that repeats `:erased` within a minute gets the same answer, and nothing more is recorded.
 - A service added to an app's manifest gets its bindings at the provisioner's next round, as before; other bindings
   that are owed are looked for every 30 seconds instead of every two.
+- **Access reviews of any size**: a review with more than 500 grants is applied in steps. `:complete` answers 202 with
+  the new status `completing`, and the background finishes it, going on where it stopped if it is interrupted. A review
+  with more than 1,000 items is answered with `items` empty, `items_truncated: true` and `item_count`; its items are
+  listed in pages by the new `GET /v1/tenants/{tid}/access-reviews/{id}/items`.
+- **Consents of an agent** (`GET /v1/tenants/{tid}/agents/{id}/consents`) come in pages: `limit` (default and most 1,000),
+  `cursor` and `next_cursor`.
+- **SCIM groups**: a PATCH that adds or removes members touches those members only, and several at the same time all
+  succeed. Requests about groups may be 8 MB (other SCIM requests 1 MB).
+- **Role collections**: a change goes to the background (202, `applying`) when it gives or takes more than 5,000 roles in
+  all (people times roles changed), not only when it reaches more than 1,000 people.
 - **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
   that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
   `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
@@ -386,6 +407,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Revoking by hand a grant a role collection made answers 409 naming the collection.
 - Members land on their organisation's portal (`/portal/o/<address name>`) after sign-in, not on its Overview; owners
   and admins still land on the Overview. A member reaches the organisation's pages from **Organisation details**.
+- **The assistant's limits hold inside an answer, and are shared out.** An answer reads at most 150,000 input tokens over
+  all its model requests (`MATURA_ASSISTANT_MAX_INPUT_TOKENS`) and stops when its own use reaches the plan's limit or the
+  daily budget; it keeps what it holds and says why. While an installation has more than one active organisation,
+  **one organisation may use 25 % of `MATURA_ASSISTANT_DAILY_TOKEN_BUDGET` a day** (`MATURA_ASSISTANT_TENANT_SHARE`; 100
+  for no share). A replica works on 16 answers at a time (`MATURA_ASSISTANT_MAX_TURNS`), a quarter of them for one
+  organisation while there are others; one more is refused with 429 `assistant-busy` and `Retry-After`. The assistant
+  reads at most 16 KB of one result. Installation › Assistant says when no daily budget is set (`warnings` in
+  `GET /admin/v1/assistant`) ([limits](docs/guide/assistant.md#limits)).
 - The assistant's panel: the line under the message box names the model and links **What is sent?**; there is no
   "About the model" any more. The confirm button names the act (**Send invitation**, **Give access**…).
 - **Deleting a tenant now removes what identifies its people** when the deletion finishes: its verified domains (so
@@ -699,6 +728,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
+  a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
   installation's (agents, SCIM users, manifests) lock them in one order, as do an owner invitation sent again and its
   acceptance. If the database still ends a change because of another one, the answer is 503 `busy` with
@@ -736,6 +767,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
   limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
   refuses them fails the test.
+- The assistant sends a model request that failed at once, before anything was shown, a second time. A tool call the model
+  wrote wrongly goes back to it to correct. Neither that, nor an answer that ran out of time, nor a 429 of the provider
+  makes the assistant unavailable to everyone for a minute; the provider's `Retry-After` is kept to. The tokens of a
+  request that broke off are counted, by estimate.
 - With Anthropic, the assistant's input tokens include those read from and written to the prompt cache, so plan
   limits and the daily budget count the same thing for every provider. Recorded use rises accordingly.
 - `DELETE /v1/tenants/{tid}/grants/{id}` refuses a grant a directory group's mapping made (409), as revoking several
@@ -859,6 +894,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
+  alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;
   [data map guide §18](docs/guide/data-map.md#18-erasing-a-person-inside-your-app)). Erasing a person
   (`DELETE /v1/me`, `DELETE /admin/v1/users/{uid}`, a directory's delete) now makes one erase run per organisation the

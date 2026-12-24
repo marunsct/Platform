@@ -85,6 +85,7 @@ type Turn struct {
 	thread   store.AssistantThread
 	userSeq  int
 	in       input
+	budgets  []budget
 	closed   bool
 }
 
@@ -158,10 +159,18 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if g.MonthTokenLimit != nil && g.MonthTokens >= *g.MonthTokenLimit {
 		return nil, problem(http.StatusPaymentRequired, CodePlanLimit, "the organisation's plan allows no more assistant use this month")
 	}
+	var budgets []budget
+	if g.MonthTokenLimit != nil {
+		budgets = append(budgets, budget{*g.MonthTokenLimit - g.MonthTokens, planLimitText})
+	}
 	if g.UserToday.Turns >= s.limits.TurnsPerDay {
 		pr := problem(http.StatusTooManyRequests, CodeRateLimited, "you have reached today's limit of messages to the assistant")
 		pr.RetryAfter = time.Until(now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour))
 		return nil, pr
+	}
+	shared, err := s.o.Store.Shared(ctx, p)
+	if err != nil {
+		return nil, err
 	}
 	if b := s.limits.DailyTokenBudget; b > 0 {
 		u, err := s.o.Store.InstallationUsage(ctx, now)
@@ -170,6 +179,17 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 		}
 		if u.Tokens() >= b {
 			return nil, problem(http.StatusServiceUnavailable, CodeBudget, "the assistant is unavailable until tomorrow: the installation's daily budget is used up")
+		}
+		budgets = append(budgets, budget{b - u.Tokens(), budgetText})
+		if shared && s.limits.TenantShare < 100 {
+			if u, err = s.o.Store.TenantUsage(ctx, p, now); err != nil {
+				return nil, err
+			}
+			left := s.limits.share() - u.Tokens()
+			if left <= 0 {
+				return nil, problem(http.StatusServiceUnavailable, CodeBudget, "the assistant is unavailable to your organisation until tomorrow: it has used its share of the installation's daily budget")
+			}
+			budgets = append(budgets, budget{left, shareText})
 		}
 	}
 	th, err := s.o.Store.Thread(ctx, p, req.ConversationID)
@@ -207,14 +227,23 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if err != nil {
 		return nil, err
 	}
+	if !s.turns.take(p.TenantID, shared) {
+		s.minute.Return(key)
+		pr := problem(http.StatusTooManyRequests, CodeBusy, "the assistant is answering many people at the moment")
+		pr.RetryAfter = busyRetry
+		return nil, pr
+	}
 	lease, err := s.o.Store.AcquireTurn(ctx, p, req.ConversationID, s.limits.TurnTimeout+30*time.Second)
+	if err != nil {
+		s.turns.give(p.TenantID)
+	}
 	if errors.Is(err, store.ErrAssistantBusy) {
 		return nil, problem(http.StatusConflict, CodeBusy, store.ErrAssistantBusy.Error())
 	}
 	if err != nil {
 		return nil, err
 	}
-	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, in: in}
+	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, in: in, budgets: budgets}
 	if req.Answer != nil {
 		// checked again under the lease: another answer may have been stored since the conversation was read
 		if t.thread, err = s.o.Store.Thread(ctx, p, req.ConversationID); err == nil {
@@ -334,12 +363,13 @@ func titleOf(msg string) string {
 	return string(r[:79]) + "…"
 }
 
-// Close gives the turn's lease back. Run does it itself.
+// Close gives the turn's lease and its place back. Run does it itself.
 func (t *Turn) Close() {
 	if t.closed {
 		return
 	}
 	t.closed = true
+	defer t.s.turns.give(t.req.Principal.TenantID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = t.s.o.Store.ReleaseTurn(ctx, t.req.Principal, t.lease)
@@ -411,11 +441,13 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	res := TurnResult{Stop: StopEnd}
 	var text strings.Builder
 	model := ""
+	lastInput := 0 // what the request before used: the next one holds all of it
 	prov := s.o.Models.Provider()
 	tools := s.ProviderTools(t.settings)
 	note := contextNote(p, ts.level, t.req.Page, t.req.Record)
 
-	for prov != nil {
+	retried := false
+	for n := 0; prov != nil; n++ {
 		remaining := s.limits.MaxOutputTokens - res.OutputTokens
 		if remaining <= 0 {
 			res.Stop = StopMaxTokens
@@ -427,8 +459,23 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 			remaining = min(remaining, t.settings.MaxOutputTokens)
 		}
 		req := provider.Request{System: s.system, Context: note, Tools: tools, Messages: messages, MaxOutputTokens: remaining}
+		estimate := requestChars(req) / 4
+		if why := t.spent(res, max(estimate, lastInput)); n > 0 && why != "" {
+			res.Stop = StopMaxTokens
+			text.WriteString(why)
+			emit(Event{EventText, map[string]string{"text": why}})
+			break
+		}
 		stream, err := prov.Stream(ctx, req)
 		if err != nil {
+			if ctx.Err() != nil { // sent, and cut short while the model worked on it
+				res.InputTokens += estimate
+			}
+			if wait, ok := retryAfter(ctx, err); ok && !retried {
+				retried = true
+				pause(ctx, wait)
+				continue
+			}
 			res.Stop = t.failed(ctx, err, &text, emit)
 			break
 		}
@@ -456,15 +503,24 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 			if serr == nil {
 				serr = &provider.Error{Code: provider.CodeProtocol, Message: "the stream ended without its end"}
 			}
+			// the provider worked on it and will bill it, but did not say how much
+			res.InputTokens += estimate
+			res.OutputTokens += (stepText.Len() + callChars(calls)) / 4
+			if wait, ok := retryAfter(ctx, serr); ok && !retried && stepText.Len() == 0 {
+				retried = true
+				pause(ctx, wait)
+				continue
+			}
 			text.WriteString(stepText.String())
 			res.Stop = t.failed(ctx, serr, &text, emit)
 			break
 		}
 		in, out := done.Usage.InputTokens, done.Usage.OutputTokens
 		if in == 0 && out == 0 { // a provider that reports nothing: four characters a token
-			in = requestChars(req) / 4
+			in = estimate
 			out = (stepText.Len() + callChars(calls)) / 4
 		}
+		retried, lastInput = false, in
 		res.InputTokens += in
 		res.OutputTokens += out
 		if done.Model != "" {

@@ -48,6 +48,15 @@ const (
 // collection is marked applying and the worker (ApplyRoleCollections) brings the grants in line. A variable for tests.
 var CollectionInRequest = 1000
 
+// CollectionWorkInRequest is how many roles a change gives or takes in the request's transaction: people times roles
+// changed. Above it the change goes to the background as well. A variable for tests.
+var CollectionWorkInRequest = 5000
+
+// inRequest says whether a change of so many roles for so many people is made in the request's transaction.
+func inRequest(people, roles int) bool {
+	return people <= CollectionInRequest && people*max(roles, 1) <= CollectionWorkInRequest
+}
+
 // RoleCollection is a collection as the API and a tenant export show it.
 type RoleCollection struct {
 	ID          uuid.UUID            `json:"id"`
@@ -1121,7 +1130,8 @@ func refuseWhileSignupLink(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) e
 
 // UpdateRoleCollection changes a collection (ifVersion, when not 0, must be its version). New roles reach everyone
 // who holds it and removed ones go from everyone that nothing else gives them, in this transaction for up to
-// CollectionInRequest people; above that the answer's State is applying and the worker finishes. A sign-up link that
+// CollectionInRequest people and CollectionWorkInRequest roles in all; above that the answer's State is applying and the
+// worker finishes. A sign-up link that
 // works and names the collection refuses an added role that is an app's owner role or holds "*"; any that works refuses
 // a change of the roles or of on_join that leaves such a role in a collection given to everyone who joins.
 func (s *Store) UpdateRoleCollection(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p RoleCollectionPatch,
@@ -1211,7 +1221,11 @@ func (s *Store) UpdateRoleCollection(ctx context.Context, sc Scope, tenantID, id
 					return err
 				}
 				change["people"] = len(affected)
-				if len(affected) > CollectionInRequest {
+				roles := len(added) + len(removed)
+				if cur.State == "applying" {
+					roles = MaxCollectionItems // and what the worker has left of earlier changes
+				}
+				if !inRequest(len(affected), roles) {
 					state = "applying"
 				} else {
 					if err := reconcileCollections(ctx, tx, tenantID, affected); err != nil {
@@ -1251,8 +1265,8 @@ func itemKey(it RoleCollectionItem) string {
 }
 
 // DeleteRoleCollection deletes a collection: everyone who held it loses the roles it gave that nothing else gives
-// them. Refused (ErrConflict) while a pending invitation or a sign-up link that works names it. For more than
-// CollectionInRequest people it takes several transactions, CollectionBatch people each, within this call: the first
+// them. Refused (ErrConflict) while a pending invitation or a sign-up link that works names it. For more than one
+// transaction handles (inRequest) it takes several transactions, CollectionBatch people each, within this call: the first
 // takes the roles and holders out of the collection and marks it applying, so that if the call stops half way the
 // worker finishes the revocations and an empty collection is left, to be deleted again.
 func (s *Store) DeleteRoleCollection(ctx context.Context, sc Scope, tenantID, id uuid.UUID) error {
@@ -1291,7 +1305,7 @@ func (s *Store) DeleteRoleCollection(ctx context.Context, sc Scope, tenantID, id
 				return err
 			}
 		}
-		if len(affected) <= CollectionInRequest {
+		if inRequest(len(affected), len(cur.Items)) {
 			if err := reconcileCollections(ctx, tx, tenantID, affected); err != nil {
 				return err
 			}
@@ -1360,8 +1374,8 @@ func (s *Store) reconcileInBatches(ctx context.Context, sc Scope, tenantID uuid.
 }
 
 // AssignRoleCollection gives a collection to an active member (userID) or a directory group (group, named as group
-// mappings name groups). source is manual from the API. applying is true when the group has more than
-// CollectionInRequest members: the worker makes their grants.
+// mappings name groups). source is manual from the API. applying is true when the group has more
+// members than one transaction handles (inRequest): the worker makes their grants.
 func (s *Store) AssignRoleCollection(ctx context.Context, sc Scope, tenantID, id, userID uuid.UUID, group, source string) (
 	out RoleCollectionAssignment, applying bool, err error) {
 	if (userID == uuid.Nil) == (group == "") {
@@ -1405,7 +1419,7 @@ func (s *Store) AssignRoleCollection(ctx context.Context, sc Scope, tenantID, id
 			}
 			return mapErr(err)
 		}
-		if applying, err = applyToPeople(ctx, tx, tenantID, id, users); err != nil {
+		if applying, err = applyToPeople(ctx, tx, tenantID, c, users); err != nil {
 			return err
 		}
 		if out, err = getAssignment(ctx, tx, tenantID, id, aid); err != nil {
@@ -1419,9 +1433,9 @@ func (s *Store) AssignRoleCollection(ctx context.Context, sc Scope, tenantID, id
 }
 
 // applyToPeople reconciles the people a change of the collection concerns now, or marks the collection applying for
-// the worker when they are more than CollectionInRequest.
-func applyToPeople(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, users []uuid.UUID) (bool, error) {
-	if len(users) <= CollectionInRequest {
+// the worker when that is more than one transaction handles (inRequest).
+func applyToPeople(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c RoleCollection, users []uuid.UUID) (bool, error) {
+	if inRequest(len(users), len(c.Items)) {
 		return false, reconcileCollections(ctx, tx, tenantID, users)
 	}
 	v, err := nextVersion(ctx, tx)
@@ -1429,7 +1443,7 @@ func applyToPeople(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, users
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE role_collection SET state = 'applying', version = $3, updated_at = now()
-		WHERE tenant_id = $1 AND id = $2`, tenantID, id, v)
+		WHERE tenant_id = $1 AND id = $2`, tenantID, c.ID, v)
 	return true, err
 }
 
@@ -1469,7 +1483,7 @@ func (s *Store) UnassignRoleCollection(ctx context.Context, sc Scope, tenantID, 
 			tenantID, assignmentID); err != nil {
 			return err
 		}
-		if applying, err = applyToPeople(ctx, tx, tenantID, id, users); err != nil {
+		if applying, err = applyToPeople(ctx, tx, tenantID, c, users); err != nil {
 			return err
 		}
 		var group *string

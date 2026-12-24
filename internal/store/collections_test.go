@@ -375,6 +375,39 @@ func TestCollectionBackground(t *testing.T) {
 	}
 }
 
+// TestCollectionBackgroundByWork: a change that gives or takes many roles goes to the background although it reaches
+// few people, and so does a small one on top of it.
+func TestCollectionBackgroundByWork(t *testing.T) {
+	defer func(n int) { store.CollectionWorkInRequest = n }(store.CollectionWorkInRequest)
+	store.CollectionWorkInRequest = 5
+	w := newCollectionWorld(t, 3)
+	team := w.collection(t, "Team")
+	for _, u := range w.members {
+		w.assign(t, team, u)
+	}
+	change := func(state string, items ...store.RoleCollectionItem) {
+		t.Helper()
+		got, err := w.st.UpdateRoleCollection(ctx, w.sc, w.t.ID, team.ID, store.RoleCollectionPatch{Items: &items}, 0)
+		if err != nil || got.State != state {
+			t.Fatalf("want %s: %v %+v", state, err, got)
+		}
+	}
+	change("ready", item("devflow", "viewer")) // 3 people, 1 role
+	want(t, "at once", w.roles(t, w.members[0]), "devflow:viewer")
+	change("applying", item("devflow", "operator"), item("notes", "reader")) // 1 role less, 2 more
+	want(t, "not yet", w.roles(t, w.members[0]), "devflow:viewer")
+	change("applying", item("devflow", "operator")) // 1 role less, on top of what is left
+	if n, err := w.st.ApplyRoleCollections(ctx); err != nil || n != 1 {
+		t.Fatalf("apply: %d %v", n, err)
+	}
+	for _, u := range w.members {
+		want(t, "applied", w.roles(t, u), "devflow:operator")
+	}
+	if got, _ := w.st.GetRoleCollection(ctx, w.sc, w.t.ID, team.ID); got.State != "ready" {
+		t.Fatalf("state %s", got.State)
+	}
+}
+
 // TestJoinGivesCollections: what a join path runs (work package B2): the named collections and those for everyone who
 // joins become the person's, with the join's source.
 func TestJoinGivesCollections(t *testing.T) {

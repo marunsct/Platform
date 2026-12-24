@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/billing"
 	"github.com/marunsct/Platform/internal/ids"
@@ -67,13 +68,15 @@ func (p *provider) delivered() []int64 {
 type env struct {
 	t              *testing.T
 	st             *store.Store
+	pool           *pgxpool.Pool
 	app            store.App
 	linked, orphan uuid.UUID // with and without a billing customer
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{t: t, st: store.New(testdb.New(t))}
+	pool := testdb.New(t)
+	e := &env{t: t, st: store.New(pool), pool: pool}
 	var err error
 	e.app, _, err = e.st.ApplyApp(ctx, operator, store.Manifest{Slug: "devflow",
 		Auth:  store.ManifestAuth{RedirectURIs: []string{"http://localhost:8000/cb"}, PublicClient: true},
@@ -98,6 +101,10 @@ func newEnv(t *testing.T) *env {
 	}
 	if _, err := e.st.SetBillingCustomer(ctx, operator, e.linked, "lago", "cus_acme", ""); err != nil {
 		t.Fatal(err)
+	}
+	// usage from before a provider's first round is not sent: these tests begin after it
+	if n, err := (&billing.Exporter{Store: e.st, Adapter: &provider{}}).Round(ctx); n != 0 || err != nil {
+		t.Fatalf("the first round: %d %v", n, err)
 	}
 	return e
 }

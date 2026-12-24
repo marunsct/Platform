@@ -4,10 +4,12 @@ package redact
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/assistant/catalogue"
 )
@@ -190,5 +192,50 @@ func TestListsCutAndProblems(t *testing.T) {
 	res, _ = r.Response("listAudit", 200, http.Header{}, []byte("{\"a\":1}\n{\"a\":2}\n"))
 	if !strings.Contains(string(res.Body), "not JSON") {
 		t.Errorf("ndjson: %s", res.Body)
+	}
+}
+
+// TestLargeResultsAreCut: one result is at most MaxResult bytes: its longest lists are cut to their first items, and
+// what is too large all the same to its first characters.
+func TestLargeResultsAreCut(t *testing.T) {
+	r := New(cat(t))
+	var items []any
+	for i := range 50 {
+		items = append(items, map[string]any{"action": "tenant.updated", "resource": fmt.Sprint(i), "data": map[string]any{
+			"old": strings.Repeat("a", 280), "new": strings.Repeat("b", 280)}})
+	}
+	body, _ := json.Marshal(map[string]any{"items": items, "next_cursor": "c2"})
+	res, err := r.Response("listAudit", 200, http.Header{}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Items []struct{ Resource string }
+		Next  string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(res.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got.Items); !res.Truncated || len(res.Body) > MaxResult || len(res.Body) < MaxResult*3/4 || n == 0 ||
+		got.Items[0].Resource != "0" || got.Next != "c2" {
+		t.Errorf("truncated %v, %d bytes, %d items", res.Truncated, len(res.Body), n)
+	}
+
+	data := map[string]any{}
+	for i := range 300 {
+		data[fmt.Sprintf("key%03d", i)] = strings.Repeat("é\"", 100)
+	}
+	body, _ = json.Marshal(map[string]any{"items": []any{map[string]any{"action": "x", "data": data}}})
+	res, _ = r.Response("listAudit", 200, http.Header{}, body)
+	var text string
+	if err := json.Unmarshal(res.Body, &text); err != nil || !res.Truncated || !res.Tainted || len(res.Body) > MaxResult ||
+		len(res.Body) < MaxResult/2 || !utf8.ValidString(text) || !strings.HasPrefix(text, `{"items":[{"action":"x"`) {
+		t.Errorf("one large item: %v, %d bytes, %.80s", err, len(res.Body), res.Body)
+	}
+
+	// what fits is as it was
+	res, _ = r.Response("listAudit", 200, http.Header{}, []byte(`{"items":[{"action":"x"}]}`))
+	if res.Truncated || string(res.Body) != `{"items":[{"action":"x"}]}` {
+		t.Errorf("a small result: %s", res.Body)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,22 +18,40 @@ import (
 
 // Access reviews (TS11, technical specification §18.4).
 
+// MaxInlineReviewItems is how many items a review may have and still be answered with all of them; a larger one is
+// read a page at a time (ListAccessReviewItems).
+const MaxInlineReviewItems = 1000
+
+// ReviewBatch is how many grants one transaction of a review's completion decides, with the tenant locked. A variable
+// for tests.
+var ReviewBatch = 500
+
+// reviewRound is how long one call of CompleteDueAccessReviews starts new transactions; what is left waits for the
+// next, so that the worker's other tasks have their turn.
+const reviewRound = 2 * time.Minute
+
+// AccessReview is a review. Its status is open, completing (its decisions are being applied, in several transactions),
+// completed or cancelled.
 type AccessReview struct {
-	ID          uuid.UUID          `json:"id"`
-	TenantID    uuid.UUID          `json:"tenant_id"`
-	Name        string             `json:"name"`
-	Status      string             `json:"status"`
-	OnPending   string             `json:"on_pending"`
-	DueAt       time.Time          `json:"due_at"`
-	CreatedBy   *uuid.UUID         `json:"created_by"`
-	CreatedAt   time.Time          `json:"created_at"`
-	CompletedAt *time.Time         `json:"completed_at"`
-	CompletedBy *uuid.UUID         `json:"completed_by"`
-	Kept        int                `json:"kept"`
-	Revoked     int                `json:"revoked"`
-	Version     int64              `json:"version"`
-	Pending     int                `json:"pending"`
-	Items       []AccessReviewItem `json:"items,omitempty"`
+	ID          uuid.UUID  `json:"id"`
+	TenantID    uuid.UUID  `json:"tenant_id"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	OnPending   string     `json:"on_pending"`
+	DueAt       time.Time  `json:"due_at"`
+	CreatedBy   *uuid.UUID `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	CompletedBy *uuid.UUID `json:"completed_by"`
+	Kept        int        `json:"kept"`
+	Revoked     int        `json:"revoked"`
+	Version     int64      `json:"version"`
+	Pending     int        `json:"pending"`
+	ItemCount   int        `json:"item_count"`
+	// Items is nil where a list leaves items out, and empty with ItemsTruncated where there are more than
+	// MaxInlineReviewItems.
+	Items          []AccessReviewItem `json:"items,omitzero"`
+	ItemsTruncated bool               `json:"items_truncated,omitempty"`
 }
 
 type AccessReviewItem struct {
@@ -55,12 +74,14 @@ type AccessReviewItem struct {
 
 const reviewCols = `r.id, r.tenant_id, r.name, r.status, r.on_pending, r.due_at, r.created_by, r.created_at,
 	r.completed_at, r.completed_by, r.kept, r.revoked, r.version,
-	(SELECT count(*) FROM access_review_item i WHERE i.review_id = r.id AND i.decision = 'pending')`
+	(SELECT ARRAY[count(*) FILTER (WHERE i.decision = 'pending'), count(*)] FROM access_review_item i WHERE i.review_id = r.id)`
 
 func scanReview(row pgx.Row) (AccessReview, error) {
 	var r AccessReview
+	var counts [2]int
 	err := row.Scan(&r.ID, &r.TenantID, &r.Name, &r.Status, &r.OnPending, &r.DueAt, &r.CreatedBy, &r.CreatedAt,
-		&r.CompletedAt, &r.CompletedBy, &r.Kept, &r.Revoked, &r.Version, &r.Pending)
+		&r.CompletedAt, &r.CompletedBy, &r.Kept, &r.Revoked, &r.Version, &counts)
+	r.Pending, r.ItemCount = counts[0], counts[1]
 	return r, err
 }
 
@@ -73,12 +94,31 @@ func reviewItems(ctx context.Context, tx pgx.Tx, reviewID uuid.UUID) ([]AccessRe
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AccessReviewItem, error) {
-		var it AccessReviewItem
-		err := r.Scan(&it.ID, &it.Kind, &it.GrantID, &it.UserID, &it.UserKind, &it.Email, &it.DisplayName, &it.App,
-			&it.Role, &it.WorkspaceID, &it.Decision, &it.DecidedBy, &it.DecidedAt, &it.Note, &it.Outcome)
-		return it, err
-	})
+	return pgx.CollectRows(rows, collectReviewItem)
+}
+
+func scanReviewItem(row pgx.Row) (AccessReviewItem, error) {
+	var it AccessReviewItem
+	err := row.Scan(&it.ID, &it.Kind, &it.GrantID, &it.UserID, &it.UserKind, &it.Email, &it.DisplayName, &it.App,
+		&it.Role, &it.WorkspaceID, &it.Decision, &it.DecidedBy, &it.DecidedAt, &it.Note, &it.Outcome)
+	return it, err
+}
+
+func collectReviewItem(r pgx.CollectableRow) (AccessReviewItem, error) { return scanReviewItem(r) }
+
+// answerReview reads a review as a request about one review answers it: with its items, unless they are too many.
+func answerReview(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (AccessReview, error) {
+	r, err := scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1 AND r.tenant_id = $2`,
+		id, tenantID))
+	if err != nil {
+		return r, mapErr(err)
+	}
+	if r.ItemCount > MaxInlineReviewItems {
+		r.Items, r.ItemsTruncated = []AccessReviewItem{}, true
+		return r, nil
+	}
+	r.Items, err = reviewItems(ctx, tx, id)
+	return r, err
 }
 
 func reviewSubject(r AccessReview) string {
@@ -140,14 +180,11 @@ func (s *Store) StartAccessReview(ctx context.Context, sc Scope, tenantID uuid.U
 				return err
 			}
 		}
-		if out, err = scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1`, id)); err != nil {
-			return err
-		}
-		if out.Items, err = reviewItems(ctx, tx, id); err != nil {
+		if out, err = answerReview(ctx, tx, tenantID, id); err != nil {
 			return err
 		}
 		return audit(ctx, tx, tenantID, "access_review.started", reviewSubject(out),
-			map[string]any{"name": out.Name, "due_at": out.DueAt, "items": len(out.Items), "on_pending": out.OnPending})
+			map[string]any{"name": out.Name, "due_at": out.DueAt, "items": out.ItemCount, "on_pending": out.OnPending})
 	})
 	return out, err
 }
@@ -178,16 +215,48 @@ func (s *Store) ListAccessReviews(ctx context.Context, sc Scope, tenantID uuid.U
 	return out, next, nil
 }
 
-// GetAccessReview returns a review with its items.
+// ListAccessReviewItems lists a review's items by the person's address (people without one last), a page at a time;
+// next is "" on the last page.
+func (s *Store) ListAccessReviewItems(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p Page) (out []AccessReviewItem, next string, err error) {
+	after, err := p.after("access-review-items", "bsu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		var found bool
+		if err := tx.QueryRow(ctx, `SELECT true FROM access_review WHERE id = $1 AND tenant_id = $2`, id, tenantID).
+			Scan(&found); err != nil {
+			return mapErr(err)
+		}
+		rows, err := tx.Query(ctx, `SELECT `+reviewItemCols+` FROM access_review_item i JOIN app_user u ON u.id = i.user_id
+			WHERE i.review_id = $1 AND ($2 OR (u.email IS NULL, coalesce(u.email, ''), i.id) > ($3, $4, $5::uuid))
+			ORDER BY u.email IS NULL, coalesce(u.email, ''), i.id LIMIT $6`, id, after == nil, keyAt(after, 0) == "true",
+			keyAt(after, 1), uuidOr(keyAt(after, 2)), p.Size()+1)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, collectReviewItem)
+		return err
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "access-review-items", func(it AccessReviewItem) []string {
+		email := ""
+		if it.Email != nil {
+			email = *it.Email
+		}
+		return []string{strconv.FormatBool(it.Email == nil), email, it.ID.String()}
+	})
+	return out, next, nil
+}
+
+// GetAccessReview returns a review with its items, when they are at most MaxInlineReviewItems.
 func (s *Store) GetAccessReview(ctx context.Context, sc Scope, tenantID, id uuid.UUID) (AccessReview, error) {
 	var out AccessReview
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		var err error
-		if out, err = scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1 AND r.tenant_id = $2`,
-			id, tenantID)); err != nil {
-			return mapErr(err)
-		}
-		out.Items, err = reviewItems(ctx, tx, id)
+		out, err = answerReview(ctx, tx, tenantID, id)
 		return err
 	})
 	return out, err
@@ -230,16 +299,10 @@ func (s *Store) DecideAccessReviewItem(ctx context.Context, sc Scope, tenantID, 
 			WHERE id = $1`, itemID, decision, decidedBy, decidedAt, note); err != nil {
 			return err
 		}
-		items, err := reviewItems(ctx, tx, reviewID)
-		if err != nil {
-			return err
-		}
-		for _, it := range items {
-			if it.ID == itemID {
-				out = it
-			}
-		}
-		return nil
+		var err error
+		out, err = scanReviewItem(tx.QueryRow(ctx, `SELECT `+reviewItemCols+` FROM access_review_item i
+			JOIN app_user u ON u.id = i.user_id WHERE i.id = $1`, itemID))
+		return err
 	})
 	return out, err
 }
@@ -265,70 +328,136 @@ func activeOwners(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[uuid.
 // their app role grant (grant.revoked) or have their tenant role lowered to member (membership.updated). An owner is
 // lowered only when someone who still is an owner marked the item revoke, never because nobody decided, and the last
 // owner never. by is nil when the deadline completes it.
+//
+// A review with more than ReviewBatch grants is answered as completing: its tenant roles and its first grants are
+// done, and CompleteDueAccessReviews does the rest.
 func (s *Store) CompleteAccessReview(ctx context.Context, sc Scope, tenantID, reviewID uuid.UUID, by *uuid.UUID) (AccessReview, error) {
 	var out AccessReview
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		if err := lockTenant(ctx, tx, tenantID); err != nil {
-			return err
-		}
-		r, err := scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1 AND r.tenant_id = $2 FOR UPDATE`,
-			reviewID, tenantID))
+		r, err := lockReview(ctx, tx, tenantID, reviewID)
 		if err != nil {
-			return mapErr(err)
+			return err
 		}
 		if r.Status != "open" {
 			return invalid("the review is %s", r.Status)
 		}
-		items, err := reviewItems(ctx, tx, reviewID)
-		if err != nil {
+		if err := startCompleting(ctx, tx, &r, by); err != nil {
 			return err
 		}
-		// the owners as the review finds them, before it lowers any
-		owners, err := activeOwners(ctx, tx, tenantID)
-		if err != nil {
-			return err
-		}
-		kept, revoked := 0, 0
-		for _, it := range items {
-			revoke := it.Decision == "revoke" || (it.Decision == "pending" && r.OnPending == "revoke")
-			outcome := "kept"
-			if revoke {
-				byOwner := it.Decision == "revoke" && it.DecidedBy != nil && owners[*it.DecidedBy]
-				if outcome, err = applyRevoke(ctx, tx, tenantID, it, byOwner); err != nil {
-					return err
-				}
-			}
-			if outcome == "revoked" {
-				revoked++
-			} else {
-				kept++
-			}
-			if _, err := tx.Exec(ctx, `UPDATE access_review_item SET outcome = $2 WHERE id = $1`, it.ID, outcome); err != nil {
-				return err
-			}
-		}
-		v, err := nextVersion(ctx, tx)
-		if err != nil {
-			return err
-		}
-		var byID any
-		if by != nil {
-			byID = *by
-		}
-		if _, err := tx.Exec(ctx, `UPDATE access_review SET status = 'completed', completed_at = now(), completed_by = $2,
-			kept = $3, revoked = $4, version = $5 WHERE id = $1`, reviewID, byID, kept, revoked, v); err != nil {
-			return err
-		}
-		if out, err = scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1`, reviewID)); err != nil {
-			return err
-		}
-		if out.Items, err = reviewItems(ctx, tx, reviewID); err != nil {
-			return err
-		}
-		return audit(ctx, tx, tenantID, "access_review.completed", reviewSubject(out),
-			map[string]any{"name": out.Name, "kept": kept, "revoked": revoked, "by_deadline": by == nil})
+		out, err = answerReview(ctx, tx, tenantID, reviewID)
+		return err
 	})
 	return out, err
+}
+
+// lockReview locks the tenant (as reconciling collections and lowering owners need), then the review, and reads it.
+func lockReview(ctx context.Context, tx pgx.Tx, tenantID, reviewID uuid.UUID) (AccessReview, error) {
+	if err := lockTenant(ctx, tx, tenantID); err != nil {
+		return AccessReview{}, err
+	}
+	r, err := scanReview(tx.QueryRow(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.id = $1 AND r.tenant_id = $2 FOR UPDATE`,
+		reviewID, tenantID))
+	return r, mapErr(err)
+}
+
+// startCompleting closes an open review to decisions and applies its tenant roles, all of them in this transaction:
+// who may lower an owner depends on who the owners are now, and a role given again afterwards, while the grants are
+// still being applied, is not the one that was reviewed. A grant needs no such care: one given again is another grant.
+// The first batch of grants follows; when more are left the start is recorded, with who completed the review.
+func startCompleting(ctx context.Context, tx pgx.Tx, r *AccessReview, by *uuid.UUID) error {
+	items, err := undoneItems(ctx, tx, r.ID, "tenant_role", nil)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE access_review SET status = 'completing', completed_by = $2 WHERE id = $1`,
+		r.ID, by); err != nil {
+		return err
+	}
+	r.Status, r.CompletedBy = "completing", by
+	if err := applyItems(ctx, tx, r, items); err != nil {
+		return err
+	}
+	if err := completeBatch(ctx, tx, r); err != nil || r.Status != "completing" {
+		return err
+	}
+	return audit(ctx, tx, r.TenantID, "access_review.completing", reviewSubject(*r),
+		map[string]any{"name": r.Name, "items": r.ItemCount, "by_deadline": by == nil})
+}
+
+// completeBatch applies the next ReviewBatch grants of a completing review and, when none is left after them,
+// completes it. Each item's outcome is saved with what was done about it, and an item that has one is never looked at
+// again: a completion that stops between two batches goes on with the items nobody has applied.
+func completeBatch(ctx context.Context, tx pgx.Tx, r *AccessReview) error {
+	more := ReviewBatch + 1
+	items, err := undoneItems(ctx, tx, r.ID, "grant", &more)
+	if err != nil {
+		return err
+	}
+	left := len(items) > ReviewBatch
+	if left {
+		items = items[:ReviewBatch]
+	}
+	if err := applyItems(ctx, tx, r, items); err != nil {
+		return err
+	}
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if left {
+		_, err := tx.Exec(ctx, `UPDATE access_review SET kept = $2, revoked = $3, version = $4 WHERE id = $1`,
+			r.ID, r.Kept, r.Revoked, v)
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE access_review SET status = 'completed', completed_at = now(), kept = $2,
+		revoked = $3, version = $4 WHERE id = $1`, r.ID, r.Kept, r.Revoked, v); err != nil {
+		return err
+	}
+	r.Status = "completed"
+	return audit(ctx, tx, r.TenantID, "access_review.completed", reviewSubject(*r), map[string]any{"name": r.Name,
+		"kept": r.Kept, "revoked": r.Revoked, "by_deadline": r.CompletedBy == nil, "completed_by": r.CompletedBy})
+}
+
+// undoneItems are the items of a kind that have no outcome yet, at most limit of them.
+func undoneItems(ctx context.Context, tx pgx.Tx, reviewID uuid.UUID, kind string, limit *int) ([]AccessReviewItem, error) {
+	rows, err := tx.Query(ctx, `SELECT `+reviewItemCols+` FROM access_review_item i JOIN app_user u ON u.id = i.user_id
+		WHERE i.review_id = $1 AND i.kind = $2 AND i.outcome IS NULL ORDER BY i.id LIMIT $3`, reviewID, kind, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectReviewItem)
+}
+
+// applyItems does what was decided about items, saves their outcomes and counts them in r.
+func applyItems(ctx context.Context, tx pgx.Tx, r *AccessReview, items []AccessReviewItem) error {
+	// the owners as the review finds them, before it lowers any
+	owners, err := activeOwners(ctx, tx, r.TenantID)
+	if err != nil {
+		return err
+	}
+	var kept []uuid.UUID
+	for _, it := range items {
+		if it.Decision == "keep" || (it.Decision == "pending" && r.OnPending != "revoke") {
+			kept = append(kept, it.ID)
+			r.Kept++
+			continue
+		}
+		byOwner := it.Decision == "revoke" && it.DecidedBy != nil && owners[*it.DecidedBy]
+		outcome, err := applyRevoke(ctx, tx, r.TenantID, it, byOwner)
+		if err != nil {
+			return err
+		}
+		if outcome == "revoked" {
+			r.Revoked++
+		} else {
+			r.Kept++
+		}
+		if _, err := tx.Exec(ctx, `UPDATE access_review_item SET outcome = $2 WHERE id = $1`, it.ID, outcome); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE access_review_item SET outcome = 'kept' WHERE id = ANY($1)`, kept)
+	return err
 }
 
 // applyRevoke takes the item's access away, unless there is a reason to keep it, and returns the item's outcome.
@@ -353,7 +482,7 @@ func applyRevoke(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, it AccessRe
 		if err := revokeGrant(ctx, tx, g); err != nil {
 			return "", err
 		}
-		// a collection the person holds may want the role this grant gave by hand (CompleteAccessReview holds the
+		// a collection the person holds may want the role this grant gave by hand (lockReview took the
 		// tenant's lock, as reconciling needs)
 		return "revoked", reconcileCollections(ctx, tx, tenantID, []uuid.UUID{g.SubjectID})
 	default: // tenant_role
@@ -403,20 +532,25 @@ func (s *Store) CancelAccessReview(ctx context.Context, sc Scope, tenantID, revi
 	})
 }
 
-// CompleteDueAccessReviews completes open reviews past their deadline, the most overdue first (the lifecycle
-// worker). One that fails is skipped and reported in the joined error; the others go on.
+// CompleteDueAccessReviews completes open reviews past their deadline and goes on with those being completed (the
+// lifecycle worker), the most overdue first and a batch of each in turn, so that a large one does not hold up the
+// others. One that fails is left for the next call and reported in the joined error; the others go on. It returns how
+// many are done.
 func (s *Store) CompleteDueAccessReviews(ctx context.Context) (int, error) {
 	type due struct{ id, tenant uuid.UUID }
 	var list []due
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, tenant_id FROM access_review WHERE status = 'open' AND due_at <= now()
-			ORDER BY due_at LIMIT 100`)
+		rows, err := tx.Query(ctx, `(SELECT id, tenant_id, due_at FROM access_review WHERE status = 'completing' ORDER BY due_at LIMIT 100)
+			UNION ALL (SELECT id, tenant_id, due_at FROM access_review WHERE status = 'open' AND due_at <= now()
+				ORDER BY due_at LIMIT 100)
+			ORDER BY due_at`)
 		if err != nil {
 			return err
 		}
 		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
 			var d due
-			return d, r.Scan(&d.id, &d.tenant)
+			var at time.Time
+			return d, r.Scan(&d.id, &d.tenant, &at)
 		})
 		return err
 	})
@@ -425,16 +559,48 @@ func (s *Store) CompleteDueAccessReviews(ctx context.Context) (int, error) {
 	}
 	n := 0
 	var errs []error
-	for _, d := range list {
-		ctx := WithActor(ctx, Actor{Kind: "system", Email: "access-review-deadline"})
-		if _, err := s.CompleteAccessReview(ctx, Scope{Operator: true}, d.tenant, d.id, nil); err != nil {
-			if _, ok := err.(*InvalidError); ok { // completed meanwhile
-				continue
+	for start := time.Now(); len(list) > 0 && time.Since(start) < reviewRound; {
+		var left []due
+		for _, d := range list {
+			status, err := s.continueReview(ctx, d.tenant, d.id)
+			switch {
+			case errors.Is(err, ErrNotFound): // deleted meanwhile, with its tenant
+			case err != nil:
+				errs = append(errs, fmt.Errorf("access review %s of tenant %s: %w", d.id, d.tenant, err))
+			case status == "completing":
+				left = append(left, d)
+			case status == "completed":
+				n++
 			}
-			errs = append(errs, fmt.Errorf("access review %s of tenant %s: %w", d.id, d.tenant, err))
-			continue
 		}
-		n++
+		list = left
 	}
 	return n, errors.Join(errs...)
+}
+
+// continueReview applies the next batch of a review that is past its deadline or already being completed, and returns
+// its state after it; "" when there was nothing to do.
+func (s *Store) continueReview(ctx context.Context, tenantID, reviewID uuid.UUID) (status string, err error) {
+	err = s.tx(ctx, Scope{Operator: true}.InTenant(tenantID), func(tx pgx.Tx) error {
+		r, err := lockReview(ctx, tx, tenantID, reviewID)
+		if err != nil {
+			return err
+		}
+		if r.Status != "open" && r.Status != "completing" { // done meanwhile
+			return nil
+		}
+		actor := Actor{Kind: "system", Email: "access-review-deadline"}
+		if r.CompletedBy != nil {
+			actor.Email = "access-review" // the rest of what a person started
+		}
+		ctx := WithActor(ctx, actor)
+		if r.Status == "open" {
+			err = startCompleting(ctx, tx, &r, nil)
+		} else {
+			err = completeBatch(ctx, tx, &r)
+		}
+		status = r.Status
+		return err
+	})
+	return status, err
 }

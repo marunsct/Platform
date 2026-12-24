@@ -157,7 +157,8 @@ type Config struct {
 	AssistantOff bool
 	// AssistantLimits are the assistant's limits and retention: MATURA_ASSISTANT_RATE_USER,
 	// MATURA_ASSISTANT_MAX_TOOL_CALLS, MATURA_ASSISTANT_TURN_TIMEOUT, MATURA_ASSISTANT_MAX_OUTPUT_TOKENS,
-	// MATURA_ASSISTANT_DAILY_TOKEN_BUDGET and MATURA_ASSISTANT_RETENTION_DAYS (assistant.LimitsFromEnv).
+	// MATURA_ASSISTANT_MAX_INPUT_TOKENS, MATURA_ASSISTANT_DAILY_TOKEN_BUDGET, MATURA_ASSISTANT_TENANT_SHARE,
+	// MATURA_ASSISTANT_MAX_TURNS and MATURA_ASSISTANT_RETENTION_DAYS (assistant.LimitsFromEnv).
 	AssistantLimits assistant.Limits
 	// AssistantFakeScript is a file with the replies of the development model "fake" (MATURA_ASSISTANT_FAKE_SCRIPT),
 	// for the end-to-end tests: each time the model configuration is applied, the fake starts again at its first

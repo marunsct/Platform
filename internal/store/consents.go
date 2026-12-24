@@ -334,20 +334,30 @@ func (s *Store) MyConsents(ctx context.Context, userID uuid.UUID) ([]Consent, er
 	return out, err
 }
 
-// AgentConsents lists the active consents people gave an agent (tenant owners and admins).
-func (s *Store) AgentConsents(ctx context.Context, sc Scope, tenantID, agentID uuid.UUID) ([]Consent, error) {
-	var out []Consent
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// AgentConsents lists the active consents people gave an agent (tenant owners and admins), newest first, a page at a
+// time; next is "" on the last page.
+func (s *Store) AgentConsents(ctx context.Context, sc Scope, tenantID, agentID uuid.UUID, p Page) (out []Consent, next string, err error) {
+	after, err := p.after("agent-consents", "tu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		if _, err := getAgent(ctx, tx, tenantID, agentID, false); err != nil {
 			return err
 		}
 		var err error
 		out, err = collectConsents(tx.Query(ctx, `SELECT `+consentCols+consentFrom+`
 			WHERE c.tenant_id = $1 AND c.agent_id = $2 AND c.status = 'active'
-			AND (c.expires_at IS NULL OR c.expires_at > now()) ORDER BY c.granted_at DESC`, tenantID, agentID))
+			AND (c.expires_at IS NULL OR c.expires_at > now()) AND ($3 OR (c.granted_at, c.id) < ($4, $5::uuid))
+			ORDER BY c.granted_at DESC, c.id DESC LIMIT $6`, tenantID, agentID, after == nil, timeOr(keyAt(after, 0)),
+			uuidOr(keyAt(after, 1)), p.Size()+1))
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "agent-consents", func(c Consent) []string { return []string{timeKey(c.GrantedAt), c.ID.String()} })
+	return out, next, nil
 }
 
 // WithdrawConsent ends a consent and revokes the tokens the agent got for the person (§21). by is who withdraws: the

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -122,6 +123,30 @@ func (s *Server) billingExports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// POST /admin/v1/billing/exports/{provider}:rewind {from}: send usage from that time on that no provider was handed.
+func (s *Server) billingExportAction(w http.ResponseWriter, r *http.Request) {
+	provider, found := strings.CutSuffix(r.PathValue("provider"), ":rewind")
+	if !found {
+		problem(w, http.StatusNotFound, "not-found", "not found")
+		return
+	}
+	if !personalOperator(w, r) {
+		return
+	}
+	var in struct {
+		From time.Time `json:"from"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	out, err := s.store.RewindBillingExport(r.Context(), operatorScope(r), provider, in.From)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // GET /admin/v1/billing/dead-letters?cursor=&limit=: usage the billing provider refused, oldest first.
 func (s *Server) listDeadLetters(w http.ResponseWriter, r *http.Request) {
 	var after int64
@@ -155,7 +180,8 @@ func (s *Server) listDeadLetters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(items), "next_cursor": next})
 }
 
-// POST /admin/v1/billing/dead-letters:replay: send all dead letters again.
+// POST /admin/v1/billing/dead-letters:replay: send all dead letters again, but those the provider may
+// have counted.
 func (s *Server) replayDeadLetters(w http.ResponseWriter, r *http.Request) { s.replay(w, r, 0) }
 
 // POST /admin/v1/billing/dead-letters/{id}:replay: send one dead letter again.

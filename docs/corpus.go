@@ -5,9 +5,10 @@
 // cannot reach outside its own directory, which is why this file lives here.
 //
 // Plans, research, reviews, handover notes, ADRs and templates are deliberately not embedded: they describe
-// intentions and defects, not the product. Images are not embedded either. Two guides about developing Matura
-// itself (releasing.md, end-to-end-tests.md) are embedded with the rest of docs/guide and left out of the index by
-// internal/assistant/knowledge, because an embed pattern cannot exclude single files.
+// intentions and defects, not the product. Images are not embedded either, nor are two guides about developing
+// Matura itself (releasing.md, end-to-end-tests.md): an embed pattern cannot exclude single files, so the patterns for
+// docs/guide take every first letter but e and r, and name the other guides with those letters. TestDocsExcluded in
+// internal/assistant/knowledge fails when a new guide is missing.
 package docs
 
 import "embed"
@@ -15,6 +16,6 @@ import "embed"
 // Corpus holds the user guide, the guides, the specification, the SQL contract and the assistant's own knowledge
 // files (screens.json, recipes.md and the retrieval questions).
 //
-//go:embed user-guide/*.md guide/*.md spec/*.md contract/sql/* assistant/screens.json assistant/recipes.md
+//go:embed user-guide/*.md guide/[^er]*.md guide/readiness.md spec/*.md contract/sql/* assistant/screens.json assistant/recipes.md
 //go:embed assistant/eval/questions.yaml
 var Corpus embed.FS
