@@ -134,7 +134,7 @@ export function PlansPage() {
             rowKey={(p) => p.id}
             empty={
               <EmptyState icon={<Tags />} title="No plans">
-                A tenant without a plan has no limits.
+                An organisation without a plan has no limits.
               </EmptyState>
             }
           />

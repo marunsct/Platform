@@ -588,6 +588,11 @@
     font-size: 0.8125rem;
     text-align: left;
     overflow-wrap: normal;
+    /* a name keeps its words whole beside a value that may break anywhere */
+    flex: none;
+    max-width: 50%;
+    font-family: var(--font-sans);
+    word-break: normal;
   }
   .stacked > tbody > tr > td[data-title] {
     justify-content: flex-start;

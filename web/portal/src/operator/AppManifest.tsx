@@ -216,8 +216,8 @@ function Preview({ result: r }: { result: ApplyResult }) {
         columns={[
           { id: "setting", header: "Setting", priority: 1, className: "py-2 font-mono text-small break-all", cell: (c) => c.path },
           { id: "change", header: "Change", cell: (c) => <Badge tone={tones[c.action]}>{c.action}</Badge> },
-          { id: "before", header: "Before", className: "max-w-48 py-2 font-mono text-small break-all text-fg-muted", cell: (c) => shown(c.before) },
-          { id: "after", header: "After", className: "max-w-48 py-2 font-mono text-small break-all", cell: (c) => shown(c.after) },
+          { id: "before", header: "Before", className: "sm:max-w-48 py-2 font-mono text-small break-all text-fg-muted", cell: (c) => shown(c.before) },
+          { id: "after", header: "After", className: "sm:max-w-48 py-2 font-mono text-small break-all", cell: (c) => shown(c.after) },
         ]}
       />
       {r.roles.length ? (
@@ -402,6 +402,11 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
             Choose a JSON file
           </Button>
           or drop one on the text.
+          {app && !text ? (
+            <Button size="sm" onClick={() => edit(JSON.stringify(app.manifest, null, 2))}>
+              Start from the stored manifest
+            </Button>
+          ) : null}
           <input
             ref={file}
             type="file"

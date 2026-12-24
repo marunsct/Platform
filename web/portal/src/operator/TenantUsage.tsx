@@ -99,7 +99,7 @@ export function TenantPlacements({ tid }: { tid: string }) {
             rowKey={(b) => b.id}
             empty={
               <EmptyState icon={<Database />} title="No data placements">
-                An app gets one for each of its services when the tenant enables it.
+                An app gets one for each of its services when the organisation enables it.
               </EmptyState>
             }
             columns={[
