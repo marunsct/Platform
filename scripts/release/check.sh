@@ -5,7 +5,8 @@
 #   scripts/release/check.sh v1.0.0[-rc.1]
 #
 # The tag is v<major>.<minor>.<patch> with an optional pre-release suffix. The chart's version and appVersion must name
-# the same <major>.<minor>.<patch>, and CHANGELOG.md must have notes for the release (see notes.sh).
+# the same <major>.<minor>.<patch>, and CHANGELOG.md must have notes for the release (see notes.sh) that GitHub accepts:
+# it is the last step of a release, after the images and the chart are public.
 set -euo pipefail
 here="$(dirname "$0")"
 root="${MATURA_RELEASE_ROOT:-$here/../..}"
@@ -27,6 +28,9 @@ for key in version appVersion; do
 done
 
 MATURA_RELEASE_ROOT="$root" "$here/changelog.sh" "$version" >/dev/null || die "CHANGELOG.md has no notes for $version"
+size="$(MATURA_RELEASE_ROOT="$root" "$here/notes.sh" "$version" "${GITHUB_REPOSITORY:-owner/repository}" \
+    "${GITHUB_SHA:-0000000000000000000000000000000000000000}" | wc -m)"
+[ "$size" -le 125000 ] || die "the release notes have $size characters, and GitHub takes 125000: shorten them (notes.sh)"
 
 echo "version=$version"
 echo "prerelease=$prerelease"

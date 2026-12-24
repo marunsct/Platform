@@ -47,6 +47,38 @@ refuses "a release without notes is refused" "$here/changelog.sh" 1.3.0
 [ "$("$here/changelog.sh" 1.3.0-rc.1)" = "- not yet released" ] &&
     pass "a pre-release takes Unreleased" || fail "a pre-release takes Unreleased"
 
+[ "$("$here/changelog.sh" 1.2.0-rc.1)" = $'### Added\n- the thing' ] &&
+    pass "or the notes of the version it leads to" || fail "or the notes of the version it leads to"
+
+# this repository's own changelog, with the chart as the release commit will have it
+real="$tmp/real"; mkdir -p "$real/deploy/helm"; cp -RL "$repo/deploy/helm/matura" "$real/deploy/helm/"
+cp "$repo/CHANGELOG.md" "$real/"
+next="$(sed -n 's/^## \([0-9][0-9.]*\).*/\1/p' "$real/CHANGELOG.md" | head -n1)"
+sed -i "s/^version: .*/version: $next/; s/^appVersion: .*/appVersion: \"$next\"/" "$real/deploy/helm/matura/Chart.yaml"
+for tag in "v$next-rc.1" "v$next"; do
+    accepts "this repository could release $tag" env MATURA_RELEASE_ROOT="$real" "$here/check.sh" "$tag"
+done
+
+# GitHub takes 125,000 characters: a longer section is cut between two entries, never inside a code block
+big="$tmp/big"; mkdir -p "$big"; cp -R "$tmp/root/deploy" "$big/"
+{ printf '# Changelog\n\n## 1.2.0\n\n### Added\n'
+  for i in $(seq 1700); do printf -- '- entry %s: %s\n  its second line\n  ```sh\n  - in a block\n  ```\n' "$i" "$(printf 'x%.0s' {1..70})"; done
+} > "$big/CHANGELOG.md"
+cut="$(MATURA_RELEASE_ROOT="$big" "$here/notes.sh" 1.2.0 Someone/Platform abc123)"
+[ "$(wc -c < "$big/CHANGELOG.md")" -gt 200000 ] && [ "${#cut}" -lt 110000 ] && [ "${#cut}" -gt 90000 ] &&
+    pass "a long section is cut" || fail "a long section is cut: ${#cut} characters"
+grep -qF 'https://github.com/Someone/Platform/blob/v1.2.0/CHANGELOG.md' <<<"$cut" && pass "with a link to the rest" ||
+    fail "with a link to the rest"
+before="$(sed '/blob\/v1.2.0\/CHANGELOG.md/,$d' <<<"$cut" | sed '/^$/d' | tail -n1)"
+[ "$before" = '  ```' ] && pass "after a whole entry" || fail "after a whole entry, not: $before"
+grep -qF '## Artefacts' <<<"$cut" && pass "and what was published follows" || fail "and what was published follows"
+accepts "such a release passes the check" env MATURA_RELEASE_ROOT="$big" "$here/check.sh" v1.2.0
+sed 's/^cat <<NOTES$/head -c 130000 \/dev\/zero | tr "\\0" x; &/' "$here/notes.sh" > "$tmp/notes.sh"
+cp "$here/changelog.sh" "$here/check.sh" "$tmp/"; chmod +x "$tmp"/*.sh
+refuses "notes over GitHub's limit are refused before anything is published" "$tmp/check.sh" v1.2.0
+! grep -qF 'blob/v1.2.0/CHANGELOG.md' <<<"$("$here/notes.sh" 1.2.0 Someone/Platform abc123)" &&
+    pass "a short section is not cut" || fail "a short section is not cut"
+
 notes="$("$here/notes.sh" 1.2.0 Someone/Platform abc123)"
 for want in "- the thing" 'ghcr.io/someone/maturad:1.2.0' 'git tag sdk/go/v1.2.0 abc123' \
     'https://github.com/Someone/Platform/.github/workflows/release.yml@refs/tags/v1.2.0'; do
