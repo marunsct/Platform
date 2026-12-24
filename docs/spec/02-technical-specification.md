@@ -2660,7 +2660,7 @@ Audit events are hashed and append-only, so erasure cannot edit them without bre
 
 - `audit_retention` (one row per tenant, forced RLS; absent means 400 days, no hold, version 0).
   `GET /v1/tenants/{tid}/retention` (owners and admins) answers it with the chain's `anchor_seq`;
-  `PUT` (owners and operators, `If-Match` optional) sets `retention_days` (30–3650) and `legal_hold` with a
+  `PUT` (owners and operators, `If-Match` optional) sets `retention_days` (30–3650) and `legal_hold` (422 when left out) with a
   required `legal_hold_reason`; recorded as `audit_retention.updated` with before and after.
 - The privacy worker runs retention hourly for every tenant chain through `matura_audit_purge(tenant)`, a
   `SECURITY DEFINER` function owned by the migration role (the runtime role has no DELETE on `audit_event`; a

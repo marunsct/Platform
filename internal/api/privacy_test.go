@@ -685,10 +685,10 @@ func TestAuditRetention(t *testing.T) {
 		t.Fatalf("default retention: %v", r)
 	}
 	bob.must(http.StatusOK, "GET", base+"/retention", nil)
-	bob.must(http.StatusForbidden, "PUT", base+"/retention", map[string]any{"retention_days": 90})
+	bob.must(http.StatusForbidden, "PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": false})
 	carol.must(http.StatusNotFound, "GET", base+"/retention", nil)
-	carol.must(http.StatusNotFound, "PUT", base+"/retention", map[string]any{"retention_days": 90})
-	alice.must(http.StatusUnprocessableEntity, "PUT", base+"/retention", map[string]any{"retention_days": 10})
+	carol.must(http.StatusNotFound, "PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": false})
+	alice.must(http.StatusUnprocessableEntity, "PUT", base+"/retention", map[string]any{"retention_days": 10, "legal_hold": false})
 	alice.must(http.StatusUnprocessableEntity, "PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": true})
 	r = alice.must(http.StatusOK, "PUT", base+"/retention", map[string]any{"retention_days": 90, "legal_hold": true,
 		"legal_hold_reason": "litigation 2026-17"})

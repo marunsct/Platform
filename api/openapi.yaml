@@ -2739,13 +2739,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              required: [require_mfa]
               properties:
                 require_mfa:
                   type: boolean
                 session_max_age:
                   type: [integer, 'null']
                   minimum: 300
-                  description: Seconds; null is the installation default.
+                  description: Seconds; null, or left out, is the installation default.
                 idle_timeout:
                   type: [integer, 'null']
                   minimum: 60
@@ -3083,6 +3084,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              required: [legal_hold]
               properties:
                 retention_days:
                   type: integer
