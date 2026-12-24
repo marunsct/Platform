@@ -342,3 +342,30 @@ func TestUsersAdminAndMyTenants(t *testing.T) {
 		t.Fatalf("members after delete: %v", members)
 	}
 }
+
+// TestChangeFeedSaysThereIsMore: a page that ends before the feed does says so, also when it holds nothing the app may
+// see: an SDK catches up until has_more is false.
+func TestChangeFeedSaysThereIsMore(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/devflow/secrets", map[string]any{"label": "backend"})
+	df := appClient{t: t, srv: srv, clientID: "devflow", pass: sec["secret"].(string)}
+	_, page := df.get("/v1/apps/devflow/changes")
+	if page["has_more"] != false {
+		t.Fatalf("a short feed: %v", page["has_more"])
+	}
+	cursor := page["next_cursor"].(string)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO outbox (version, tenant_id, type, subject, payload, seq)
+		SELECT 1, gen_random_uuid(), 'matura.workspace.updated', 'x', '{}', nextval('outbox_seq')
+		FROM generate_series(1, 60000)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range []bool{true, false} {
+		_, page = df.get("/v1/apps/devflow/changes?cursor=" + cursor)
+		if len(page["items"].([]any)) != 0 || page["has_more"] != more || page["next_cursor"] == cursor {
+			t.Fatalf("from %s: %v, want has_more %v", cursor, page, more)
+		}
+		cursor = page["next_cursor"].(string)
+	}
+}

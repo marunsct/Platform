@@ -7111,6 +7111,7 @@ paths:
       summary: Read the app's change feed
       description: |
         CloudEvents for tenants that enabled the app, in sequence order. Pass `next_cursor` back as `cursor`.
+        A page may be short, or empty, before the feed's end: read on while `has_more` is true.
         410 when the cursor is older than the feed keeps; start again from a snapshot.
       tags: [app-backend]
       security:

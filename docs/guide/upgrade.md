@@ -778,6 +778,33 @@ their rows in apps whose data map marks person columns (`person`), one organisat
 - **Rolling back** needs no restore: the older build never names the columns, and queued erase runs wait until the
   newer build is back.
 
+## Lookup indexes and audit retention: migrations 0108 and 0109
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0108 | Twelve indexes: a person's events and grants in every organisation, the grants of a role, accounts by address, access reviews, assistant use, SCIM lists, and small partial ones for background rounds and metrics | Writes to each of the tables wait from its index's build until the migration commits: `audit_event` (so every audited change), `role_grant`, `role_collection_grant`, `app_user` and the rest. Reads all of them |
+| 0109 | The two functions that delete audit events past their retention find them from the oldest one onwards | None |
+
+An earlier build of 1.0 keeps working beside both, and rolling back needs no restore.
+
+On a large installation, create the indexes on the largest tables beforehand, as for
+[0061](#before-the-upgrade-the-audit-indexes-of-0061): as the owner role, outside a transaction, one at a time, and look
+for invalid ones afterwards.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_actor_all ON audit_event (actor_id, id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_grant_subject_all ON role_grant (subject_id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_grant_role ON role_grant (app_id, role);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS role_collection_grant_grant ON role_collection_grant (grant_id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS app_user_email_lower ON app_user (lower(email));
+```
+
+The others can be created the same way, with the statements in `0108_lookup_indexes.sql`. The build has not been timed on
+a large installation.
+
+`matura_database_up` now says only whether the database answers. If you use alert rules of your own, add one on
+`matura_metrics_query_ok` == 0, as the chart's `MaturaQueueMetricsMissing` does.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |

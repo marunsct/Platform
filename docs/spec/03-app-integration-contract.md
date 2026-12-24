@@ -489,6 +489,8 @@ person is not found by any map. Nothing in the contract tables changes beyond wh
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
 current state for bootstrap. Each item carries `sequence`, its position in the feed, and cursors are such positions.
+A page may be short, or empty, before the feed's end, because it looks at a bounded part of the feed (50,000 events of
+all apps): ask again with `next_cursor` while `has_more` is true.
 
 **A snapshot comes a page at a time.** `GET /v1/apps/{app}/snapshot` without `tenant` is the index: the app's roles
 (every live role, on every page), the ids of the tenants that have the app enabled (`tenants`) and the tenants that had

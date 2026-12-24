@@ -312,6 +312,11 @@ func TestAuditSearchesUseTheirIndexes(t *testing.T) {
 		 SELECT '`+acme.ID.String()+`', 1000 + n, now() - n * interval '1 minute', 'user', md5((n % 500)::text)::uuid,
 			NULL, 'workspace.updated', '\x00', '\x00'
 		 FROM generate_series(1, 50000) n`,
+		// the same people in other organisations: an index on the actor alone (0108) would read those events too
+		`INSERT INTO audit_event (tenant_id, seq, time, actor_kind, actor_id, action, prev_hash, hash)
+		 SELECT md5('t' || n % 10)::uuid, n, now() - n * interval '1 minute', 'user', md5((n % 500)::text)::uuid,
+			'workspace.updated', '\x00', '\x00'
+		 FROM generate_series(1, 200000) n`,
 		`ANALYZE audit_event`)
 	sc := store.Scope{UserID: owner, TenantID: acme.ID}
 	from, to := time.Now().Add(-100*time.Minute), time.Now().Add(-90*time.Minute)

@@ -183,14 +183,14 @@ func TestMigrationsBelowTheNewestApply(t *testing.T) {
 	if !slices.Contains(names, "migrations/0090_assistant_message_origin.sql") {
 		t.Fatal("0090 is gone: this test no longer describes a database of the version before 0072 to 0074")
 	}
-	// the version before: every file but those three, 0090 among them, in name order
+	// the version before: every file up to 0090 but those three, in name order
 	if err := applyMigrations(ctx, c, "", held[0][len("migrations/"):]); err != nil {
 		t.Fatal(err)
 	}
 	o := newMigrateOptions(nil)
 	for _, name := range names {
-		if name <= held[len(held)-1] {
-			continue
+		if name <= held[len(held)-1] || name > "migrations/0090_assistant_message_origin.sql" {
+			continue // applied above, held back, or later than that version
 		}
 		sql, err := migrationFiles.ReadFile(name)
 		if err != nil {

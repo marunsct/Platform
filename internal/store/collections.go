@@ -1625,10 +1625,6 @@ func (s *Store) GetMemberAccess(ctx context.Context, sc Scope, tenantID, userID 
 				viaGroup[h.ID] = h.Groups[0]
 			}
 		}
-		sources, err := grantSources(ctx, tx, tenantID, nil)
-		if err != nil {
-			return err
-		}
 		implicit, err := implicitRole(ctx, tx, tenantID, m.TenantRole)
 		if err != nil {
 			return err
@@ -1654,6 +1650,14 @@ func (s *Store) GetMemberAccess(ctx context.Context, sc Scope, tenantID, userID 
 			return err
 		}
 		grants, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Grant, error) { return scanGrant(r) })
+		if err != nil {
+			return err
+		}
+		ids := make([]uuid.UUID, len(grants)) // never nil, which would ask for the whole organisation's
+		for i, g := range grants {
+			ids[i] = g.ID
+		}
+		sources, err := grantSources(ctx, tx, tenantID, ids)
 		if err != nil {
 			return err
 		}
