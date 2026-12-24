@@ -56,7 +56,8 @@ eval "$(scripts/test-postgres.sh)"
 psql "$MATURA_TEST_DATABASE_URL" -f deploy/compose/init-db.sql     # the first time only: the roles and the database
 
 db="localhost:$MATURA_TEST_PGPORT/matura?sslmode=disable"
-export MATURA_ENV=development MATURA_AUTH=dev MATURA_HTTP_ADDR=127.0.0.1:6001 MATURA_PUBLIC_URL=http://localhost:6001
+export MATURA_ENV=development MATURA_AUTH=dev MATURA_PUBLIC_URL=http://localhost:6001
+export MATURA_HTTP_ADDR=127.0.0.1:6001 MATURA_METRICS_ADDR=127.0.0.1:6006
 export MATURA_DATABASE_URL="postgres://matura_app:matura-app-dev@$db"
 export MATURA_MIGRATE_DATABASE_URL="postgres://matura_owner:matura-owner-dev@$db"
 export MATURA_KEK=bWF0dXJhLWRldmVsb3BtZW50LW9ubHkta2V5LTAwMDE=     # public: for development only
@@ -82,7 +83,7 @@ curl -sX PUT $M/admin/v1/apps/notes "${ME[@]}" -H 'X-Matura-Dev-Operator: true' 
   "tenancy": {"modes": ["shared"], "managers": ["app"]}}'
 
 # as a person: create an organisation, keep its id, and enable the app
-ACME=$(curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}' | sed 's/.*"id": *"\([^"]*\)".*/\1/')
+ACME=$(curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}' | sed 's/^{"id":"\([^"]*\)".*/\1/')
 curl -sX PUT "$M/v1/tenants/$ACME/apps/notes" "${ME[@]}"
 ```
 
