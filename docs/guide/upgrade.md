@@ -944,46 +944,21 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_accepted_by ON invitation (ac
 
 The migration then finds everything there and does nothing.
 
-## Mail by address: migration 0115
+## Mail by address, usage billed once: migrations 0115 and 0116
 
 | Migration | What it does | Lock it takes |
 |---|---|---|
-| 0115 (`_lookup`) | A nullable column on `email_outbox` (`to_lower`, the address in lower case) and a trigger that keeps it | A brief lock on `email_outbox`; no table is rewritten |
-| 0115 (`_lookup_fill`) | Fills the column for the mail of the last 30 days | None on the table. What the mailer records about a message waits until it commits: 2 s for 300,000 messages on a test machine |
-| 0115 (`_lookup_index`) | An index on `email_outbox` by address | No mail can be queued while it is built: 0.2 s for 300,000 |
+| 0115 (`_lookup`, `_fill`, `_index`) | `email_outbox.to_lower`, a trigger that keeps it, and an index | Mail waits while the column is filled (2 s for 300,000 messages on a test machine) and the index built (0.2 s) |
+| 0116 | Nullable columns on `usage_event` and `billing_export` | Brief; no table is rewritten |
 
-An earlier build of 1.0 keeps working beside them, and rolling back needs no restore. With very much mail, run the
-statements of `0115_email_lookup.sql` beforehand as the owner role, fill the column in steps until nothing changes, and
-build the index outside a transaction:
+An earlier build of 1.0 keeps working beside them, and rolling back needs no restore. With very much mail, do 0115
+beforehand as for [0114](#invitations-by-address-and-whole-installation-reads-migration-0114).
 
-```sql
-SET matura.scope = 'operator';  -- the table's policies apply to the owner too
-UPDATE email_outbox SET to_lower = lower(to_address)
-    WHERE id IN (SELECT id FROM email_outbox WHERE to_lower IS NULL LIMIT 10000);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS email_outbox_to_lower ON email_outbox (to_lower);
-```
-
-## Usage billed once: migration 0116
-
-| Migration | What it does | Lock it takes |
-|---|---|---|
-| 0116 | Two nullable columns on `usage_event` (`billed_to`, `billed_at`), two on `billing_export` (`marked_through`, `earlier_through`) | A brief lock on both; no table is rewritten |
-
-An earlier build of 1.0 keeps working beside it, and rolling back needs no restore. Only installations with
-`MATURA_BILLING_PROVIDER` are concerned:
-
-- **Changing the billing provider no longer sends it the usage reported before.** Billing starts with its first round,
-  also when you switch it on for the first time. To bill earlier usage, link the tenants and
-  [rewind the export](billing.md#bill-usage-from-before).
-- **Do not change the provider, nor rewind, until every replica runs the new version.** The earlier version does not mark
-  what it sends. How far it may have come is worked out from its cursor, and usage up to there is never sent to another
-  provider.
-- **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start
-  (`kubectl scale … --replicas=0`), and do not leave them stopped for a day. Such ids reach Stripe in another form now.
-  The new version keeps the old form for the batch an earlier one may have left unfinished, but it cannot see that when
-  both versions take turns.
-- **Rolling back**: an earlier version, used with the same provider, goes on from the same cursor. Do not change the
-  provider while it runs.
+- **A new billing provider is not sent the usage reported before its first round**, also when you first switch billing
+  on: [rewind the export](billing.md#bill-usage-from-before) for that.
+- **Do not change the provider or rewind while an earlier version runs**: it does not mark what it sends.
+- **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start, for less than a
+  day: such ids get another form, and versions taking turns could bill an unfinished batch twice.
 
 ## The provisioner's work: migration 0111
 

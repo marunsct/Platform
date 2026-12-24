@@ -66,37 +66,31 @@ Usage from before a tenant is linked is not billed: it shows as `skipped`. If th
 refuses the API key or URL (401, 403, 404, 429 and the like), the exporter resumes where it stopped. A backlog leaves
 batch after batch; the 30 seconds between rounds apply only when nothing waits.
 
-### What is billed when you change the provider
+### Changing the provider
 
-Each event is billed by one provider at most, and Matura chooses not to bill where it cannot tell:
+At most one provider bills an event. Where Matura cannot tell, it does not bill, and logs it:
 
-- **Billing starts with the provider's first round.** Usage reported before that is not sent to it, whether another
-  provider had it or none did. This applies when you switch on billing for the first time too. The log says how many
-  events no provider is known to have had (`usage is billed from now on`, with `events` and `since`).
-- **An event is marked before it is sent.** If the answer is lost and you change the provider then, no other provider is
-  sent it, because the first one may have counted it.
-- **Changing back** resumes where the earlier provider stopped, and leaves out what the other one was handed (`usage is
-  passed over` in the log).
+- Billing starts with a provider's first round, also when you first switch it on. Usage reported before is not sent; the
+  log counts what no provider is known to have had (`usage is billed from now on`).
+- An event is marked before it is sent. If the answer is lost, no other provider is sent it.
+- Changing back resumes where that provider stopped, without what the other one was handed.
 
-To change: set the new provider's settings and restart, link the tenants to their new customers, then
-[bill what is left](#bill-usage-from-before). Do not change the provider in the middle of an upgrade: wait until every
-replica runs the new version.
+Change the settings, restart, link the tenants to their new customers, then bill what is left. Not during an upgrade:
+wait until every replica runs the new version.
 
 ### Bill usage from before
 
-An operator signed in as a person (not an operator token) can send usage that occurred from a time on and that no
-provider was handed: from before the first round, or from before the tenant was linked.
+An operator's own sign-in (not an operator token) can send usage no provider was handed, from before the first round or
+before the tenant was linked:
 
 ```sh
 curl -X POST "$MATURA/admin/v1/billing/exports/stripe:rewind" -H "Authorization: Bearer $OPERATOR_TOKEN" \
-     -H 'Content-Type: application/json' -d '{"from": "2026-12-01T00:00:00Z"}'
-# {"queued": 1840, "more": false, "unknown": 0}
+     -d '{"from": "2026-12-01T00:00:00Z"}'    # {"queued": 1840, "more": false, "unknown": 0}
 ```
 
-Link the tenants first: only usage of tenants linked to the provider is queued. Repeat the call while `more` is true;
-calling it again never bills anything twice. `unknown` counts events that stay unbilled because a version of Matura
-from before migration 0116 exported usage then without marking which events it sent: compare with the provider's records
-and invoice those by hand. Usage older than what the provider accepts (Stripe: 35 days) becomes dead letters.
+Repeat while `more` is true; no call bills anything twice. `unknown` counts events that stay **unbilled** because a
+Matura from before migration 0116 may have sent them: compare with the provider's records. Usage older than the
+provider accepts (Stripe: 35 days) becomes dead letters.
 
 ### Refused usage
 
@@ -112,10 +106,8 @@ curl -X POST "$MATURA/admin/v1/billing/dead-letters:replay" -H "Authorization: B
 
 A replayed event keeps its id. It is sent with the tenant's current billing link.
 
-**Look up dead letters with `may_be_counted: true` before you replay them.** The provider may have counted these: an
-earlier attempt got no clear answer. The export sends such an event again only within 23 hours of the first attempt and
-to the same customer, because the provider then still knows its id (Stripe remembers one for 24 hours at least). After
-that the event is **not billed** and waits here, with `status` 0, and the log says so (`usage is not billed until an
-operator has looked`). `dead-letters:replay` leaves these events out. If the provider does not have the event, replay it
-by its `id`; if it does, leave it: it is billed already.
+With `may_be_counted: true` the provider may have counted the event: an attempt got no clear answer. Matura asks again
+for 23 hours only (Stripe remembers an id for 24 at least) and for the same customer; then the event is **not billed**,
+and the log says so. Replaying all leaves these out. Look each up at the provider, and replay by `id` what it lacks.
+
 Stripe can remember an answer for an id for 24 hours: if a replay is refused again at once, repeat it later.

@@ -32,12 +32,12 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_schema_compatible` | gauge | 0 when a newer migration stopped this replica's version; in process, not from the database |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
 | `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
-| `matura_webhook_oldest_undelivered_seconds` | gauge | age of the oldest event an active or failing endpoint has not passed; 0 when all are up to date. Endpoints of disabled apps are left out |
+| `matura_webhook_oldest_undelivered_seconds` | gauge | age of the oldest event an active or failing endpoint has not passed |
 | `matura_webhooks_failing` | gauge | endpoints in the `failing` state |
 | `matura_webhooks_failed` | gauge | endpoints in the `failed` state: stopped until an operator acts |
 | `matura_emails_pending` | gauge | emails waiting to be sent |
 | `matura_email_oldest_pending_seconds` | gauge | age of the oldest of them |
-| `matura_billing_dead_letters` | gauge | usage the billing provider refused, or may have counted without saying so; it waits for an operator |
+| `matura_billing_dead_letters` | gauge | usage refused by the billing provider, or perhaps counted; waits for an operator |
 
 ### Work waiting or failed (from the database)
 
@@ -293,27 +293,22 @@ These steps have tests in maturad but have not been exercised against a running 
 
 Warning. An endpoint has more than 100 events to receive for 30 minutes: a receiver that is too slow, or a broken one, for
 which `MaturaWebhooksFailing` fires too. Failed and disabled endpoints are not counted. On a quiet installation a broken endpoint may stay under
-the threshold, so lower it if every event matters; `MaturaWebhookOldestUndelivered` watches the time instead.
+the threshold, so lower it if every event matters.
 
 1. List the endpoints (above): the one with a low `cursor` and `last_error` is behind.
 2. Fix it as above. Setting `status` to `active` retries at once. Delivery resumes where it stopped (exercised: the lag
    returned to 0).
 3. If the endpoint is no longer wanted, disable it (`"status":"disabled"`).
-4. Healthy receivers that cannot keep up: each endpoint gets one event at a time, so make the receiver answer faster. An
-   endpoint with more to receive starts its next page at once, so the receiver's answer time sets the rate.
+4. Healthy receivers that cannot keep up: each endpoint gets one event at a time, so make the receiver answer faster.
 
 ## MaturaWebhookOldestUndelivered
 
-Warning. For 10 minutes, the oldest event an active or failing endpoint has not received has been more than 30 minutes
-old. The app works with old memberships and roles: somebody removed since may still have access in it, unless the app
-reads the change feed itself. It fires also when only a few events wait, which `MaturaWebhookLag` does not see.
+Warning. For 10 minutes an active or failing endpoint has had an event waiting that is over 30 minutes old, however few
+wait. Somebody removed since may still have access in the app.
 
-1. List the endpoints as for [MaturaWebhooksFailing](#maturawebhooksfailing): the active or failing one with the lowest
-   `cursor` is the one that waits; `last_error` says why.
-2. With an error, fix the receiver and set `status` to `active`, which retries at once. Without one, the receiver is too
-   slow for what it is sent: see [MaturaWebhookLag](#maturawebhooklag).
-3. If no endpoint has an error and `matura_events_unsequenced` or the time since the relay's last round grows, the relay
-   is not working: see [MaturaEventsNotSequenced](#maturaeventsnotsequenced).
+1. List the endpoints ([above](#maturawebhooksfailing)): the one with the lowest `cursor` waits, and `last_error` says why.
+2. Fix the receiver and set `status` to `active`. Without an error it is too slow: see [MaturaWebhookLag](#maturawebhooklag).
+3. If no endpoint has an error, look at the relay: [MaturaEventsNotSequenced](#maturaeventsnotsequenced).
 
 ## MaturaEmailBacklog
 
@@ -328,14 +323,14 @@ Warning. The oldest unsent email has waited more than 30 minutes. Invitations an
 
 ## MaturaBillingDeadLetters
 
-Warning. The billing provider refused usage events for good, or it gave no clear answer and it is too late to ask again.
-These events are not billed. Other usage is still exported.
+Warning. The billing provider refused usage events for good, or may have counted them without saying so. They are not
+billed. Other usage is still exported.
 
 ```sh
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters"     # status and error
 # fix the cause: a meter the provider does not know, a wrong customer id, MATURA_BILLING_METERS
 curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/dead-letters:replay"
-# this leaves out those with "may_be_counted": true. Look each up at the provider, and replay by id what it does not have
+# leaves out "may_be_counted": true: look each up at the provider, replay by id what it lacks
 curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/exports"          # pending, last_error
 ```
 

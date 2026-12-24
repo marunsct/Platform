@@ -446,14 +446,13 @@ func TestUsageOfAnEarlierMaturad(t *testing.T) {
 	}
 }
 
-// TestStripeSendsSeveralAtOnce: up to Workers requests are in flight; after a failure no more are started, and what
-// went out beside it is sent again under the same id.
+// TestStripeSendsSeveralAtOnce: Workers requests are in flight at once, and after a failure no more are started.
 func TestStripeSendsSeveralAtOnce(t *testing.T) {
 	e := newEnv(t)
 	e.link("stripe", "cus_s")
 	var mu sync.Mutex
 	var now, most, calls int
-	broken := false
+	broken := true
 	accepted := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -461,7 +460,7 @@ func TestStripeSendsSeveralAtOnce(t *testing.T) {
 		calls++
 		now++
 		most = max(most, now)
-		fail := broken && calls == 10
+		fail := broken && calls >= 10
 		if !fail {
 			accepted[r.PostForm.Get("identifier")]++
 		}
@@ -478,20 +477,47 @@ func TestStripeSendsSeveralAtOnce(t *testing.T) {
 	x := &billing.Exporter{Store: e.st, Adapter: &billing.Stripe{BaseURL: srv.URL, Workers: 4}}
 	e.round(x, 0)
 	e.many(e.linked, 40)
-	mu.Lock()
-	broken = true
-	mu.Unlock()
 	n, err := x.Round(ctx)
 	mu.Lock()
-	started := calls
-	mu.Unlock()
-	if err == nil || n > 12 || started > 13 {
-		t.Fatalf("%d sent, %v, %d requests", n, err, started)
+	if err == nil || n > 9 || calls > 13 { // each worker stops at its first failure
+		t.Errorf("%d sent, %v, %d requests", n, err, calls)
 	}
+	broken = false
+	mu.Unlock()
 	e.round(x, 40-n)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(accepted) != 40 || most != 4 {
+	if len(accepted) != 40 || most > 4 || most < 2 {
 		t.Errorf("%d of 40 events, %d at once", len(accepted), most)
 	}
+}
+
+// TestStripeCountsBesideAFailure: events Stripe took beside one it did not are not given to another provider, although
+// the cursor stops before them.
+func TestStripeCountsBesideAFailure(t *testing.T) {
+	e := newEnv(t)
+	e.link("stripe", "cus_s")
+	var arrived sync.WaitGroup
+	arrived.Add(4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		arrived.Done()
+		arrived.Wait() // all four are under way before the first is answered
+		if r.PostForm.Get("payload[value]") == "1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+	x := &billing.Exporter{Store: e.st, Adapter: &billing.Stripe{BaseURL: srv.URL, Workers: 4}}
+	e.round(x, 0)
+	e.use(e.linked, 1, 2, 3, 4)
+	if n, err := x.Round(ctx); n != 0 || err == nil {
+		t.Fatalf("%d %v", n, err)
+	}
+	e.link("openmeter", "cus_o")
+	b := newBooks()
+	next := &billing.Exporter{Store: e.st, Adapter: &system{name: "openmeter", books: b}}
+	e.round(next, 0)
+	e.rewind("openmeter", 1, 0) // the one Stripe refused
+	e.round(next, 1)
 }

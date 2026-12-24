@@ -6586,11 +6586,8 @@ paths:
       x-stability: stable
       summary: Bill usage from before the export or the link began
       description: |
-        Queues usage that occurred from `from` on and that the export passed over, because it was reported before the
-        first export to this provider or before its organisation was linked (§22.3). Usage that was handed to a billing
-        provider, this one or another, is never queued again, nor is what waits in a dead letter. One call queues
-        50,000 events at most: repeat it while `more` is true. For an operator's own sign-in only; audited as
-        `billing.export_rewound`.
+        Queues usage from `from` on that the export passed over and no provider was handed (§22.3), 50,000 events a call.
+        For an operator's own sign-in only; audited as `billing.export_rewound`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -6605,7 +6602,6 @@ paths:
                 from:
                   type: string
                   format: date-time
-                  description: When the usage occurred, at the earliest. In the past.
       responses:
         '200':
           description: What was queued.
@@ -6620,12 +6616,10 @@ paths:
                     description: Events that will be sent.
                   more:
                     type: boolean
-                    description: There are more events to queue.
+                    description: Call again for the rest.
                   unknown:
                     type: integer
-                    description: |
-                      Events from that time on that stay unbilled, because an earlier version of Matura exported usage
-                      then and did not mark which. Counted up to 100000.
+                    description: Events that stay unbilled, since an earlier version may have sent them.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6692,9 +6686,7 @@ paths:
                           format: date-time
                         status:
                           type: integer
-                          description: |
-                            The provider's HTTP status. 0 when the event was not sent again because the provider may
-                            have counted it.
+                          description: The provider's HTTP status; 0 when Matura stopped asking.
                         error:
                           type: string
                         failed_at:
@@ -6702,9 +6694,7 @@ paths:
                           format: date-time
                         may_be_counted:
                           type: boolean
-                          description: |
-                            The provider may have counted the event: replaying all leaves it out. Look it up at the
-                            provider, then replay it by its id.
+                          description: The provider may have counted it. Replaying all leaves it out.
                   next_cursor:
                     type: [string, 'null']
         '400':
@@ -6751,8 +6741,7 @@ paths:
       x-stability: stable
       summary: Send one refused usage event again
       description: |
-        Puts the event back in the export queue, also one with `may_be_counted`: look it up at the provider first.
-        Audited as `billing.usage_replayed`.
+        Puts the event back in the export queue, also one with `may_be_counted`. Audited as `billing.usage_replayed`.
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'

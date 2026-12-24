@@ -3503,20 +3503,17 @@ limits and are retried). A refused batch is halved until the refused event is al
 `POST …/dead-letters/{id}:replay` or `…/dead-letters:replay` (the event gets a new `export_seq`). Every record carries a stable id,
 `<tenant>:<app>:<event id>`, so the provider counts a resent event once.
 
-Usage is never billed twice; where that cannot be told, it is not billed and an operator is told (migration 0116):
+Usage is never billed twice; where that cannot be told it is not billed, and logged (migration 0116):
 
-- `usage_event.billed_to` and `billed_at` are set in the transaction that reads a batch, before it is sent, and cleared
-  only when the provider has certainly not counted the event (never sent, no connection, or a 4xx other than 408 and
-  409). No other provider is sent a marked event.
-- An event without a clear answer is sent again for 23 hours from `billed_at`, while the tenant's link is unchanged.
-  After that it becomes a dead letter with status 0 and `may_be_counted`, which `dead-letters:replay` leaves out.
-- A provider's first round puts its cursor at the end of the usage reported so far (logged, with the number of events no
-  provider had).
-- `POST /admin/v1/billing/exports/{provider}:rewind {from}` (an operator's own sign-in; audited as
-  `billing.export_rewound`) gives unmarked usage of linked tenants that the cursor has passed a new `export_seq`, 50,000
-  events a call. The cursor never goes back.
-- `billing_export.earlier_through` is how far a maturad without these marks may have sent usage: its cursor and the 500
-  events after it. Unmarked usage up to there goes to no other provider and is not rewound (`unknown` in the answer).
+- `usage_event.billed_to` and `billed_at` are set before a batch is sent, and cleared only when the provider certainly
+  did not count the event (not sent, no connection, a 4xx but 408 and 409). No other provider is sent a marked event.
+- An event without a clear answer is resent for 23 hours while the tenant's link is unchanged, then becomes a dead
+  letter with status 0 and `may_be_counted`, which `dead-letters:replay` leaves out.
+- A provider's first round puts its cursor at the end of the usage so far.
+  `POST /admin/v1/billing/exports/{provider}:rewind {from}` (a person; audited) gives unmarked usage it passed a new
+  `export_seq`; the cursor never goes back.
+- `billing_export.earlier_through`: how far a maturad without marks may have sent (its cursor and 500 events). Unmarked
+  usage up to there goes to no other provider and is not rewound.
 
 | Provider | Call | Fields |
 |---|---|---|

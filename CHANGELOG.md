@@ -17,12 +17,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
-- **Changing the billing provider, or switching billing on, bills from then on**, not from the oldest usage kept. To bill
-  earlier usage, [rewind the export](docs/guide/billing.md#bill-usage-from-before). **Migration 0116** (nullable columns
-  on `usage_event` and `billing_export`) breaks nothing; with Stripe and event
-  ids over 50 characters, read [its notes](docs/guide/upgrade.md#usage-billed-once-migration-0116) before a rolling upgrade.
-- **Migration 0115** (a column, a trigger and an index on `email_outbox`) runs after the others and breaks nothing
-  ([upgrade guide](docs/guide/upgrade.md#mail-by-address-migration-0115)).
+- **A new billing provider bills from its first round on**, not from the oldest usage kept; [rewind the
+  export](docs/guide/billing.md#bill-usage-from-before) for earlier usage. **Migrations 0115 and 0116** break nothing;
+  with Stripe and event ids over 50 characters read the
+  [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
@@ -294,14 +292,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
-- **Usage is billed by one provider at most.** Matura marks an event before it sends it, and never sends it to another
-  provider. Where it cannot tell whether the provider counted an event, and asking again could count it twice, it does
-  not bill: the event becomes a dead letter with `may_be_counted: true` (`status` 0), the log says so, and
-  `dead-letters:replay` leaves it out. Look it up at the provider, then replay it by its id
+- **Usage is billed by one provider at most.** Where Matura cannot tell whether an event was counted, it does not bill:
+  the event becomes a dead letter with `may_be_counted: true` that `dead-letters:replay` leaves out
   ([guide](docs/guide/billing.md#refused-usage)).
-- **A billing backlog leaves at once**, batch after batch instead of 500 events every 30 s, and four requests at a time
-  to Stripe. Webhook endpoints with more to receive go on without a pause between pages: receivers see a higher rate
-  while they catch up.
+- **Backlogs of usage and webhooks leave without pauses**: receivers see a higher rate while they catch up.
 - **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
   and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
   ([guide](docs/guide/data-agent.md#71-the-probes)).
@@ -900,10 +894,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
-- `POST /admin/v1/billing/exports/{provider}:rewind` queues usage from before the export or the tenant's link began, and
-  never what a provider was handed ([guide](docs/guide/billing.md#bill-usage-from-before)).
-- The metric `matura_webhook_oldest_undelivered_seconds` with the alert `MaturaWebhookOldestUndelivered` (threshold
-  `webhookAgeSeconds`, 1800) and a line in the dashboard ([runbook](docs/guide/alerts.md#maturawebhookoldestundelivered)).
+- `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
+  alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;
   [data map guide §18](docs/guide/data-map.md#18-erasing-a-person-inside-your-app)). Erasing a person
   (`DELETE /v1/me`, `DELETE /admin/v1/users/{uid}`, a directory's delete) now makes one erase run per organisation the
