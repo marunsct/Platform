@@ -219,14 +219,21 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - `TenantNotReady` (503 with `Retry-After`, problem type `tenant-not-ready`) until the placement is `ready`;
   `TenantSuspended` (403, `tenant-suspended`) while the tenant is suspended.
-- Credentials are kept in memory and asked for again after `max_age` (60 s). Pass every event your webhook or feed
-  receives to `tenants.handle_event(event)` and a change takes effect at once in that process. While maturad cannot be
-  reached, a tenant already served is served until its credentials' `expires_at`, at most an hour.
+- Credentials are kept in memory and used for `max_age` (60 s) at most without maturad confirming them; a tenant in
+  steady use never waits for that, since they are renewed beside the requests from 45 s on. A refusal (suspended, not
+  ready) is remembered for 5 s. Pass every event your webhook or feed receives to `tenants.handle_event(event)` and a
+  change takes effect at once in that process. While maturad cannot be reached, a tenant already served is served until
+  its credentials' `expires_at`, at most an hour.
 - Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
   for again and the connection retried before your code runs, so a rotation fails no request.
-- Pools: one for all shared tenants (`shared_pool_size`), one small one per schema or database tenant (`pool_size`,
-  `max_overflow`), at most `max_engines` kept (200; one in use is never closed), unused ones closed after
-  `idle_seconds` (10 minutes).
+- Pools: one for all shared tenants (`shared_pool_size` 10, `shared_max_overflow` 0), one small one per schema or
+  database tenant (`pool_size` 2 + `max_overflow` 3), at most `max_engines` kept (200; one in use is never closed),
+  unused ones closed after `idle_seconds` (60 s, and 10 minutes for the shared one). Set `replicas` to the number of
+  processes of your app: when a tenant's plan has a `connection_limit`, each pool then keeps to its part of it. A session
+  that gets no connection within `acquire_timeout` (5 s), or whose database takes no more, raises `TenantNotReady` (503).
+  [Sizing](../../docs/guide/sizing.md#connections-of-your-apps).
+- After the first session of a shared tenant the router checks the role as `check_runtime_role` does and logs an error
+  when row-level security does not bind it. `allow_owner_role=True` leaves that out.
 - The app-managed manager is not routed (`RoutingError`): connect to storage you created with your own code.
 
 ## A cache per tenant (Valkey or Redis 7+)
@@ -247,6 +254,7 @@ Start **every** key and channel with `cache.key()` and `cache.channel()`. In the
 in as one user and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses
 anything outside it. Your logins cannot `SCAN`, `KEYS` or flush, and only a `tenant` login can subscribe by pattern
 (`cache.pattern()`). Pass your events to `caches.handle_event`; a suspended tenant raises `TenantSuspended`.
+Credentials are renewed and refusals remembered as in the tenant routers.
 
 ## Celery for many tenants
 
@@ -268,7 +276,8 @@ with jobs.acting_for(principal):
 
 The broker and result backend come from the app binding; the tenant, workspace and user travel in message headers and
 are set again around the task. A task without a tenant is refused unless `tenantless=True`; tasks of suspended or
-deleted tenants are not run. `for_each_tenant`, `dedicated_queues=True` and `with jobs.eager(principal):` for tests are
+deleted tenants are not run. `for_each_tenant` publishes a task for every tenant that has the app and leaves that check to
+the worker, so its count includes suspended tenants. `dedicated_queues=True` and `with jobs.eager(principal):` for tests are
 there too. The headers are not signed: whoever holds the app's broker login can publish for any of its tenants
 (technical specification §7.9.8).
 
@@ -332,6 +341,11 @@ report = await sync.catch_up()                                    # at start-up 
   gets a full copy.
 - The webhook receiver answers 204 although a storage could not be written: **run `catch_up` periodically**, or that
   event is lost.
+- A run that ends early, in a long first copy too, is continued by the next. `timeout` (30 s) bounds each step (a page of
+  a tenant's copy, a storage's part of a feed page), not a whole copy. A catch-up stays connected to up to `connections`
+  (32) storages while it runs. Webhooks go by placements asked for at most a minute ago; the tenant's own events end that.
+- With `asyncio.run` for each run, give the object a new `MaturaAPI` each time (`sync.api = …`): an `httpx` client
+  belongs to one event loop.
 - `report.retiring` lists tenants being deleted: delete their data and call `placement_deleted`.
 - App-managed storage: `TenantSync(..., app_managed=lambda placement: url)` with an async driver's URL.
 

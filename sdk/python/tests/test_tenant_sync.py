@@ -786,9 +786,21 @@ def test_one_sync_for_several_event_loops(world):
 
 def test_app_managed_storage_has_one_name_in_every_sdk():
     """The rows ``copy:<tenant>`` hold it: apps in different languages may share a database."""
-    where = hashlib.sha256(b"db.example:5432/notes/owner/t_1").hexdigest()
+    where = "50b5159d14a384215ae3a57f1d03e1a9bff5ca2e1a22d5adf215179f738b3d0c"  # db.example:5432/notes/owner/t_1
     for url in ("postgresql+asyncpg://owner:secret@db.example/notes", "postgresql://owner@db.example:5432/notes?x=1"):
         assert tenantsync._app_key(make_url(url), "t_1") == "app/" + where
+
+
+async def test_the_copy_row_names_storage_an_app_manages_as_the_other_sdks_do(world):
+    fake, tenants = world
+    own = tenants["database"][0]
+    fake.tenants[own]["manager"] = "app"
+    c = FakeMatura.credentials(fake, own, True)
+    url = fake.admin.set(drivername="postgresql+asyncpg", database=c["database"], username=c["user"],
+                         password=c["password"]).difference_update_query(["sslmode"])
+    assert (await synced(fake, app_managed=lambda p: url).refresh(own)).ok
+    where = f"{c['host']}:{c['port']}/{c['database']}/{c['user']}/"
+    assert fake.column(own, "matura_sync_cursor", "cursor") == {"app/" + hashlib.sha256(where.encode()).hexdigest()}
 
 
 async def test_the_rows_of_a_storages_place_are_as_in_every_sdk(world):

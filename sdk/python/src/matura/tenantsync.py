@@ -1003,8 +1003,8 @@ class TenantSync:
 
 def _app_key(url: URL, schema: str | None) -> str:
     """Where app-managed storage is, without a secret: the same in every SDK, since ``matura_sync_cursor`` keeps it."""
-    host = url.host or url.query.get("host") or ""
-    where = f"{host}:{url.port or 5432}/{url.database or url.username or ''}/{url.username or ''}/{schema or ''}"
+    host, port = url.query.get("host") or url.host or "", url.query.get("port") or url.port or 5432
+    where = f"{host}:{port}/{url.database or url.username or ''}/{url.username or ''}/{schema or ''}"
     return "app/" + hashlib.sha256(where.encode()).hexdigest()
 
 
