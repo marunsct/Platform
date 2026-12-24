@@ -118,7 +118,7 @@ again, check the list and rotate, create or resend to get a new one.
 Installation operators (the Keycloak realm role `matura-operator`) have a second area at **`/portal/operator`**, the
 first entry, **Installation**, of the organisation switcher. The sidebar takes another colour there, with the caption
 **Installation: operator pages, across every organisation**: what you do there is about the whole installation. Its
-groups are **Dashboard**; **Customers** (Tenants, Users, Deletions); **Platform** (Apps, Plans, Services, Assistant); **Audit
+groups are **Dashboard**; **Customers** (Organisations, Users, Deletions); **Platform** (Apps, Plans, Services, Assistant); **Audit
 log**. Anyone else who opens the address is told the page does not exist
 (the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
 [second factor](kubernetes.md#a-second-factor-for-operators) at sign-in. An operator whose sign-in shows none (it went
@@ -129,7 +129,7 @@ factor**, which signs in again asking for it and returns to the same page.
 | Page | What you can do |
 |---|---|
 | Dashboard | how many organisations and users there are, by status, and each app with the number of organisations using it; until there is an app and an organisation, **Getting started** with what is left to do; a warning while operators sign in without a second factor (`MATURA_OPERATOR_SECOND_FACTOR=off`) |
-| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New organisation** (below) |
+| Organisations | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 100; a name opens the organisation's record; **New organisation** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record (with its **Integration** profile and webhook address), **Update from manifest**, the organisations using it, **Separation between organisations** (the app's [isolation level](isolation-levels.md) with its dated evidence), **Data map and database login** (approve the map, register, test, replace or remove the read-only login, print its grants, ask for an isolation check), **Runs**, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
 | Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
@@ -137,9 +137,9 @@ factor**, which signs in again asking for it and returns to the same page.
 | Services | the Postgres servers and Valkey instances registered for apps' bindings: **Register instance**, **Test**, **Drain** or **Activate**, **Remove** (refused while bindings use it) |
 | Operator tokens | what scripts and CI jobs sign in with: scopes, end, last use; **New token** (shown once), **Revoke** ([user guide](../user-guide/operators.md#how-to-make-a-token-for-a-script)) |
 | Assistant | the [in-product assistant](assistant.md)'s model: provider (Anthropic, OpenAI, Local model), address, model, API key (never shown again), the sentence people see, level, effort, organisations' default; **Test connection**, **Save**, **Turn on** / **Turn off**; today's use |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); each app's bindings, one per service, with their state, mode, place, failure and drift, and **Assign instance** for a dedicated one that waits; **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+| an organisation | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the organisation's own on top of it); each app's bindings, one per service, with their state, mode, place, failure and drift, and **Assign instance** for a dedicated one that waits; **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
 
-**Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
+**Plans and limits.** A limit may be set below what an organisation already uses: nothing is removed, and the next addition
 is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
 where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
 through the API (`PUT /admin/v1/plans/{id}`) and are kept.
@@ -180,20 +180,20 @@ renaming, suspending, resuming, deleting and restoring them, plan changes, owner
 for and ended, and changes to a security policy. The copy says what the operator set, not what the organisation
 keeps. Each organisation's own log stays its own. Actions from before this was added are in the tenants' logs only.
 
-**A tenant for a customer.** **New organisation** asks for the name, the address name (suggested from the name; it cannot
-be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
+**An organisation for a customer.** **New organisation** asks for the name, the address name (suggested from the name; it cannot
+be changed later), kind, plan and the owner's email. It is created with no member, and you do not become one:
 the owner gets an invitation by email and has the organisation once they accept it, signed in with that address. Until
-then the tenant shows **waiting for its owner**, with **Resend** and **Change address** (each makes a new link, shown
+then it shows **waiting for its owner**, with **Resend** and **Change address** (each makes a new link, shown
 once so you can pass it on if this server has no SMTP relay; earlier links stop working). Once it has an owner,
 operators invite nobody into it.
 
-**Deleting a tenant.** **Delete** asks for the days until the purge (0 to 365; empty is the installation's grace
-period, `MATURA_TENANT_DELETE_GRACE`), an optional reason, and the tenant's address name typed out. Members lose
+**Deleting an organisation.** **Delete** asks for the days until the purge (0 to 365; empty is the installation's grace
+period, `MATURA_TENANT_DELETE_GRACE`), an optional reason, and its address name typed out. Members lose
 access at once; the record shows the purge date, and **Restore** calls the deletion off until then, returning the
-tenant to the status it had before (a suspended one stays suspended, with its reason). After the purge date its data
+organisation to the status it had before (a suspended one stays suspended, with its reason). After the purge date its data
 is deleted in every app and cannot be restored.
 
-**Support access.** The tenant's page says where yours stands: none, pending, active until a time, denied, expired,
+**Support access.** The organisation's page says where yours stands: none, pending, active until a time, denied, expired,
 revoked, ended, or off. **Request support access** asks with a reason and a duration of up to 8 hours; an owner of
 the organisation approves or denies it (or it starts at once, if the organisation allows that; if it turned support
 access off, the request is refused and the dialog says so). A pending request can be withdrawn. While access is

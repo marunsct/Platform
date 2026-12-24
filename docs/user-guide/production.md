@@ -35,9 +35,10 @@ keys are public.
 1. Build and push the images, from the Matura code folder:
 
    ```sh
-   docker build -t "$REGISTRY/maturad:dev" .
-   docker build -t "$REGISTRY/matura-keycloak:dev" -f keycloak/Dockerfile .
-   docker push "$REGISTRY/maturad:dev" && docker push "$REGISTRY/matura-keycloak:dev"
+   export REGISTRY=registry.example.com/you TAG=$(git rev-parse --short HEAD)
+   docker build -t "$REGISTRY/maturad:$TAG" .
+   docker build -t "$REGISTRY/matura-keycloak:$TAG" -f keycloak/Dockerfile .
+   docker push "$REGISTRY/maturad:$TAG" && docker push "$REGISTRY/matura-keycloak:$TAG"
    ```
 
 2. Create two databases and their users. Use your own strong passwords.
@@ -86,12 +87,12 @@ come from your own certificate authority, see [private certificate authority](..
 
    ```yaml
    publicURL: https://id.example.com
-   image: { repository: registry.example.com/maturad, tag: dev }
+   image: { repository: registry.example.com/you/maturad, tag: "1a2b3c4" }   # the TAG of step 1, in quotes
    database: { existingSecret: matura-db }
    secrets: { existingSecret: matura-secrets }
    keycloak:
      hostname: https://login.example.com
-     image: { repository: registry.example.com/matura-keycloak, tag: dev }
+     image: { repository: registry.example.com/you/matura-keycloak, tag: "1a2b3c4" }
      database: { existingSecret: keycloak-db }
      adminSecret: keycloak-admin
    ingress:

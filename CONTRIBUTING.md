@@ -22,6 +22,7 @@ TypeScript SDK need Node.js and npm, the Python SDK needs `uv`, the Keycloak ext
 | SDK packages | `sdk/check-packages.sh` |
 | Portal | `make portal-test`; `make portal` rebuilds `internal/portal/dist` |
 | Keycloak extension | `make keycloak-ext` |
+| Documentation, or a setting | `make docs-check` (a few seconds, no database) |
 | Deployment files | `deploy/test.sh`, `deploy/helm/matura/ci/test-alerts.sh`, `deploy/test-backup.sh` |
 
 ## Before you open a pull request

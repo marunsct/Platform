@@ -101,7 +101,7 @@ then `scripts/test-postgres.sh stop`; delete `/tmp/matura-test-pg` to delete the
 
 ## Install it for real
 
-On Kubernetes, with your own PostgreSQL 16, a mail relay, an ingress with TLS and two host names (for example
+On Kubernetes, with your own PostgreSQL (CI tests 16 and 18; 16 is recommended), a mail relay, an ingress with TLS and two host names (for example
 `id.example.com` and `login.example.com`). You need `kubectl`, Helm, Docker and a container registry.
 
 ```sh

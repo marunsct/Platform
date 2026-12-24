@@ -20,10 +20,10 @@ chart. Run at least two replicas of each component so a node can be drained.
 
 ## Database connections
 
-Each `maturad` replica opens up to `max(4, CPUs) + 9` connections, where `CPUs` is the number the process sees, which
-on a large node is not your CPU request. Nine of them are for background loops. Cap it with `pool_max_conns` in the
-database URL (then include the nine yourself). With `MATURA_WORKER_DATABASE_URL` the loops use a second pool of the
-same size rule, and up to eight of its connections go to the loops' locks; set `pool_max_conns` there too.
+Each `maturad` replica opens up to `max(4, CPUs) + 11` connections, where `CPUs` is the number the process sees, which
+on a large node is not your CPU request. Eleven of them are for background loops. Cap it with `pool_max_conns` in the
+database URL (then include the eleven yourself). With `MATURA_WORKER_DATABASE_URL` the loops use a second pool of the
+same size rule, and up to eleven of its connections go to the loops' locks; set `pool_max_conns` there too.
 
 `max_connections` must cover: all maturad replicas (including the extra ones during a rollout), Keycloak's pools,
 OpenFGA's pools, the migration Job, backups and your own sessions.
