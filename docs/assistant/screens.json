@@ -372,6 +372,15 @@
       "suggestions": ["How do I connect a local model?", "How do I turn the assistant off?"]
     },
     {
+      "path": "/operator/tokens",
+      "title": "Installation: Operator tokens",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["list the tokens scripts and CI jobs sign in with: their scopes, end and last use", "make one with chosen scopes, shown once, for at most 90 days", "revoke one"],
+      "doc": "user-guide/operators.md#how-to-make-a-token-for-a-script",
+      "suggestions": ["Make a token for our pipeline", "Which scopes does matura check need?"]
+    },
+    {
       "path": "/operator/audit",
       "title": "Installation: Audit log",
       "area": "installation",

@@ -49,6 +49,25 @@ export interface NewTenant {
   plan?: string;
 }
 
+/** A credential for scripts. */
+export interface OperatorToken {
+  id: string;
+  name: string;
+  scopes: string[];
+  /** Only in the reply that makes it. */
+  secret?: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+/**
+ * The links of the owner invitations made with a new tenant, by its id: each waits here, in memory only, until the
+ * tenant's page has shown it (OwnerInvitation.tsx).
+ */
+export const ownerLinks = new Map<string, string>();
+
 export interface UserDetail extends User {
   /** The organisations the user is a member of. */
   tenants: { id: string; slug: string; name: string; status: string }[];
@@ -248,6 +267,7 @@ export const operatorKeys = {
   users: (q: string) => ["operator", "users", q] as const,
   user: (uid: string) => ["operator", "user", uid] as const,
   plans: ["operator", "plans"] as const,
+  tokens: ["operator", "tokens"] as const,
   assistant: ["operator", "assistant"] as const,
   ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
@@ -316,7 +336,14 @@ function operatorEndpoints(api: ApiClient) {
     // the installation's own chain only: no tenant's log is read in this area (spec §5.2)
     audit: (q: AuditFilter & { cursor: string }) => api.get<AuditPage>(`/admin/v1/audit?${params({ tenant: "installation", limit: "50", ...q })}`),
     verifyAudit: () => api.get<AuditVerification>("/admin/v1/audit:verify?full=true"),
-    createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
+    createTenant: async (body: NewTenant): Promise<Tenant> => {
+      const { accept_url, ...made } = await api.post<Tenant & { accept_url?: string }>("/v1/tenants", body);
+      if (accept_url) ownerLinks.set(made.id, accept_url);
+      return made;
+    },
+    operatorTokens: () => api.get<{ items: OperatorToken[] }>("/admin/v1/operator-tokens").then((r) => r.items),
+    createOperatorToken: (body: { name: string; scopes: string[]; expires_at?: string }) => api.post<OperatorToken>("/admin/v1/operator-tokens", body),
+    revokeOperatorToken: (id: string) => api.del(`/admin/v1/operator-tokens/${encodeURIComponent(id)}`),
     ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
     /** email "" sends it to the same address again. */
     sendOwnerInvitation: (tid: string, email: string) => api.post<Invitation>(`${adminPath(tid)}/owner-invitation`, email ? { email } : undefined),

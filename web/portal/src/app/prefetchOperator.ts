@@ -98,6 +98,9 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
     case "assistant":
       read(operatorKeys.assistant, () => get("/admin/v1/assistant"));
       break;
+    case "tokens":
+      read(operatorKeys.tokens, () => get<Items<unknown>>("/admin/v1/operator-tokens").then((r) => r.items));
+      break;
     case "audit":
       void qc.prefetchInfiniteQuery(
         queries.audit(operatorKeys.audit, (q) => get<AuditPage>(`/admin/v1/audit?${query({ tenant: "installation", limit: "50", ...q })}`), auditQuery(search)),

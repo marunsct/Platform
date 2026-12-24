@@ -27,7 +27,7 @@ afterEach(cleanup);
 /** raw is sent as it is, as a stream is; body is sent as JSON. */
 export type Reply = { status?: number; body?: unknown; raw?: BodyInit; headers?: Record<string, string> };
 /** Keys are "METHOD /path" without the query string. */
-export type Routes = Record<string, Reply | ((body: unknown, search: URLSearchParams) => Reply)>;
+export type Routes = Record<string, Reply | ((body: unknown, search: URLSearchParams, headers: Headers) => Reply)>;
 
 type Item = Record<string, unknown>;
 
@@ -106,7 +106,9 @@ export function renderPortal(
       const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
       calls.push(`${init?.method ?? "GET"} ${url}`);
       const r = routes[key];
-      const reply = typeof r === "function" ? r(init?.body ? JSON.parse(String(init.body)) : undefined, new URL(url, "http://x").searchParams) : (r ?? problem(404, "not-found", "not found"));
+      const headers = new Headers(init?.headers);
+      const sent = init?.body && (headers.get("Content-Type") === "application/json" ? JSON.parse(String(init.body)) : String(init.body));
+      const reply = typeof r === "function" ? r(sent || undefined, new URL(url, "http://x").searchParams, headers) : (r ?? problem(404, "not-found", "not found"));
       const status = reply.status ?? 200;
       return new Response(status === 204 ? null : (reply.raw ?? JSON.stringify(reply.body ?? {})), { status, headers: reply.headers });
     }) as typeof fetch,

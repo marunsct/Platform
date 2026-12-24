@@ -12,8 +12,8 @@ import { useConnection } from "../app/sso";
 import { Card, PageHeader, QueryView, errorText, formatDate, formatDateTime } from "../app/states";
 import { ApiError } from "../lib/api";
 import { cleared, prefill } from "../lib/prefill";
-import { TENANT_ROLES, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
-import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, Section, Select, useToast } from "../ui";
+import { TENANT_ROLES, type SSOConnection, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
+import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, Section, Select, Switch, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 function DomainsSection() {
@@ -210,17 +210,34 @@ function ConnectionSection() {
   const qc = useQueryClient();
   const toast = useToast();
   const [form, setForm] = useState<SSOInput | null>(null);
+  // the connection as it was when its form was opened; null: a new one is connected
+  const [editing, setEditing] = useState<SSOConnection | null>(null);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
   const conn = useConnection(tid);
-  const create = useMutation({
-    mutationFn: (body: SSOInput) => ep.createSSO(tid, body),
+  const path = `/v1/tenants/${encodeURIComponent(tid)}/sso`;
+  const read = () => qc.invalidateQueries({ queryKey: keys.sso(tid) });
+  const save = useMutation({
+    mutationFn: (body: SSOInput) => (editing ? ep.client.request<SSOConnection>("PUT", path, { body, version: editing.version }) : ep.createSSO(tid, body)),
     onSuccess: () => {
       setForm(null);
-      void qc.invalidateQueries({ queryKey: keys.sso(tid) });
-      toast.success("Identity provider connected", "Finish the setup on your identity provider with the values shown.");
+      void read();
+      if (editing) toast.success("Identity provider saved");
+      else toast.success("Identity provider connected", "Finish the setup on your identity provider with the values shown.");
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      const stale = e instanceof ApiError && e.status === 412;
+      if (stale) void read();
+      setError(stale ? "Someone else changed this connection meanwhile. Cancel, check it, and edit it again." : errorText(e));
+    },
+  });
+  const join = useMutation({
+    mutationFn: ({ on, version }: { on: boolean; version: number }) => ep.client.patch<SSOConnection>(path, { jit_provisioning: on ? "on" : "off" }, version),
+    onSuccess: (c) => qc.setQueryData(keys.sso(tid), c),
+    onError: (e) => {
+      void read();
+      toast.error("Couldn't change the setting", errorText(e));
+    },
   });
   const remove = useMutation({
     mutationFn: () => ep.deleteSSO(tid),
@@ -234,7 +251,21 @@ function ConnectionSection() {
   const set = (k: keyof SSOInput, v: string) => setForm((f) => (f ? { ...f, [k]: v } : f));
   const startConnecting = () => {
     setError("");
+    setEditing(null);
     setForm({ ...blank });
+  };
+  const startEditing = (c: SSOConnection) => {
+    setError("");
+    setEditing(c);
+    setForm({
+      protocol: c.protocol,
+      display_name: c.display_name,
+      discovery_url: c.config.discovery_url ?? "",
+      client_id: c.config.client_id ?? "",
+      client_secret: "",
+      metadata_url: c.config.metadata_url ?? "",
+      default_tenant_role: c.default_tenant_role,
+    });
   };
   // a link may open the form with values that are no secret: they are taken once, and leave the address
   const [search, setSearch] = usePageSearch<{ connect?: boolean }>();
@@ -244,6 +275,7 @@ function ConnectionSection() {
     if (!search.connect || !known) return;
     if (isOwner && unconnected) {
       setError("");
+      setEditing(null);
       setForm({ ...blank, ...(prefill("sso", search).values as Partial<SSOInput>) });
     }
     setSearch({ connect: false, ...cleared("sso") });
@@ -254,13 +286,15 @@ function ConnectionSection() {
     if (!form.display_name.trim()) return setError("Give the connection a name your people recognise.");
     const body: SSOInput = { protocol: form.protocol, display_name: form.display_name.trim(), default_tenant_role: form.default_tenant_role };
     if (form.protocol === "oidc") {
-      if (!form.discovery_url?.trim() || !form.client_id?.trim() || !form.client_secret?.trim()) return setError("Issuer URL, client ID and client secret are required.");
-      Object.assign(body, { discovery_url: form.discovery_url.trim(), client_id: form.client_id.trim(), client_secret: form.client_secret });
+      const secret = form.client_secret?.trim() ? form.client_secret : undefined;
+      if (!form.discovery_url?.trim() || !form.client_id?.trim()) return setError("Issuer URL and client ID are required.");
+      if (!secret && !editing) return setError("The client secret is required.");
+      Object.assign(body, { discovery_url: form.discovery_url.trim(), client_id: form.client_id.trim(), ...(secret ? { client_secret: secret } : {}) });
     } else {
       if (!form.metadata_url?.trim()) return setError("The identity provider's metadata URL is required.");
       body.metadata_url = form.metadata_url.trim();
     }
-    create.mutate(body);
+    save.mutate(body);
   };
   return (
     <>
@@ -288,20 +322,32 @@ function ConnectionSection() {
                     <Badge tone="success" icon={<CheckCircle2 aria-hidden />}>connected</Badge>
                   </div>
                   {isOwner ? (
-                    <Button
-                      size="sm"
-                      variant="danger-ghost"
-                      onClick={() => {
-                        remove.reset();
-                        setRemoving(true);
-                      }}
-                    >
-                      Disconnect
-                    </Button>
+                    <div className="flex gap-1">
+                      <Button size="sm" onClick={() => startEditing(c)}>
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger-ghost"
+                        onClick={() => {
+                          remove.reset();
+                          setRemoving(true);
+                        }}
+                      >
+                        Disconnect
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
                 <p className="text-body text-fg-muted">
-                  Give these to your identity provider's administrator. New people join as <strong>{c.default_tenant_role}</strong>.
+                  Give these to your identity provider's administrator.{" "}
+                  {c.jit_provisioning === "off" ? (
+                    "Only people who are members already get in through it."
+                  ) : (
+                    <>
+                      New people join as <strong>{c.default_tenant_role}</strong>.
+                    </>
+                  )}
                 </p>
                 <dl className="flex flex-col gap-3">
                   {[
@@ -320,6 +366,16 @@ function ConnectionSection() {
                     ) : null,
                   )}
                 </dl>
+                {isOwner ? (
+                  <Switch
+                    className="border-t border-border pt-3"
+                    label="Create accounts at first sign-in"
+                    description="People in your verified domains join this organisation the first time they sign in through it. Turned off, invite them first, or sync them from your directory."
+                    checked={join.isPending ? join.variables.on : c.jit_provisioning !== "off"}
+                    disabled={join.isPending}
+                    onChange={(on) => join.mutate({ on, version: c.version })}
+                  />
+                ) : null}
               </Card>
             )
           }
@@ -328,22 +384,28 @@ function ConnectionSection() {
       <FormDialog
         open={form !== null}
         onClose={() => setForm(null)}
-        title="Connect an identity provider"
-        description="Verify your domains first: only their addresses can sign in through it."
+        title={editing ? "Edit the identity provider" : "Connect an identity provider"}
+        description={
+          editing
+            ? "People stay connected to their accounts. To change between OpenID Connect and SAML, disconnect it and connect again."
+            : "Verify your domains first: only their addresses can sign in through it."
+        }
         size="lg"
         onSubmit={submit}
-        submitLabel="Connect"
-        loading={create.isPending}
+        submitLabel={editing ? "Save" : "Connect"}
+        loading={save.isPending}
         error={error}
       >
-        <Field label="Protocol">
-          {(id) => (
-            <Select id={id} value={form?.protocol ?? "oidc"} onChange={(e) => set("protocol", e.target.value as SSOProtocol)}>
-              <option value="oidc">OpenID Connect</option>
-              <option value="saml">SAML 2.0</option>
-            </Select>
-          )}
-        </Field>
+        {editing ? null : (
+          <Field label="Protocol">
+            {(id) => (
+              <Select id={id} value={form?.protocol ?? "oidc"} onChange={(e) => set("protocol", e.target.value as SSOProtocol)}>
+                <option value="oidc">OpenID Connect</option>
+                <option value="saml">SAML 2.0</option>
+              </Select>
+            )}
+          </Field>
+        )}
         <Field label="Name shown on the sign-in page">{(id) => <Input id={id} autoFocus placeholder="Acme Okta" value={form?.display_name ?? ""} onChange={(e) => set("display_name", e.target.value)} />}</Field>
         {form?.protocol === "saml" ? (
           <Field label="Identity provider metadata URL" hint="Okta: Sign On tab → Metadata URL. Entra: App Federation Metadata Url.">
@@ -355,7 +417,7 @@ function ConnectionSection() {
               {(id) => <Input id={id} placeholder="https://acme.okta.com" value={form?.discovery_url ?? ""} onChange={(e) => set("discovery_url", e.target.value)} />}
             </Field>
             <Field label="Client ID">{(id) => <Input id={id} value={form?.client_id ?? ""} onChange={(e) => set("client_id", e.target.value)} />}</Field>
-            <Field label="Client secret" hint="Stored encrypted under your organisation's key; never shown again.">
+            <Field label="Client secret" hint={editing ? "Leave empty to keep the current secret." : "Stored encrypted under your organisation's key; never shown again."}>
               {(id) => <Input id={id} type="password" autoComplete="off" value={form?.client_secret ?? ""} onChange={(e) => set("client_secret", e.target.value)} />}
             </Field>
           </>

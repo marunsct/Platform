@@ -64,7 +64,7 @@ operations:
 
   # organisations
   listTenants: {class: never, note: "crosses organisations; listMyTenants answers the user's own question"}
-  createTenant: {class: handoff, page: /organisations, doc: "user-guide/members.md#how-to-create-or-leave-an-organisation"}
+  createTenant: {class: handoff, once: true, page: /organisations, doc: "user-guide/members.md#how-to-create-or-leave-an-organisation"}
   getTenant: {class: read, doc: "guide/portal.md#using-it"}
   deleteTenant: {class: handoff, page: /t/$tid/settings, doc: "user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation"}
   updateTenant:
@@ -321,8 +321,8 @@ operations:
   updateInstallationAuditSink: {class: handoff, page: /operator/audit, doc: "guide/portal.md#the-operator-area"}
   deleteInstallationAuditSink: {class: handoff, page: /operator/audit, doc: "guide/portal.md#the-operator-area"}
   listOperatorTokens: {class: read, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad"}
-  createOperatorToken: {class: handoff, once: true, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad", note: "an operator credential is made by the operator's own tools"}
-  revokeOperatorToken: {class: handoff, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad"}
+  createOperatorToken: {class: handoff, page: /operator/tokens, once: true, doc: "user-guide/operators.md#how-to-make-a-token-for-a-script", note: "an operator credential, shown once"}
+  revokeOperatorToken: {class: handoff, page: /operator/tokens, doc: "user-guide/operators.md#how-to-make-a-token-for-a-script"}
   adminMarkBindingDataDeleted: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation", note: "irreversible: the tenant's keys are destroyed once every binding is confirmed"}
   adminListTenants: {class: read, doc: "guide/portal.md#the-operator-area"}
   adminDeleteTenant: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}

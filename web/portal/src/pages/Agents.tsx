@@ -229,7 +229,7 @@ function AgentsContent() {
                   { id: "rotated", header: "Secret rotated", className: "text-fg-muted", cell: (a) => formatDate(a.secret_rotated_at) },
                 ]}
                 inlineActions={3}
-                actions={(a) => {
+                actions={!canManage ? undefined : (a) => {
                   const changing = toggle.isPending && toggle.variables?.id === a.id;
                   return [
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
