@@ -858,9 +858,7 @@ Matura's Keycloak image of this release refuses to start where it would have sta
 | With `--import-realm`, mail to a server that is not on a loopback address needs `MATURA_KEYCLOAK_SMTP_STARTTLS` or `MATURA_KEYCLOAK_SMTP_SSL`. STARTTLS is the default now | Set one of them. Mail without TLS is allowed in a development installation |
 
 A development installation is one that runs `start-dev`, has `MATURA_ENV=development` in Keycloak's environment, or
-whose `KC_HOSTNAME` starts with `http://`. A chart with `env=development`, an `https://` Keycloak hostname and either an
-`http://` public URL or `smtp.security: none` needs the variable: add
-`{name: MATURA_ENV, value: development}` to `keycloak.extraEnv`.
+whose `KC_HOSTNAME` starts with `http://`. The chart passes its `env` to Keycloak.
 
 Upgrade maturad first, then the Keycloak image. In the other order nothing is lost: the new listener sends an older
 maturad one sign-in event at a time.
