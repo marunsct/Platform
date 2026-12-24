@@ -279,3 +279,28 @@ func TestOpenAPIStatusChanges(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenAPIIdempotencyKey: the operations that take an Idempotency-Key say so. Server.idempotent honours it on every
+// POST of the two APIs but the assistant's turn, which streams, and on no other method.
+func TestOpenAPIIdempotencyKey(t *testing.T) {
+	doc := loadOpenAPI(t)
+	for path, item := range doc["paths"].(map[string]any) {
+		pi, _ := item.(map[string]any)
+		for _, m := range openAPIMethods {
+			op, ok := pi[m].(map[string]any)
+			if !ok || strings.HasPrefix(path, "/scim/") { // honoured there too, but SCIM knows no such header
+				continue
+			}
+			list, _ := op["parameters"].([]any)
+			listed := slices.ContainsFunc(list, func(p any) bool {
+				pm, _ := p.(map[string]any)
+				return pm["$ref"] == "#/components/parameters/IdempotencyKey"
+			})
+			want := m == "post" && (strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/admin/v1/")) &&
+				!strings.HasSuffix(path, "/turns")
+			if listed != want {
+				t.Errorf("%s %s lists IdempotencyKey: %v, want %v", strings.ToUpper(m), path, listed, want)
+			}
+		}
+	}
+}

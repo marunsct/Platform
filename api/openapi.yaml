@@ -500,6 +500,8 @@ paths:
         and by apps as soon as they hear of it (§21). People only (not agents or delegated tokens). Sign out of
         sessions too (`DELETE /v1/me/sessions`) so refresh tokens stop.
       tags: [sessions]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '204':
           description: Revoked.
@@ -2265,6 +2267,8 @@ paths:
       summary: Rotate an agent's client secret
       description: Owners and admins. The old secret stops working at once. Audited as `agent.secret_rotated`.
       tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The agent with its new client secret, shown once.
@@ -2492,6 +2496,8 @@ paths:
         error of its own, so one bad row does not stop the rest. Rows past the organisation's limits on invitations
         (see createInvitation) are errors that say so; the rows before them are sent.
       tags: [invitations]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -3020,6 +3026,8 @@ paths:
         organisation's log records the export (`app.data.exported`) or its refusal (`app.data.export_refused`). The
         answer names no server of the installation.
       tags: [privacy]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -4193,6 +4201,8 @@ paths:
         when it is not the current one. A manifest update that changes the map removes the approval. Recorded in the
         installation's audit log.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -4329,6 +4339,8 @@ paths:
         once this test passed; each check shows again, table by table, that the login sees the rows. At most once every
         30 seconds per login (429). The answer holds codes and counts, never a server's own text.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: What the test found.
@@ -4422,6 +4434,8 @@ paths:
       summary: Test the delete login of a service
       description: Operators from their own sign-in; never an operator token. As the check login's test.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: What the test found.
@@ -4514,6 +4528,8 @@ paths:
       summary: Test the export login of a service
       description: Operators from their own sign-in; never an operator token. As the check login's test.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: What the test found.
@@ -4552,6 +4568,8 @@ paths:
         409 when the service has no data map or no registered check login. Matura also runs it by itself, once a period
         (`MATURA_ISOLATION_CHECK_EVERY`, a day by default) and again when the map changes.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202':
           description: The run.
@@ -4624,6 +4642,8 @@ paths:
         `exportAppData`). Nothing is stored; the organisation's log records the export. The command line does the same
         with `matura data export`.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -4723,6 +4743,8 @@ paths:
         already waiting is returned instead of a second. 409 when the service has no data map or no registered check
         login. Only the provisioner deletes: `delete` is not offered.
       tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -4889,6 +4911,8 @@ paths:
         the last turn left and the person's pseudonym in the organisation's and the installation's audit logs. 409 when
         the run has ended or is running, or has not had a turn that stopped and is less than a day old; 404 for a run that is not an erasure.
       tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -6300,6 +6324,8 @@ paths:
       summary: Start a conversation with the assistant
       description: An empty conversation; its title comes from the first message.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -6526,6 +6552,8 @@ paths:
         there is of the answer is stored and its tokens are counted. Answers once it has ended (after 5 seconds at
         most), so that the next message is taken. Also while the assistant is turned off.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: Whether an answer was running.
@@ -6623,6 +6651,8 @@ paths:
         409 `too-many-forms` (20 open in the conversation), 409 `task-unavailable` when a required choice has nothing
         to choose (the detail says what, such as no enabled app).
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -6681,6 +6711,8 @@ paths:
         person). 409 `form-closed` for a cancelled form or one whose proposal was confirmed; 404 for a form of
         someone else's or of another conversation.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -6743,6 +6775,8 @@ paths:
         Closes the form; its proposal still waiting is cancelled too, and the assistant is told that nothing was
         changed. Cancelling a cancelled form answers it again. 409 `form-closed` once its proposal was confirmed.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The form, cancelled.
@@ -6777,6 +6811,8 @@ paths:
         once decided, 409 `action-tampered` if the stored call changed. The API's own answer comes back whole for the
         person's screen, a one-time value included, with `Cache-Control: no-store`; the model never sees it.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -6820,6 +6856,8 @@ paths:
       summary: Cancel a proposal
       description: Nothing is done; the assistant is told.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The cancelled proposal.
@@ -6853,6 +6891,8 @@ paths:
         `not-batchable`). Each runs as `confirmAssistantAction` would; one that the API refuses does not stop the
         others. `complete` is false when a server failure stopped the rest. `Cache-Control: no-store`.
       tags: [assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -6983,6 +7023,8 @@ paths:
         when it did not; never a response body or the model's text. 400 `invalid-configuration` for a candidate that
         cannot be tried.
       tags: [operator, assistant]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: false
         content:
@@ -7137,6 +7179,8 @@ paths:
         `registered_hash` must be Matura's hash of its manifest (409), and Matura adds its own hash and who recorded it.
         The details of the other kinds are free-form, up to 16 KiB.
       tags: [operator, readiness]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -7534,6 +7578,7 @@ paths:
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/PreferAsync'
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -7729,6 +7774,7 @@ paths:
       tags: [operator]
       parameters:
         - $ref: '#/components/parameters/PreferAsync'
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: What changed.
@@ -7868,6 +7914,8 @@ paths:
       summary: Stop all of a user's tokens, everywhere
       description: Operators. As `POST /v1/me/tokens:revoke`, for any user; deactivating or deleting a user does it too.
       tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '204':
           description: Revoked.
@@ -8104,6 +8152,8 @@ paths:
       tags: [app-backend]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -8144,6 +8194,8 @@ paths:
       tags: [app-backend]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -8201,6 +8253,8 @@ paths:
       tags: [app-backend]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -8260,6 +8314,8 @@ paths:
       tags: [app-backend]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -8370,6 +8426,8 @@ paths:
       tags: [app-backend]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -8621,6 +8679,8 @@ paths:
       tags: [app-backend, bindings]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -8677,6 +8737,8 @@ paths:
       tags: [app-backend, bindings]
       security:
         - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -9342,6 +9404,8 @@ paths:
       summary: Sign a member out everywhere
       description: Same rule as listing a member's sessions. Audited as `member.signed_out`.
       tags: [sessions]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '204':
           description: Signed out.
@@ -9493,6 +9557,8 @@ paths:
         the first step on no item can be decided and the review cannot be cancelled. `kept` and `revoked` count what
         is done so far; read the review until its status is `completed`.
       tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The completed review with each item's outcome.
@@ -9525,6 +9591,8 @@ paths:
       x-stability: stable
       summary: Close an access review without changes
       tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '204':
           description: Cancelled.
@@ -9660,6 +9728,8 @@ paths:
       summary: Start a new tenant key version
       description: Owners. New secrets and data keys use it; earlier versions are retired and still open what they sealed.
       tags: [keys]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The new version.
@@ -9779,6 +9849,8 @@ paths:
         made. Removing or deactivating a member does this by itself. An owner's tokens are revoked by owners only
         (403).
       tags: [sessions]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '204':
           description: Revoked.
@@ -9803,6 +9875,8 @@ paths:
         theirs requires MFA they enrol again at their next sign-in. Same rule as listing a member's sessions; not for
         yourself (422). Audited as `member.mfa_reset`.
       tags: [sessions]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: How many credentials were removed.
@@ -9921,6 +9995,8 @@ paths:
         422 `domain-not-verified` when it is missing (the reason is kept in `last_error`); 409 when another tenant
         verified the domain first.
       tags: [sso]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The verified domain.
@@ -12127,7 +12203,7 @@ paths:
         organisation: its tokens exist only for the organisation's active members and are good on the Portal API
         alone. `connection` says what to paste into the portal; for `client: confidential` it holds the client secret,
         in this response only (`Cache-Control: no-store`), when one was made (connecting, or turning a public client
-        confidential). `send_members` stays false until the owner turns it on; `{"send_members": false}` alone sends
+        confidential); a lost one is replaced with `POST …/portal:rotate-secret`. `send_members` stays false until the owner turns it on; `{"send_members": false}` alone sends
         members back to Matura's portal and keeps the portal connected. `mode: builtin` (or
         `DELETE …/portal/external`) disconnects it; the addresses are changed only together with `mode: external`. An
         admin is refused (403) only when the request changes the organisation's own portal; sending its fields back
@@ -12138,7 +12214,6 @@ paths:
       tags: [portal]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
-        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -12919,6 +12994,8 @@ paths:
         (`kc_action=idp_link:<alias>`): each link made or gone since it was last seen is recorded in the audit log
         (`account.identity.linked`, `.unlinked`) and announced by email.
       tags: [me]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
           description: The sign-in methods, as now.
