@@ -1,5 +1,9 @@
 # 21 — Build plan to finish the product
 
+> **Historical.** This order was followed up to 2026-10-18. The current state and open work are in
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+> The items of §5 "Still open" and the CI risk of §6 are closed or carried on there.
+
 *2026-10-17 · proposed. Written after the owner asked to "start planning and start the development, finish the
 product", and for a guide on how apps should be designed for Matura ([docs/guide](../guide/README.md)). Doc 20 sets
 the milestone order and doc 13 the sprint contents; this document turns them into a build sequence and says how

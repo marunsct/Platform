@@ -11,6 +11,11 @@ full reasoning. Where doc 05 disagrees with this document, this one wins.*
 > becomes "Ink and Paper"). The command palette and shortcut list of point 9 are built on that kit. Where the two
 > disagree about the portal, the redesign wins.
 
+> **Not built in 1.0:** the audit log's live tail (decision 7), charts (8), cache messages over server-sent events (10),
+> embeddable widgets (11), any language but English, right-to-left layout included (14), and the size-limit,
+> Lighthouse, Web Vitals and Storybook gates (16; the portal has a page-size budget and axe checks). See
+> [doc 22, "Not in 1.0"](22-launch-readiness-plan.md#not-in-10).
+
 ## 1. Goal
 
 Every screen Matura puts in front of a person (sign-in, the customer admin portal, the operator console, the widgets

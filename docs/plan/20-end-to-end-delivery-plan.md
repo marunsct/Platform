@@ -1,5 +1,10 @@
 # 20 — End-to-end delivery plan
 
+> **Historical.** This order was followed up to 2026-10-18. The current state and open work are in
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+> Not built from this plan: the framework recipes and the Node and Java sample apps of TS7e; NATS, Temporal and an
+> OpenBao server of Matura's own.
+
 *2026-10-16 · proposed. Written after the owner asked for login, multi-tenancy, user management and roles to work
 for DevFlow, AgentCanvas and any other app soon, with all three data-isolation modes, managed either by the app or
 by Matura. Where this document and doc 13 disagree on order, this one wins once approved; doc 13 keeps the sprint

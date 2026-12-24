@@ -19,6 +19,7 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two replicas each: the two-step path refused none of 180 password grants; one plain `helm upgrade` 22 of 121, `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
+| Migrations 0100 to 0116 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
 | The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
 | `deploy/test-backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16, and in CI |
@@ -274,6 +275,103 @@ to 0053, before 0055 to 0058 existed.
 | 0056 | [Password changes and the role check](#password-changes-and-the-role-check-migration-0056) |
 | 0057 | New columns for the result of the background audit check. Nothing to do |
 | 0058 | Builds five indexes on `binding` (writes to the table wait for them) and adds a column to `fga_state`. Not timed on a large installation |
+
+## Linked services: migrations 0046 to 0048
+
+For an upgrade from a build that already has migration 0042. `db_server` becomes `service_instance` and `placement`
+becomes `binding`, keeping every row, id and sealed secret; views with the old names stay for older replicas. No
+re-sealing and no action is needed. The control-plane database must be PostgreSQL 15 or newer.
+
+- `maturad migrate` locks the two tables while `0046` runs: it renames them, writes one column of every placement row
+  and builds two indexes on them. Requests that read placements (token issue among them) wait for it: under 2 s with
+  90,000 placements on one test machine ([above](#how-far-this-has-been-tested)). Should it end in a deadlock with a
+  running replica, run it again.
+- `0048` adds two columns and an index to `binding` for the hourly drift check. An hour after the upgrade the new
+  replicas start checking every platform-managed database, schema and role, close what is open to `PUBLIC`, and set a
+  tenant role's login back to what the tenant's status says. If you changed these by hand on purpose, expect them to be
+  reverted; `placement.drift.*` and `binding.drift.*` in the audit log say what was done. Registered servers older
+  than PostgreSQL 15 now fail the connection test.
+- A rolling upgrade works: replicas of the earlier build read and write through the views, statements they had prepared
+  included. Their placement and database-server tests pass against the new schema.
+- Apply manifests that list `services`, and plans with `limits.services`, only once every replica runs the new
+  build: an older one drops `services` from a manifest it applies, retires only the service `main` of a tenant it
+  purges (the newer loop retires the rest), and ignores the new plan keys.
+- While an older replica holds the provisioner's lock, bindings of other services wait. Do not remove an earlier
+  key-encryption key while replicas of both builds run: an older one counts and rewraps `main`'s secrets only.
+- Roles maturad did not grant (a reporting role with `SELECT` on `placement`) get the same grant on the view; grants
+  on single columns are not copied.
+
+Tested by `TestUpgradeToBindingsKeepsData` on a database with placements in every mode, with a few rows.
+
+## Valkey bindings: migrations 0050 and 0051
+
+`0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
+needed. Apply manifests with `valkey` services, register Valkey instances and set `limits.services.valkey` only once
+every replica runs the new build: an older one refuses such a manifest and has no driver for the bindings, which wait.
+
+## Names on data servers: migration 0055
+
+`0055` adds an index to `binding` (about a second per million rows, writes to the table wait for it). No action is
+needed for storage that exists: it keeps its names and keeps working. From this release the provisioner takes over a
+database, schema or role that is already on a server only when it can tell that it is the app's ([technical
+specification §7.1](../spec/02-technical-specification.md#71-modes-and-managers)). What an operator can see:
+
+| A placement or the drift check says | Meaning | What to do |
+|---|---|---|
+| `database "x_bridge" holds the storage of a database-mode binding of app "y"` (placement `failed`) | a tenant of another app has a database of the name this app's schema tenants would share | assign the placement another database server (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`), which each further schema tenant of the app on that server needs too; or drain the server for this app |
+| `database "x_bridge" already exists … Matura did not make it for this app`, or the same of a role or Valkey user | something else uses the name: your own database or login, or another installation's | rename or remove one of the two. Only if it really is this app's (for example left by a failed attempt of an earlier release), run the `COMMENT ON …` statement the error gives; retries follow by themselves |
+| drift: `database "x" holds the storage of more than one binding` and, on schema tenants, `database "x", the app's bridge database, belongs to role …` | an earlier release put an app's schemas into another app's tenant database. That tenant's role owns the database and could drop or change it | move the schemas to a database of their own at a time you choose. Deleting the tenant is safe: its own objects and role are removed, the database and the other schemas stay (`binding.database.kept`) |
+| drift: `database "x", the app's bridge database, belongs to role …, not to the admin` and nothing else | the server's registered admin user was changed after the bridge database was made | `ALTER DATABASE x OWNER TO <admin>` |
+
+To find affected installations before they report it, in the control-plane database as a role that sees every row:
+
+```sql
+SELECT set_config('matura.scope', 'operator', false);
+SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.mode)) AS holders
+  FROM binding b JOIN service_instance s ON s.id = b.instance_id
+ WHERE b.state <> 'deleted' AND b.database_name IS NOT NULL
+ GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
+```
+
+## Shared databases whose `public` was open
+
+Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
+databases upgraded with that grant), an app's shared runtime role could create objects there. The next provisioning, or
+the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the installation's audit log). It
+reports what was already created (`binding.drift.found`: "the runtime role … owns … objects") until you have looked at
+it and dropped it. Treat a function or operator you cannot account for as planted: it may have run as the owner role,
+which row-level security does not bind. If your app relied on this, create its tables in its migrations, which run as
+the owner.
+
+## What organisations see of your servers
+
+`GET /v1/tenants/{tid}/placements`, the answer to enabling an app and the tenant export no longer give an
+organisation's own people the failure text or the server (`error`, `db_server_id`; bindings also `drift`), and new
+entries in a tenant's audit log about drift, server assignment and placements name no server. A script that read these
+with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
+a hash chain and is not rewritten.
+
+## Registered servers older than PostgreSQL 15
+
+Nothing new is provisioned on them: a placement that lands there is `failed` with `PostgreSQL 15 or newer is required`.
+Tenants already provisioned there go on being served, rotated, suspended and deleted. A new shared tenant of an app
+whose shared database is on such a server fails too. Upgrade the server (its address staying the same, retries follow
+by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
+get a shared database on the new one.
+
+## Password changes and the role check: migration 0056
+
+`0056` writes every platform-managed binding once and adds an index and triggers on `binding`, `tenant` and `plan`;
+writes to `binding` wait while it runs (a few seconds at 100,000 bindings). The triggers flag the logins the
+provisioner has to look at, instead of it reading every binding every two seconds; replicas of the earlier build keep
+working. A change of a plan's `limits.postgres` now writes the bindings of all its tenants in the same transaction.
+
+Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
+second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
+over the following 30 days (a fraction soon after it), with shared mode's pairs moving as one. `expires_at` follows, so
+SDKs ask again accordingly; passwords held outside the SDKs (a pooler's user list) must be refreshed from then on, not
+only after 30 days. With a longer `MATURA_POSTGRES_PASSWORD_ROTATION` the first changes come that much earlier; with a
+shorter one the older ones are due at once and are worked off beside provisioning.
 
 ## Sign-in features, the redesigned portal and the assistant: migrations 0059 and 0060
 
@@ -766,6 +864,70 @@ organisation without its page, also for an app that sends no `matura_tenant`
 **Rolling back** to the build before needs no restore: it ignores the three tables, and its tiles open the apps'
 own addresses again.
 
+## Matura deletes by the data map: migration 0103
+
+A service whose data map says `delete.by: matura` is no longer waited for: once an organisation is `deleting`, the
+provisioner deletes its rows in the app's database itself, by the approved map, in turns of 30 seconds, and finishes the
+binding only after a count of zero ([data map guide](data-map.md), section 15). Nothing changes for a map that says
+`app` or `agent`, or for an app with no map.
+
+| Migration | What it does | Cost |
+|---|---|---|
+| 0103 | Two nullable columns on `binding`: `data_delete_by` (who deletes, as the map said when the organisation's deletion began) and `data_held_at` (since when a deletion by Matura is held). Bindings that are `retiring` get `data_delete_by` from the manifest as it is at the upgrade | One update of the retiring bindings |
+
+An earlier build never names the columns and keeps working beside them. From here on a manifest that changes
+`delete.by` applies to organisations whose deletion begins afterwards, not to deletions under way.
+
+- **Before you upgrade, look for such maps.** A manifest that already says `matura` (it was stored and did nothing
+  until now) starts deleting at the first round after the upgrade, for every organisation that is already `deleting`,
+  as soon as its map is approved and, for storage the app manages, a delete login is registered and tested. Until then
+  those bindings are held with a line that says what is missing. `GET /admin/v1/apps/{app}/data` shows `delete_by` per
+  service.
+- **During a rolling upgrade**, an older replica that leads the provisioner never deletes: it waits for the app's
+  `:deleted`, as before. An older replica that answers the app takes its `:deleted` as before (an app-managed binding is
+  then finished on the app's word, without a delete run). A shared binding is dropped by a new replica only after
+  Matura's deletion or an operator's word.
+- **The held list** (`GET /admin/v1/data-runs?held=true`, **Deletions**) now also shows deletion turns that stopped, and
+  `matura_app_data_held` counts held shared bindings too.
+- **An operator's word** for a service Matura deletes itself now needs the override and a reason while Matura's
+  latest turn did not end `deleted`.
+- **Rolling back** needs nothing: an earlier build ignores the delete runs and the two columns. A binding Matura was deleting stays
+  `retiring` until the app's `:deleted` or an operator's word; rows Matura deleted stay deleted.
+
+## The export login: migration 0104
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0104 | The list of purposes a registered data login may have grows by `export` (a constraint is dropped and made again on `app_data_login`, a small table) | A brief lock on `app_data_login` |
+
+Matura can now export an organisation's rows of an app's own database (`matura data export`, and
+`POST /v1/tenants/{tid}/apps/{app}/data-export`). Nothing changes until an operator registers an export login for a
+service ([guide](data-map.md#17-exporting-an-organisations-data)). A maturad from before the migration never writes
+the new purpose and works beside it. **Rolling back** to the build before needs no restore, but delete the export logins
+first: the older build does not know the purpose and would show them as a login it cannot use.
+
+## The isolation check (no migration)
+
+Maturad of this release checks every app service that has a data map **and** a registered check login: once a day, at
+once when the map changes, and when you ask (`matura data isolation --app NAME --run`). The check reads the app's
+database with the login you already registered and writes nothing; the first one for each service runs within seconds
+of the leading replica starting. An installation with no registered check login sees nothing new. Beside the older
+build of 1.0 nothing breaks: it never queues or runs these checks, and their `data_run` rows (kind `isolation`) are ignored.
+
+- **Nothing to do** to opt in beyond what the data map guide already asks. For a useful answer the map should name the
+  app's `runtime_role` and, where the database protects tables, `protection: rls`; run `matura data grants --from-database`
+  again and give the check login what it prints (it now also reads the foreign-key columns of tables that carry their
+  own organisation column).
+- **A new readiness control**, `install-app-isolation` (not applicable until a service has map and login), also on the
+  trust page. After the upgrade it fails until each checked service has a passing check; a service that cannot show the
+  separation (`unproven`) fails it too. Expect to look at it in the first days.
+- **Two alerts** and seven metrics ([alerts](alerts.md#maturaisolationcheckfailing)). If you set a longer period than
+  a day, raise `isolationCheckStaleSeconds` to three times it.
+- **New setting** `MATURA_ISOLATION_CHECK_EVERY` (`off`, or 1h to 648h; default 24h; chart `maturad.isolationCheckEvery`).
+  `off` turns off only the scheduled checks.
+- **Data kept**: isolation runs are kept 400 days, and the latest of each service for good; a report holds table names,
+  counts and codes, no row and no organisation's id. The audit log gets one `app.isolation_checked` entry per check.
+
 ## Erasing a person inside apps: migration 0105
 
 | Migration | What it does | Lock it takes |
@@ -910,6 +1072,29 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
 - Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
   agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
 
+## The provisioner's work: migration 0111
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0111 | Three partial indexes on `binding`: storage that waits for its app, storage to make, storage to drop | Writes to `binding` wait until the migration commits; it reads the table three times |
+
+An earlier build of 1.0 keeps working beside it, and rolling back needs no restore. With very many bindings, create the
+indexes beforehand, as for [0061](#before-the-upgrade-the-audit-indexes-of-0061):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_requested_app ON binding (updated_at, id)
+    WHERE state = 'requested' AND manager = 'app';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_provision_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state IN ('requested', 'failed');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_retiring_due ON binding (next_attempt_at, id)
+    WHERE manager = 'platform' AND state = 'retiring' AND data_deleted_at IS NOT NULL;
+```
+
+- **The provisioner may hold two connections to a registered server at once** where it held one: organisations' logins
+  are changed beside its other work.
+- **`matura data agent` refuses a database login that is a superuser or has `BYPASSRLS`.** Check the role in its
+  `DATABASE_URL` before you update it ([the login](data-agent.md#3-the-login-the-agent-needs)).
+
 ## Access reviews in steps: migration 0112
 
 | Migration | What it does | Lock it takes |
@@ -981,190 +1166,6 @@ beforehand as for [0114](#invitations-by-address-and-whole-installation-reads-mi
 - **Do not change the provider or rewind while an earlier version runs**: it does not mark what it sends.
 - **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start, for less than a
   day: such ids get another form, and versions taking turns could bill an unfinished batch twice.
-
-## The provisioner's work: migration 0111
-
-| Migration | What it does | Lock it takes |
-|---|---|---|
-| 0111 | Three partial indexes on `binding`: storage that waits for its app, storage to make, storage to drop | Writes to `binding` wait until the migration commits; it reads the table three times |
-
-An earlier build of 1.0 keeps working beside it, and rolling back needs no restore. With very many bindings, create the
-indexes beforehand, as for [0061](#before-the-upgrade-the-audit-indexes-of-0061):
-
-```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_requested_app ON binding (updated_at, id)
-    WHERE state = 'requested' AND manager = 'app';
-CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_provision_due ON binding (next_attempt_at, id)
-    WHERE manager = 'platform' AND state IN ('requested', 'failed');
-CREATE INDEX CONCURRENTLY IF NOT EXISTS binding_retiring_due ON binding (next_attempt_at, id)
-    WHERE manager = 'platform' AND state = 'retiring' AND data_deleted_at IS NOT NULL;
-```
-
-- **The provisioner may hold two connections to a registered server at once** where it held one: organisations' logins
-  are changed beside its other work.
-- **`matura data agent` refuses a database login that is a superuser or has `BYPASSRLS`.** Check the role in its
-  `DATABASE_URL` before you update it ([the login](data-agent.md#3-the-login-the-agent-needs)).
-
-## The export login: migration 0104
-
-| Migration | What it does | Lock it takes |
-|---|---|---|
-| 0104 | The list of purposes a registered data login may have grows by `export` (a constraint is dropped and made again on `app_data_login`, a small table) | A brief lock on `app_data_login` |
-
-Matura can now export an organisation's rows of an app's own database (`matura data export`, and
-`POST /v1/tenants/{tid}/apps/{app}/data-export`). Nothing changes until an operator registers an export login for a
-service ([guide](data-map.md#17-exporting-an-organisations-data)). A maturad from before the migration never writes
-the new purpose and works beside it. **Rolling back** to the build before needs no restore, but delete the export logins
-first: the older build does not know the purpose and would show them as a login it cannot use.
-
-## The isolation check (no migration)
-
-Maturad of this release checks every app service that has a data map **and** a registered check login: once a day, at
-once when the map changes, and when you ask (`matura data isolation --app NAME --run`). The check reads the app's
-database with the login you already registered and writes nothing; the first one for each service runs within seconds
-of the leading replica starting. An installation with no registered check login sees nothing new. Beside the older
-build of 1.0 nothing breaks: it never queues or runs these checks, and their `data_run` rows (kind `isolation`) are ignored.
-
-- **Nothing to do** to opt in beyond what the data map guide already asks. For a useful answer the map should name the
-  app's `runtime_role` and, where the database protects tables, `protection: rls`; run `matura data grants --from-database`
-  again and give the check login what it prints (it now also reads the foreign-key columns of tables that carry their
-  own organisation column).
-- **A new readiness control**, `install-app-isolation` (not applicable until a service has map and login), also on the
-  trust page. After the upgrade it fails until each checked service has a passing check; a service that cannot show the
-  separation (`unproven`) fails it too. Expect to look at it in the first days.
-- **Two alerts** and seven metrics ([alerts](alerts.md#maturaisolationcheckfailing)). If you set a longer period than
-  a day, raise `isolationCheckStaleSeconds` to three times it.
-- **New setting** `MATURA_ISOLATION_CHECK_EVERY` (`off`, or 1h to 648h; default 24h; chart `maturad.isolationCheckEvery`).
-  `off` turns off only the scheduled checks.
-- **Data kept**: isolation runs are kept 400 days, and the latest of each service for good; a report holds table names,
-  counts and codes, no row and no organisation's id. The audit log gets one `app.isolation_checked` entry per check.
-
-## Matura deletes by the data map: migration 0103
-
-A service whose data map says `delete.by: matura` is no longer waited for: once an organisation is `deleting`, the
-provisioner deletes its rows in the app's database itself, by the approved map, in turns of 30 seconds, and finishes the
-binding only after a count of zero ([data map guide](data-map.md), section 15). Nothing changes for a map that says
-`app` or `agent`, or for an app with no map.
-
-| Migration | What it does | Cost |
-|---|---|---|
-| 0103 | Two nullable columns on `binding`: `data_delete_by` (who deletes, as the map said when the organisation's deletion began) and `data_held_at` (since when a deletion by Matura is held). Bindings that are `retiring` get `data_delete_by` from the manifest as it is at the upgrade | One update of the retiring bindings |
-
-An earlier build never names the columns and keeps working beside them. From here on a manifest that changes
-`delete.by` applies to organisations whose deletion begins afterwards, not to deletions under way.
-
-- **Before you upgrade, look for such maps.** A manifest that already says `matura` (it was stored and did nothing
-  until now) starts deleting at the first round after the upgrade, for every organisation that is already `deleting`,
-  as soon as its map is approved and, for storage the app manages, a delete login is registered and tested. Until then
-  those bindings are held with a line that says what is missing. `GET /admin/v1/apps/{app}/data` shows `delete_by` per
-  service.
-- **During a rolling upgrade**, an older replica that leads the provisioner never deletes: it waits for the app's
-  `:deleted`, as before. An older replica that answers the app takes its `:deleted` as before (an app-managed binding is
-  then finished on the app's word, without a delete run). A shared binding is dropped by a new replica only after
-  Matura's deletion or an operator's word.
-- **The held list** (`GET /admin/v1/data-runs?held=true`, **Deletions**) now also shows deletion turns that stopped, and
-  `matura_app_data_held` counts held shared bindings too.
-- **An operator's word** for a service Matura deletes itself now needs the override and a reason while Matura's
-  latest turn did not end `deleted`.
-- **Rolling back** needs nothing: an earlier build ignores the delete runs and the two columns. A binding Matura was deleting stays
-  `retiring` until the app's `:deleted` or an operator's word; rows Matura deleted stay deleted.
-
-## Names on data servers: migration 0055
-
-`0055` adds an index to `binding` (about a second per million rows, writes to the table wait for it). No action is
-needed for storage that exists: it keeps its names and keeps working. From this release the provisioner takes over a
-database, schema or role that is already on a server only when it can tell that it is the app's ([technical
-specification §7.1](../spec/02-technical-specification.md#71-modes-and-managers)). What an operator can see:
-
-| A placement or the drift check says | Meaning | What to do |
-|---|---|---|
-| `database "x_bridge" holds the storage of a database-mode binding of app "y"` (placement `failed`) | a tenant of another app has a database of the name this app's schema tenants would share | assign the placement another database server (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`), which each further schema tenant of the app on that server needs too; or drain the server for this app |
-| `database "x_bridge" already exists … Matura did not make it for this app`, or the same of a role or Valkey user | something else uses the name: your own database or login, or another installation's | rename or remove one of the two. Only if it really is this app's (for example left by a failed attempt of an earlier release), run the `COMMENT ON …` statement the error gives; retries follow by themselves |
-| drift: `database "x" holds the storage of more than one binding` and, on schema tenants, `database "x", the app's bridge database, belongs to role …` | an earlier release put an app's schemas into another app's tenant database. That tenant's role owns the database and could drop or change it | move the schemas to a database of their own at a time you choose. Deleting the tenant is safe: its own objects and role are removed, the database and the other schemas stay (`binding.database.kept`) |
-| drift: `database "x", the app's bridge database, belongs to role …, not to the admin` and nothing else | the server's registered admin user was changed after the bridge database was made | `ALTER DATABASE x OWNER TO <admin>` |
-
-To find affected installations before they report it, in the control-plane database as a role that sees every row:
-
-```sql
-SELECT set_config('matura.scope', 'operator', false);
-SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.mode)) AS holders
-  FROM binding b JOIN service_instance s ON s.id = b.instance_id
- WHERE b.state <> 'deleted' AND b.database_name IS NOT NULL
- GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
-```
-
-## Shared databases whose `public` was open
-
-Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
-databases upgraded with that grant), an app's shared runtime role could create objects there. The next provisioning, or
-the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the installation's audit log). It
-reports what was already created (`binding.drift.found`: "the runtime role … owns … objects") until you have looked at
-it and dropped it. Treat a function or operator you cannot account for as planted: it may have run as the owner role,
-which row-level security does not bind. If your app relied on this, create its tables in its migrations, which run as
-the owner.
-
-## What organisations see of your servers
-
-`GET /v1/tenants/{tid}/placements`, the answer to enabling an app and the tenant export no longer give an
-organisation's own people the failure text or the server (`error`, `db_server_id`; bindings also `drift`), and new
-entries in a tenant's audit log about drift, server assignment and placements name no server. A script that read these
-with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
-a hash chain and is not rewritten.
-
-## Registered servers older than PostgreSQL 15
-
-Nothing new is provisioned on them: a placement that lands there is `failed` with `PostgreSQL 15 or newer is required`.
-Tenants already provisioned there go on being served, rotated, suspended and deleted. A new shared tenant of an app
-whose shared database is on such a server fails too. Upgrade the server (its address staying the same, retries follow
-by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
-get a shared database on the new one.
-
-## Password changes and the role check: migration 0056
-
-`0056` writes every platform-managed binding once and adds an index and triggers on `binding`, `tenant` and `plan`;
-writes to `binding` wait while it runs (a few seconds at 100,000 bindings). The triggers flag the logins the
-provisioner has to look at, instead of it reading every binding every two seconds; replicas of the earlier build keep
-working. A change of a plan's `limits.postgres` now writes the bindings of all its tenants in the same transaction.
-
-Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
-second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
-over the following 30 days (a fraction soon after it), with shared mode's pairs moving as one. `expires_at` follows, so
-SDKs ask again accordingly; passwords held outside the SDKs (a pooler's user list) must be refreshed from then on, not
-only after 30 days. With a longer `MATURA_POSTGRES_PASSWORD_ROTATION` the first changes come that much earlier; with a
-shorter one the older ones are due at once and are worked off beside provisioning.
-
-## Valkey bindings: migrations 0050 and 0051
-
-`0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
-needed. Apply manifests with `valkey` services, register Valkey instances and set `limits.services.valkey` only once
-every replica runs the new build: an older one refuses such a manifest and has no driver for the bindings, which wait.
-
-## Linked services: migrations 0046 to 0048
-
-For an upgrade from a build that already has migration 0042. `db_server` becomes `service_instance` and `placement`
-becomes `binding`, keeping every row, id and sealed secret; views with the old names stay for older replicas. No
-re-sealing and no action is needed. The control-plane database must be PostgreSQL 15 or newer.
-
-- `maturad migrate` locks the two tables while `0046` runs: it renames them, writes one column of every placement row
-  and builds two indexes on them. Requests that read placements (token issue among them) wait for it: under 2 s with
-  90,000 placements on one test machine ([above](#how-far-this-has-been-tested)). Should it end in a deadlock with a
-  running replica, run it again.
-- `0048` adds two columns and an index to `binding` for the hourly drift check. An hour after the upgrade the new
-  replicas start checking every platform-managed database, schema and role, close what is open to `PUBLIC`, and set a
-  tenant role's login back to what the tenant's status says. If you changed these by hand on purpose, expect them to be
-  reverted; `placement.drift.*` and `binding.drift.*` in the audit log say what was done. Registered servers older
-  than PostgreSQL 15 now fail the connection test.
-- A rolling upgrade works: replicas of the earlier build read and write through the views, statements they had prepared
-  included. Their placement and database-server tests pass against the new schema.
-- Apply manifests that list `services`, and plans with `limits.services`, only once every replica runs the new
-  build: an older one drops `services` from a manifest it applies, retires only the service `main` of a tenant it
-  purges (the newer loop retires the rest), and ignores the new plan keys.
-- While an older replica holds the provisioner's lock, bindings of other services wait. Do not remove an earlier
-  key-encryption key while replicas of both builds run: an older one counts and rewraps `main`'s secrets only.
-- Roles maturad did not grant (a reporting role with `SELECT` on `placement`) get the same grant on the view; grants
-  on single columns are not copied.
-
-Tested by `TestUpgradeToBindingsKeepsData` on a database with placements in every mode, with a few rows.
 
 ## From a pre-1.0 build to 1.0
 

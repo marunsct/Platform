@@ -69,6 +69,25 @@ func TestTemporaryPasswordOnboarding(t *testing.T) {
 		t.Fatalf("expired temporary password: %d %v", code, c)
 	}
 
+	// so does an organisation whose plan is full, with words the sign-in page can show; the invitation waits for room
+	store.TempPasswordTTL = old
+	next := alice.must(http.StatusCreated, "POST", base+"/invitations", map[string]any{"email": "next@acme.test",
+		"delivery": "temp_password", "deliver_to": "manager@acme.test"})
+	op = client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/plans/tiny", map[string]any{"name": "Tiny", "limits": map[string]any{"max_members": 1}})
+	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/plan", map[string]any{"plan": "tiny"})
+	signIn := func() (int, map[string]any) {
+		return tokenContext(t, srv.URL, internalToken, map[string]any{"user_id": next["account_id"], "client_id": "devflow",
+			"email": "next@acme.test", "email_verified": true, "tenant": "acme"})
+	}
+	if code, c := signIn(); code != 403 || c["error"] != "access_denied" || c["error_description"] != "plan_limit" {
+		t.Fatalf("first sign-in to a full organisation: %d %v", code, c)
+	}
+	op.must(http.StatusOK, "PUT", "/admin/v1/plans/tiny", map[string]any{"name": "Tiny", "limits": map[string]any{"max_members": 9}})
+	if code, c := signIn(); code != 200 || c["tid"] != aid {
+		t.Fatalf("first sign-in once there is room: %d %v", code, c)
+	}
+
 	// only owners make owners, and members cannot onboard
 	bob := client{t: t, srv: srv, user: ids.New()}
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)

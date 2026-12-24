@@ -1,5 +1,9 @@
 # 23 — Admin console: operator pages and tenant administration
 
+> **Built and merged on 2026-11-27.** Sections 1 to 3 describe the state before that work. What the portal and the
+> command line do now: [specification §5.2 and §5.3](../spec/02-technical-specification.md#52-customer-portal-ts3-ts8),
+> [the portal guide](../guide/portal.md) and [the operators' guide](../user-guide/operators.md).
+
 Review of 2026-11-26 on branch `launch-readiness` (commit `769065c`). Read from the code and checked on a running
 stack (`scripts/e2e.sh portal`, 22 of 22 browser tests passed; screens opened as the seeded operator and owner; the
 routes below called with their tokens). Nothing was changed.

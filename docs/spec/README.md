@@ -1,6 +1,6 @@
 # Matura specifications
 
-*Proposed 2026-10-16, for milestones M0–M2 of the [delivery plan](../plan/20-end-to-end-delivery-plan.md).*
+*What 1.0 does and how. What it does not have is in [plan 22](../plan/22-launch-readiness-plan.md#not-in-10).*
 
 | # | Document | For |
 |---|---|---|

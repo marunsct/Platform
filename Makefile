@@ -62,6 +62,13 @@ portal-dist-check: portal
 	@changed="$$(git status --porcelain --untracked-files=all -- internal/portal/dist)"; test -z "$$changed" || \
 		{ echo "$$changed"; echo "internal/portal/dist is not the build of web/portal: run make portal and commit it"; exit 1; }
 
+# the documentation against itself and the code: links and headings, page lists, settings, screens, the assistant's
+# search and catalogue, the loops' connections (Go only, a few seconds; `make test` runs them too)
+.PHONY: docs-check
+docs-check:
+	go test -count=1 -run '^(TestDocs|TestCatalogue|TestLeaderConns)' ./internal/assistant/knowledge \
+		./internal/assistant/catalogue ./internal/config ./internal/store
+
 # packs each SDK and installs it into an empty project (node, uv and go)
 sdk-check:
 	sdk/check-packages.sh

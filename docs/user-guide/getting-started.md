@@ -10,6 +10,8 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
 - [How to make yourself the operator](#how-to-make-yourself-the-operator)
 - [How to create your first organisation and invite someone](#how-to-create-your-first-organisation-and-invite-someone)
 - [How to stop, restart or delete it](#how-to-stop-restart-or-delete-it)
+- [Send real email](#send-real-email)
+- [More settings in the settings file](#more-settings-in-the-settings-file)
 - [The quick developer mode](#the-quick-developer-mode)
 
 ## How to start Matura
@@ -73,8 +75,8 @@ The **operator** runs the installation: registers apps, sets up plans and looks 
 
 9. Save the recovery codes somewhere safe. Tick **I have saved these codes somewhere safe** and continue.
 
-**You should see** the **Installation** dashboard, with counts of tenants, users and apps.
-("Tenant" is another word for organisation.)
+**You should see** the **Installation** dashboard, with counts of organisations, users and apps.
+(The API and the commands call an organisation a "tenant".)
 
 Next, as operator, you can [register an app](operators.md#how-to-register-an-app).
 

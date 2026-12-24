@@ -1,5 +1,9 @@
 # 12 — Running the open-source project
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 ## 1. Licence policy (ADR 0002)
 
 - Matura's own code: **Apache-2.0** (patent grant, enterprise-friendly, lets anyone host and modify).

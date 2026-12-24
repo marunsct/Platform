@@ -1,5 +1,9 @@
 # 15 — Market and positioning
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 > Refined by [doc 16](16-product-definition.md): the product is the enterprise-readiness layer for any open-source app,
 > of which the self-hosted WorkOS/Frontegg part is the identity and admin-portal half; doc 16 adds Backup, Privacy and
 > Readiness (compliance evidence).

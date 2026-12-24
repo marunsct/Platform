@@ -1,5 +1,11 @@
 # 08 — Scale, availability, backup and disaster recovery
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+> **The figures here are design targets, several for components that are not built. For capacity, availability and
+> recovery use only [the sizing guide](../guide/sizing.md)** and [the backup guide](../guide/backup.md).
+
 ## 1. Targets (defaults for the "Standard" and "Hyperscale" shapes; operators can change them)
 
 | Measure | Target |

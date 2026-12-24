@@ -1,5 +1,9 @@
 # 13 — Roadmap
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 Sprints are numbered `TS1…` (Matura sprint) to stay apart from AgentCanvas sprints. Each sprint ends with tests
 green, docs updated, a changelog entry and a tagged pre-release. Exit criteria are checked by automated tests where
 possible.

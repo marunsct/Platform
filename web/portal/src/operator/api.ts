@@ -81,7 +81,7 @@ export interface ApplyResult {
   changed: boolean;
   created: boolean;
   dry_run: boolean;
-  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown; effect?: "deletion" | "integration" | "webhook" | "claims" | "logout" }[];
+  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown; effect?: "deletion" | "erasure" | "integration" | "webhook" | "claims" | "logout" }[];
   roles: { name: string; action: "added" | "changed" | "removed" | "kept"; permissions: string[] }[];
   /** What happened to the app's Keycloak client, or with a dry run would happen. */
   client?: ClientResult;

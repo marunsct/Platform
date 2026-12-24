@@ -1,6 +1,7 @@
 # 0006 — Data placement: three modes, managed by the app or by Matura
 
-Status: proposed · 2026-10-16
+Status: accepted · 2026-10-16. Built; [ADR 0010](0010-services-bindings-and-drivers.md) extends it to more services.
+Admin credentials are sealed under the installation's key.
 
 ## Context
 ADR 0004 defines isolation tiers (pool, bridge, silo) that mix data, compute and network. The owner asked for

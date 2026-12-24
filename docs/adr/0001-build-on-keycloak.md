@@ -1,6 +1,8 @@
 # 0001 — Build on Keycloak, build only the missing control plane
 
-Status: proposed · 2026-10-11
+Status: accepted · 2026-10-11. Built on Keycloak as decided. Superseded in part: Keycloak itself brokers SAML and
+maturad serves SCIM, so Ory Polis is not used; [plan 16](../plan/16-product-definition.md) dropped app hosting, and
+there is no Kubernetes operator.
 
 ## Context
 No open-source product covers sign-in, tenants, per-app roles, enterprise SSO/SCIM, audit, admin consoles and app

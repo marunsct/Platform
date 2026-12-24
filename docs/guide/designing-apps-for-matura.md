@@ -680,12 +680,12 @@ most apps): each table that holds an organisation's rows, and how a row is tied 
 
 Check the block with `matura data lint --manifest manifest.json`, and against a copy of your database with
 `matura data plan` and `matura data check`. The [data map guide](data-map.md) has every field, the checks, and the
-login to create for them; [ADR 0012](../adr/0012-app-data-map.md) §3 has the exact rules.
+login to create for them; [ADR 0012 §3](../adr/0012-app-data-map.md#3-the-manifest-data-block) has the exact rules.
 
 ### 7.6 Encrypting sensitive fields: an extra layer, not the separation
 
-The SDKs can encrypt single fields under a key of the organisation (`FieldCipher` in the Go and Python SDKs; in another
-language call `POST /v1/apps/{app}/tenants/{tid}/data-keys` and `…/data-keys:unwrap` yourself, the `fields` section of
+The SDKs can encrypt single fields under a key of the organisation (`FieldCipher` in the Go, Python and TypeScript SDKs; in
+another language call `POST /v1/apps/{app}/tenants/{tid}/data-keys` and `…/data-keys:unwrap` yourself, the `fields` section of
 `docs/contract/test-vectors.json` has sample values). The app asks Matura for a data key of the organisation, encrypts
 the value locally (AES-256-GCM), and stores the value with the data key sealed under the organisation's key inside it.
 The tenant's id and an `aad` you choose (table, column, row id) are part of what is checked on decryption, so a value

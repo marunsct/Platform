@@ -1,5 +1,9 @@
 # 05 — Consoles
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 All consoles are one React application with four areas, built from the shared UI kit (`@matura/react`), themable
 per installation and per tenant (logo, colours, custom domain), light and dark, keyboard accessible (WCAG 2.2 AA),
 translated (i18n from day one). Every action calls the public or admin API, so anything in a console is also

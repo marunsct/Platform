@@ -300,6 +300,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`
+  and 11, one for each background loop. If you set `pool_max_conns` or a tight `max_connections`, include the eleven
+  ([technical specification §8.1](docs/spec/02-technical-specification.md#81-leader-election)).
 - **Replacing retention or the security policy says its switch:** `PUT …/retention` without `legal_hold`, and
   `PUT …/security-policy` without `require_mfa`, is 422 and changes nothing. Before, left out meant off. Scripts that send
   part of the settings must send all of them.
@@ -818,6 +821,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- The first sign-in with a temporary password to an organisation whose plan is full is refused in words (`plan_limit`)
+  instead of failing; the invitation waits until there is room.
 - **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick
   start says who to sign in as.
 - `make test` stops with a message when it has no PostgreSQL to test against. The Compose health checks ask PostgreSQL
@@ -991,6 +996,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
 - The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
   as a login's purpose, and says what Matura does with the delete login.
+- The OpenAPI document declares what the server sends: a `default` problem and each error status of an operation, the scope
+  an operator token needs (`x-matura-operator-scope`), `Idempotency-Key` on every POST that honours it and on nothing else,
+  the members of `data-held` and other problems, request bodies that take no other fields, and members it left out
+  (`auth.resources` and `conformance` of a manifest, a plan's `services`, most sections of an organisation's export). A
+  change of a workspace takes `active` or `archived`, one of a member `active` or `deactivated`. The server is unchanged.
 - **Sign-in events reach the audit log after an outage of maturad.** Keycloak's listener keeps them for ten minutes and
   sends them again, in batches, with sign-ins and sign-outs ahead of failed sign-ins. What is lost all the same is
   recorded as `signin.events_lost` in the installation log and counted in `matura_signin_events_lost_total`.

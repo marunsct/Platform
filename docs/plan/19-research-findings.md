@@ -1,5 +1,8 @@
 # 19 — Research findings and plan changes
 
+> **Historical.** Findings and changes of October 2026. Of the changes in §2, those not built are listed in
+> [doc 22, "Not in 1.0"](22-launch-readiness-plan.md#not-in-10).
+
 *2026-10-11 · deep research on market, buyers, performance and UI after the owner asked to improve the plan on all
 fronts. Full research with sources: [research/market.md](../research/market.md),
 [research/performance.md](../research/performance.md), [research/ui.md](../research/ui.md),

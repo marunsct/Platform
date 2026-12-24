@@ -1,36 +1,37 @@
 # Technical specification — control plane, data placement and SDK
 
-*Version 0.1 · 2026-10-16 · proposed. Covers milestones M0–M2 of the
-[delivery plan](../plan/20-end-to-end-delivery-plan.md). Builds on [doc 02](../plan/02-architecture.md) and
-[doc 17](../plan/17-performance-and-concurrency.md); where they describe the full 1.0 system, this document says
-what is built first and how. The app-facing part is in the [app integration contract](03-app-integration-contract.md).*
+*Describes 1.0 as it is built. What is marked **planned** is not. "(TS5)" and the like in headings name the sprint of
+[the roadmap](../plan/13-roadmap.md) a part came from. The app-facing part is in the
+[app integration contract](03-app-integration-contract.md); what is left for after 1.0 is in
+[plan 22 §10](../plan/22-launch-readiness-plan.md#not-in-10).*
 
-## 1. Components in M0–M2
+## 1. Components
 
 ```
- Browser ──► Keycloak 26 (realm "matura") ──── token mapper + event listener (Java SPI, TS5)
+ Browser ──► Keycloak 26 (realm "matura") ──── token mapper, event listener, sign-in steps (Java SPIs)
     │              │  ▲                                     │
     │              │  └──── tenant, roles, versions ◄───────┤  internal API
     ▼              ▼                                        ▼
   App + SDK ◄── tokens          maturad (Go) ──── Postgres "matura" (control plane, RLS)
-    │  ▲                         │  │  │
-    │  └── events (webhooks) ◄───┘  │  └── provisioner ──► registered Postgres servers
-    │                               │                      (shared db / schemas / databases)
+    │  ▲                         │  │  │  └── OpenFGA (optional)
+    │  └── events (webhooks) ◄───┘  │  └── provisioner ──► registered Postgres and Valkey servers
+    │                               │                      (shared db / schemas / databases, users)
     └── change feed, placements ◄───┘
-  Consoles (React, /portal/) ──► maturad /v1, /admin/v1
+  Portal (React, /portal/) ──► maturad /v1, /admin/v1
 ```
 
-| Component | Built in | Responsibility now | Later |
-|---|---|---|---|
-| `maturad` | Go 1.27, `net/http` + chi-style router, pgx v5 | REST API, outbox, webhook relay, change feed, placement provisioner, job runner | split relay and provisioner into `matura-worker`; Temporal for long flows (M5) |
-| Postgres 16 `matura` | SQL migrations (embedded, applied at start) | control-plane data, RLS, outbox, jobs | CloudNativePG (M5) |
-| Keycloak 26 | realm-as-code JSON, Java SPI | sign-in, sign-up, social login, sessions, tokens | MFA, passkeys, SSO brokering (M3–M4) |
-| Python SDK | `sdk/python`, FastAPI first | verify, principal, contract tables, sync, routing | Django, TypeScript, Go SDKs |
-| Consoles | React 19, Vite, Tailwind 4, TanStack Router and Query (`web/portal`, embedded in maturad at `/portal/`) | customer portal I (TS8): members, invitations, app access, workspaces, roles, My account | portal II and operator console (TS9–TS10) |
+| Component | Built with | Responsibility |
+|---|---|---|
+| `maturad` | Go, `net/http`, pgx v5 | REST API, portal, SCIM, outbox and webhook relay, change feed, provisioner, mail, privacy work, billing export, assistant; its background loops run in the same process (§8.1) |
+| Postgres `matura` | SQL migrations, embedded | control-plane data under row-level security, outbox, jobs |
+| Keycloak 26 | realm as code, Java SPIs | sign-in, sign-up, Google and GitHub, MFA, passkeys, SSO brokering, sessions, tokens |
+| SDKs | Python, TypeScript, Go | verify tokens, principal, contract tables, sync, data routing, revocation |
+| Portal | React, Vite, Tailwind (`web/portal`, embedded in maturad) | members' home, tenant administration, operator area, My account |
+| `matura`, `matura-conformance` | Go | command line for operators and apps; conformance kit |
+| OpenFGA | optional | fine-grained permissions (§18) |
 
-OpenFGA is an optional component since TS11 (§18). Deferred until first needed: NATS (webhooks suffice until M5), Temporal (jobs table with `SKIP LOCKED` until
-tier moves in M5), OpenBao (secrets encrypted by a local key-encryption key behind a `KeyManager`
-interface until TS17).
+There is no Kubernetes operator, NATS, Temporal or worker process: a jobs table and leader locks in Postgres do that
+work. OpenBao is one of the supported key services (§9.1).
 
 ## 2. Identifiers and conventions
 
@@ -293,6 +294,17 @@ operator roles for people later.
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
 | Privacy | `GET/POST /v1/tenants/{tid}/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` (§14.1); `GET/PUT /v1/tenants/{tid}/retention` (§14.4) |
 | Readiness | operators: `GET /admin/v1/readiness`, `GET /admin/v1/readiness/controls/{id}/tenants`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
+| Role collections | `GET/POST /v1/tenants/{tid}/role-collections`, `GET/PATCH/DELETE …/{id}`, `GET/POST …/{id}/assignments`, `:bulk`, `DELETE …/assignments/{aid}` (§6.1) |
+| Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
+| Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
+| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight` (§20) |
+| SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
+| Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
+| Keys | `GET /v1/tenants/{tid}/keys`, `POST …/keys:rotate`, `PUT/DELETE …/keys/provider`; operators: `GET /admin/v1/keys`, `POST /admin/v1/keys:rewrap` (§9) |
+| App data | members' view: `GET /v1/tenants/{tid}/apps/{app}/data`, `POST …/data-export`; app: `GET /v1/apps/{app}/data`, `…/data/erasures`; operators: `/admin/v1/apps/{slug}/data…`, `GET /admin/v1/data-runs`, `GET/POST …/{id}`, `GET /admin/v1/apps/{slug}/isolation` (§7.9.9) |
+| Usage and billing | app: `POST /v1/apps/{app}/tenants/{tid}/usage`, `/quota:consume`, `GET …/entitlements`; operators: `/admin/v1/billing/…`, `GET/PUT /admin/v1/tenants/{tid}/billing` (§22) |
+| Assistant | `GET /v1/assistant`, `/v1/tenants/{tid}/assistant/…`; operators: `GET/PATCH /admin/v1/assistant`, `POST /admin/v1/assistant:test` (§24) |
+| Operator tokens and jobs | operators: `GET/POST /admin/v1/operator-tokens`, `DELETE …/{id}` (§4), `GET /admin/v1/jobs[/{id}]` |
 | Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?, session_id?}` → `{mode, items, preselected, chosen?, chosen_at?}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
 
@@ -319,7 +331,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   once (`Cache-Control: no-store`); it is emailed only to `deliver_to` when given. A failed save deletes the
   account again. The account's first token issuance accepts the invitation (§6), granting the invited roles, until
   `expires_at` (72 hours); after it, a sign-in by an account that belongs to no tenant is refused with
-  `temporary_password_expired`.
+  `temporary_password_expired`, or with `plan_limit` while the tenant's plan has no room; the invitation then waits.
 - **Bulk:** `POST /v1/tenants/{tid}/invitations:bulk` with a CSV body (header `email` and optionally `tenant_role`,
   `app_roles` as `app:role;app:role`, `deliver_to`; up to 500 rows) creates link invitations, one result per row.
 - **Token:** 32 random bytes, base64url, in the link `MATURA_INVITE_ACCEPT_URL?token=…`; only its SHA-256 is stored.
@@ -803,15 +815,17 @@ The IP allow-list (§13.4) is not applied to app tokens: it covers maturad's own
 ### 6.1 Roles in the manifest and in Matura (ADR 0008)
 
 ```yaml
-spec:
-  permissions:                        # the catalogue: what the app's code checks
-    - { name: run.read,  description: See runs }
-    - { name: run.start, description: Start a run }
-  roles:                              # starter roles; editable in Matura afterwards
-    - { name: operator, permissions: [run.read, run.start] }
-    - { name: viewer,   permissions: [run.read] }
-  defaultRole: viewer
+permissions:                          # the catalogue: what the app's code checks
+  - { name: run.read,  description: See runs }
+  - { name: run.start, description: Start a run }
+roles:                                # starter roles; editable in Matura afterwards
+  - { name: operator, permissions: [run.read, run.start] }
+  - { name: viewer,   permissions: [run.read] }
+default_role: viewer
 ```
+
+The fields stand at the manifest's top level: maturad reads JSON and refuses a field it does not know (400);
+`matura app apply` takes YAML too.
 
 `PUT /admin/v1/apps/{slug}` answers `{app, changed, created, dry_run, changes, roles}`. Two manifests are compared
 by what they say with defaults filled in, not by how they are written, so applying the same one again changes
@@ -1001,8 +1015,8 @@ that breaks one answers 422 naming the service and the table (an unknown field i
 block normalised (`schema.table` names, defaults filled, lists sorted) and names each service's map by its hash
 (`sha256:…`). A manifest update that changes a hash is shown in the preview as a change with `effect: deletion` and
 recorded as `app.data_map.changed` in the installation's audit log, which also removes an operator's approval of the
-map. In this release maturad deletes nothing by the map; with a read-only check login registered it counts after an
-app's `:deleted` and holds the deletion while rows remain (§7.9.9). Operators and developers use it with `matura data`
+map. With a read-only check login registered maturad counts after an app's `:deleted` and holds the deletion while rows
+remain; with `delete.by: matura` or `agent` the rows are deleted by the approved map (§7.9.9). Operators and developers use it with `matura data`
 ([data map guide](../guide/data-map.md)): `lint` validates it offline, `plan` compiles it against the app's database,
 `count` and `check` count one organisation's rows with a read-only login, `grants` prints the statements for a
 least-privilege login, `delete` deletes one organisation's rows by the map with a delete login when an operator runs it
@@ -1362,26 +1376,25 @@ be relied on.
 #### 7.9.2 Manifest
 
 ```yaml
-spec:
-  services:
-    - name: main                      # the binding's name; [a-z][a-z0-9-]{0,30}, unique in the app
-      kind: postgres
-      modes: [shared, schema, database]
-      default: shared
-      manager: platform               # or app: the app creates the storage and registers a label
-      extensions: [vector]            # §7.7
-    - name: cache
-      kind: valkey
-      modes: [shared, tenant]
-      default: shared
-    - name: jobs
-      kind: celery                    # not an engine: a recipe over two other services
-      broker: cache                   # a valkey service (later also rabbitmq)
-      results: cache
-      database: main                  # the session a task gets
+services:
+  - name: main                      # the binding's name; [a-z][a-z0-9-]{0,30}, unique in the app
+    kind: postgres
+    modes: [shared, schema, database]
+    default: shared
+    manager: platform               # or app: the app creates the storage and registers a label
+    extensions: [vector]            # §7.7
+  - name: cache
+    kind: valkey
+    modes: [shared, tenant]
+    default: shared
+  - name: jobs
+    kind: celery                    # not an engine: a recipe over two other services
+    broker: cache                   # a valkey service (later also rabbitmq)
+    results: cache
+    database: main                  # the session a task gets
 ```
 
-- `spec.tenancy` stays valid and means one Postgres service named `main`. A manifest with both `tenancy` and a
+- `tenancy` stays valid and means one Postgres service named `main`. A manifest with both `tenancy` and a
   `services` entry named `main` is refused (422), unless `tenancy` holds only `workspace_scoped` or says exactly what
   the entry says: the manifest is stored with `tenancy` filled from the entry, for the contract and for older replicas,
   and can be applied again as stored. A manifest whose `services` have no `main` has one when `tenancy` says how data
@@ -1706,57 +1719,6 @@ the task before it returns a result. The suite in `scripts/e2e_sdk_jobs.py` (`sc
 beat, remote control, revoke, events, canvas, visibility timeout, results, rotation and suspension against a real
 `maturad` and driver, and fails if the server refused the user anything.
 
-## 8. Outbox, webhooks and change feed
-
-- Every write transaction inserts its change into `outbox` with the same `version` it gave the row.
-- The relay (goroutine in `maturad`, one leader by `pg_try_advisory_lock`, sharded later) reads new outbox rows,
-  fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
-  exponential backoff (1 s → 1 h, 24 h in all, `MATURA_WEBHOOK_GIVE_UP`; 1 h for an event the receiver refuses with 400,
-  404, 410 or 422 twice in a row, since waiting does not change such an answer). Up to 16 endpoints are delivered to at once and each to one at a time,
-  so a slow endpoint delays neither the others nor sequencing. A turn is at most 100 events or 10 s; an endpoint with
-  more to receive is due again at once, behind those that have waited longer. Endpoints that were slow last time share at most half the workers. A signing secret that does not
-  open marks that endpoint `failing` without dropping events.
-- An endpoint is `active`, `failing` (delivery meets errors but goes on: an attempt failed when nothing had gone through
-  for 5 minutes, an event was skipped, or the secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
-  `failing_since` is the first failure since the last successful delivery.
-- `failed` endpoints are sent nothing until an operator acts; `failed_at` and `failed_reason` say since when and why.
-  An endpoint is marked failed when:
-  - the feed has pruned past its position, so its next event no longer exists. The relay checks this on every round,
-    also for endpoints waiting in backoff. Disabled endpoints are checked once enabled;
-  - at the end of an event's time, nothing has been delivered for as long as the feed keeps events (30 days since
-    `failing_since`). The event is kept, not skipped. This catches an endpoint on a quiet feed, which keeps up by
-    skipping and never falls past the horizon;
-  - its secret still does not open 30 days after `failing_since`.
-- `PATCH {status: active}` resumes a failed endpoint where it stopped, if the feed still reaches that far (409
-  otherwise). `POST …/webhooks/{id}:restart {skip_missed_events: true}` makes a failed endpoint, or one the feed has
-  pruned past, active at the end of the feed; anything else answers 409. The answer says what was skipped: the two
-  cursors, the positions between them, how many of the app's events among them the feed still holds, and whether some
-  were pruned. The app reads those with its feed, or takes a snapshot when pruned. Marking and restarting are audited
-  in the installation chain (`app.webhook.failed`, `app.webhook.restarted`).
-- An endpoint the feed has nothing new for is not looked at: the relay takes only endpoints whose cursor is behind the
-  end of the feed, reads the feed before it opens the signing secret, and opens it only when there is something to
-  sign. The relay and the audit streamer keep an opened secret for 5 minutes, found by the SHA-256 of its sealed value
-  and associated data, so a cloud key service is asked once per endpoint every 5 minutes at most, however many events
-  go out, and a rotated secret is opened afresh.
-- `POST …/webhooks/{id}:rotate-secret {overlap_seconds}` gives an endpoint a new signing secret, returned once
-  (`Cache-Control: no-store`). The secret it replaces moves, sealed as it was, to `previous_secret` until
-  `previous_secret_expires_at` (now + `overlap_seconds`: default 86,400, at most 604,800; 0 keeps none): until then
-  every delivery and test event carries `t=…,v1=<new>,v1=<old>` (`events.SignAll`), so a receiver holding either
-  secret accepts it, and the endpoint shows `previous_secret_expires_at`. A second rotation within the overlap drops
-  the older secret at once. The relay's hourly prune clears expired previous secrets; while one lives, key rotation
-  rewraps and counts it. Audited as `app.webhook.secret_rotated` (the overlap and its end, never a secret).
-- Metrics `matura_webhooks_failing` and `matura_webhooks_failed` count both states; `matura_webhook_lag_events`
-  and `matura_webhook_oldest_undelivered_seconds` leave out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
-  failing or failed.
-- The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
-  `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
-  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there. A read
-  compares the cursor with that position after it has selected its rows, so a prune committing meanwhile expires the
-  cursor instead of leaving a gap in the page; the webhook relay and the permission syncer read the same way.
-- The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
-  from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
-- Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
-
 #### 7.9.9 The data lifecycle: claims, counts and the hold ([ADR 0012](../adr/0012-app-data-map.md) §5 to §7)
 
 Three tables (migration 0100): `app_data_login` (per app, service and purpose `check` or `delete`: host, port, database,
@@ -1968,14 +1930,66 @@ A report holds no person id; runs, lists and audit entries carry the pseudonym. 
 reaches that app database: `Plan.ErasePersonShared` with `ConfirmErasingShared(person)`, no organisation's condition,
 the advisory lock of the person, never a `DELETE`, never a row of `tables`.
 
+## 8. Outbox, webhooks and change feed
+
+- Every write transaction inserts its change into `outbox` with the same `version` it gave the row.
+- The relay (goroutine in `maturad`, one leader by `pg_try_advisory_lock`, sharded later) reads new outbox rows,
+  fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
+  exponential backoff (1 s → 1 h, 24 h in all, `MATURA_WEBHOOK_GIVE_UP`; 1 h for an event the receiver refuses with 400,
+  404, 410 or 422 twice in a row, since waiting does not change such an answer). Up to 16 endpoints are delivered to at once and each to one at a time,
+  so a slow endpoint delays neither the others nor sequencing. A turn is at most 100 events or 10 s; an endpoint with
+  more to receive is due again at once, behind those that have waited longer. Endpoints that were slow last time share at most half the workers. A signing secret that does not
+  open marks that endpoint `failing` without dropping events.
+- An endpoint is `active`, `failing` (delivery meets errors but goes on: an attempt failed when nothing had gone through
+  for 5 minutes, an event was skipped, or the secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
+  `failing_since` is the first failure since the last successful delivery.
+- `failed` endpoints are sent nothing until an operator acts; `failed_at` and `failed_reason` say since when and why.
+  An endpoint is marked failed when:
+  - the feed has pruned past its position, so its next event no longer exists. The relay checks this on every round,
+    also for endpoints waiting in backoff. Disabled endpoints are checked once enabled;
+  - at the end of an event's time, nothing has been delivered for as long as the feed keeps events (30 days since
+    `failing_since`). The event is kept, not skipped. This catches an endpoint on a quiet feed, which keeps up by
+    skipping and never falls past the horizon;
+  - its secret still does not open 30 days after `failing_since`.
+- `PATCH {status: active}` resumes a failed endpoint where it stopped, if the feed still reaches that far (409
+  otherwise). `POST …/webhooks/{id}:restart {skip_missed_events: true}` makes a failed endpoint, or one the feed has
+  pruned past, active at the end of the feed; anything else answers 409. The answer says what was skipped: the two
+  cursors, the positions between them, how many of the app's events among them the feed still holds, and whether some
+  were pruned. The app reads those with its feed, or takes a snapshot when pruned. Marking and restarting are audited
+  in the installation chain (`app.webhook.failed`, `app.webhook.restarted`).
+- An endpoint the feed has nothing new for is not looked at: the relay takes only endpoints whose cursor is behind the
+  end of the feed, reads the feed before it opens the signing secret, and opens it only when there is something to
+  sign. The relay and the audit streamer keep an opened secret for 5 minutes, found by the SHA-256 of its sealed value
+  and associated data, so a cloud key service is asked once per endpoint every 5 minutes at most, however many events
+  go out, and a rotated secret is opened afresh.
+- `POST …/webhooks/{id}:rotate-secret {overlap_seconds}` gives an endpoint a new signing secret, returned once
+  (`Cache-Control: no-store`). The secret it replaces moves, sealed as it was, to `previous_secret` until
+  `previous_secret_expires_at` (now + `overlap_seconds`: default 86,400, at most 604,800; 0 keeps none): until then
+  every delivery and test event carries `t=…,v1=<new>,v1=<old>` (`events.SignAll`), so a receiver holding either
+  secret accepts it, and the endpoint shows `previous_secret_expires_at`. A second rotation within the overlap drops
+  the older secret at once. The relay's hourly prune clears expired previous secrets; while one lives, key rotation
+  rewraps and counts it. Audited as `app.webhook.secret_rotated` (the overlap and its end, never a secret).
+- Metrics `matura_webhooks_failing` and `matura_webhooks_failed` count both states; `matura_webhook_lag_events`
+  and `matura_webhook_oldest_undelivered_seconds` leave out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
+  failing or failed.
+- The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
+  `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
+  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there. A read
+  compares the cursor with that position after it has selected its rows, so a prune committing meanwhile expires the
+  cursor instead of leaving a gap in the page; the webhook relay and the permission syncer read the same way.
+- The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
+  from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
+- Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
+
 ### 8.1 Leader election
 
 Each background loop (relay, provisioner, purger, audit streamer, privacy worker, email, permission sync, billing
-export) runs on the replica that holds its session-level advisory lock, on a connection kept for that purpose. Such a
+export, jobs, role collections, Google and GitHub sign-in) runs on the replica that holds its session-level advisory lock, on a connection kept for that purpose. Such a
 lock needs one server session for its whole life, so behind PgBouncer in transaction mode (or any pooler that
 re-assigns sessions) it can give two leaders: set `MATURA_WORKER_DATABASE_URL` to a direct connection to Postgres.
 The same holds for `MATURA_MIGRATE_DATABASE_URL`, whose migrations run under a session lock. The lock connections
-count against `max_connections`: up to eight per replica.
+count against `max_connections`: up to eleven per replica
+(`store.LeaderConns`; a test counts the loops).
 
 A leader checks every 2 s, with a 5 s time limit, that its connection's session still holds the lock. When the
 connection has died or the lock is not there, it cancels the work in progress, drops the connection and stands for
@@ -2094,7 +2108,7 @@ if the keys are still as they read them, retrying twice and then answering 409.
 maturad turns tenant keys on by default. `MATURA_TENANT_KEYS=off` turns them off: nothing new is sealed under them
 and the tenant key endpoints and new data keys answer 501, while existing secrets, export bundles and data keys
 (`data-keys:unwrap`) keep opening. Keep `MATURA_BYOK_PROVIDERS` set while any tenant uses its own key.
-Tenant export bundles (§19.5) are sealed under the tenant key at rest too (associated data `tenant_export:<id>`); the
+Tenant export bundles (§14.1) are sealed under the tenant key at rest too (associated data `tenant_export:<id>`); the
 download opens them, and the recorded SHA-256 is of the plain bundle.
 
 - **Rotation:** owners `POST /v1/tenants/{tid}/keys:rotate`; earlier versions are retired and still open.
@@ -2226,6 +2240,8 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs and failed work, each background loop's leader and rounds, calls to other services, refused requests, database pools, the process; listed in [alerts.md](../guide/alerts.md#metrics)) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
+| `MATURA_AUDIENCE` | the audience (`aud`) a token must name for maturad's own API (default `matura-api`) |
+| `MATURA_JWKS_URL` | where maturad reads the realm's signing keys (default: from `MATURA_ISSUER`), when it reaches Keycloak at another address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
 | `MATURA_KEK_PROVIDER` | `local` (default), `transit`, `awskms`, `gcpkms` or `azurekv`, with that provider's settings (§9.1) |
@@ -2240,6 +2256,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.5) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`). Outside development, when set: https, and not localhost or a loopback address |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
+| `MATURA_EVENT_SOURCE` | the CloudEvents `source` of this installation's events (default `matura://installation/main`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender (default `no-reply@matura.local`; a display name is allowed: `Acme ID <no-reply@acme.com>`) and optional login |
 | `MATURA_SMTP_HELO` | the name maturad gives the relay in `EHLO` (default: the host of `MATURA_PUBLIC_URL`) |
@@ -2265,6 +2282,14 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_DEFAULT_PLAN` | the plan of an organisation that someone who is not an operator creates; unset: no plan, so no limits. The plan must exist, or maturad does not start |
 | `MATURA_MAX_TENANTS_PER_USER` | how many organisations one account may own: a whole number (default `10`), or `0` for any number. At the limit `POST /v1/tenants` answers 402 `plan-limit` (`limit` `max_tenants`, `max`, `used`). Counted: the account's active owner memberships, however it got them, in organisations that are not deleted (one waiting to be purged counts). Operators are not held to it |
+| `MATURA_SELF_SIGNUP` | `on` (default): tenants may make sign-up links; `off`: making one is refused and existing ones stop working (§23) |
+| `MATURA_SIGNUP_LINK_MAX_USES` | the most people one sign-up link may let in: `1` to `10000` (default `1000`) |
+| `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS` | `on` lets people whose only memberships came from sign-up links create tenants (default `off`) |
+| `MATURA_SIGNUP_UNVERIFIED` | only `off`: `on` is refused at start-up, since sign-up links take confirmed addresses only |
+| `MATURA_EXTERNAL_PORTALS` | `on` (default): owners may connect a portal of their own ([Portal API](04-portal-api.md)); `off`: none can be connected and connected ones stop working |
+| `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `MATURA_SOCIAL_GOOGLE_CLIENT_SECRET` | both set: Google sign-in is on. One without the other stops maturad, and so does either provider without `MATURA_KEYCLOAK_CLIENT_SECRET` |
+| `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN` | takes only accounts of that Google Workspace domain |
+| `MATURA_SOCIAL_GITHUB_CLIENT_ID`, `MATURA_SOCIAL_GITHUB_CLIENT_SECRET` | the same for GitHub |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_USAGE_RETENTION` | how long usage events are kept (§22.2): days such as `400d` (default), or a Go duration of whole days such as `9600h`; at least `35d`. Applied hourly by the purger |
 | `MATURA_INSTALLATION_AUDIT_RETENTION` | how long the installation's own audit events are kept (§14.4): days such as `730d` (at least `400d`), or `keep` (default) to keep them for ever. Applied hourly by the purger |
@@ -2276,6 +2301,12 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
+| `MATURA_BILLING_PROVIDER` | `stripe`, `lago` or `openmeter`; unset: no billing export (§22.3) |
+| `MATURA_BILLING_API_KEY`, `MATURA_BILLING_URL` | the provider's key (required for Stripe and Lago) and address (default: its cloud) |
+| `MATURA_BILLING_METERS` | the provider's names for meters: `devflow.runs=runs`, comma-separated |
+| `MATURA_ASSISTANT` | `off` removes the in-product assistant; unset: the operator's page decides (§24) |
+| `MATURA_ASSISTANT_RATE_USER`, `_MAX_TOOL_CALLS`, `_TURN_TIMEOUT`, `_MAX_OUTPUT_TOKENS`, `_MAX_INPUT_TOKENS`, `_MAX_TURNS`, `_TENANT_SHARE`, `_DAILY_TOKEN_BUDGET`, `_RETENTION_DAYS` | the assistant's limits: [values and defaults](../guide/kubernetes.md#the-in-product-assistant) |
+| `MATURA_ASSISTANT_FAKE_SCRIPT` | development only: a file with the replies of the `fake` model |
 
 ### 10.1 Migrations
 
@@ -2341,7 +2372,7 @@ recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
 | End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, recovery codes, step-up, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain, social sign-in, SSO-only with break-glass, and a SAML IdP brokered through Keycloak with `matura-mockidp`, including a refused altered response) |
 
-## 12. Repository layout (first sprints)
+## 12. Repository layout
 
 ```
 cmd/maturad/            main
@@ -3548,3 +3579,47 @@ Not built yet: seat and storage meters reported by Matura itself, quota leases f
 is one database transaction), feature flags through OpenFeature, and syncing plans and subscriptions from the
 billing system (operators link tenants by hand or through the API).
 
+## 23. Sign-up links
+
+A sign-up link lets whoever holds it join one tenant as a `member`, without an invitation. Owners and admins make and
+revoke links in the portal ([how](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)) or with
+`/v1/tenants/{tid}/signup-links`.
+
+- **The link.** A row of `signup_link` (migration 0059): label, `app_roles`, `collections`, `allowed_email_domains`,
+  `max_uses` (at most `MATURA_SIGNUP_LINK_MAX_USES`), `expires_at` (1 hour to 90 days after it is made). The code is
+  256 random bits, looked up by its SHA-256 and stored besides only sealed under the tenant's key, so that owners and
+  admins can copy a working link again.
+- **What it cannot give.** No tenant role above `member`, no app's owner role and no role that holds `*`, whether named
+  or through a collection (§6.1).
+- **Before sign-in.** `GET /signup/preview?code=` tells the tenant's name, the allowed domains and the ways to sign in.
+  Every code that lets nobody in (unknown, revoked, expired, used up, the tenant not active, links switched off) gets
+  the same 410 `signup-closed`.
+- **Joining.** `POST /v1/signup:join` by the signed-in person, under the tenant's lock, so `max_uses` holds when
+  requests race. It needs a confirmed address that the link's domains and the security policy allow (403
+  `email-not-verified`, `signup-domain`); someone who was removed or deactivated needs an admin (403
+  `signup-removed`); an active member is answered as they are and uses nothing up. Joins per link are limited (§9.4).
+- **Revoking** stops the link at once; `?remove_members=true` also removes the people who joined by it.
+- **Switches.** `MATURA_SELF_SIGNUP`, and a plan's feature `self_signup: false`. People who hold memberships from
+  links alone cannot create tenants unless `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`.
+- **Audit:** `signup.joined`, `signup.refused` (with the reason) and the link's creation and revocation.
+
+## 24. Assistant
+
+The assistant answers members' questions in the portal and proposes changes they confirm. How it is set up, what is
+sent to the model and its limits are in the [assistant guide](../guide/assistant.md). It is off until an operator turns
+it on.
+
+- **Where it runs.** In maturad (`internal/assistant`). It calls Matura's own API with the token of the person who
+  asks, inside the tenant that is open, so it never can do more than that person; the operator API is out of reach.
+- **What it knows.** The documentation embedded in this version (`docs/corpus.go`, the changelog and
+  `api/openapi.yaml`), searched by words. What it may call is a catalogue of operations, each with its class and the
+  fields that may go to the model; a new route must be classed or the build's tests fail.
+- **Changes.** A proposal is stored with its exact method, path and body and their hash (`assistant_action`), shown on
+  a card maturad writes, and run once, when the person confirms it within ten minutes. It is audited as that person's,
+  marked `via` the assistant.
+- **Text from the tenant is untrusted.** Once a conversation has read it, sensitive or outward changes need a target
+  the person typed ([rules](../guide/assistant.md#what-the-assistant-will-not-do-after-reading-your-data)).
+- **Storage.** Conversations, messages, cards and usage are tables of their own (migrations 0060, 0090 to 0092 and
+  0113) under row-level security by tenant and person, their content sealed with the tenant's key. One answer at a
+  time per person and tenant, by a lease that any replica can end.
+- **Levels.** `answers`, `read` or `all`, for the whole installation; tenants and plans can leave the assistant out.

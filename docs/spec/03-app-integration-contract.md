@@ -1,6 +1,6 @@
 # App integration contract — how user information reaches an app
 
-*Version 0.1 · 2026-10-16 · proposed. Every app on Matura (DevFlow, AgentCanvas, any other) follows this contract.
+*Contract `matura.contract.v1`, as built in 1.0; what is marked **planned** is not. Every app on Matura follows it.
 Decisions: [ADR 0006](../adr/0006-data-placement-modes.md), [ADR 0007](../adr/0007-app-contract-tables.md).*
 
 ## 1. Overview
@@ -424,7 +424,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.membership.added`, `.updated`, `.removed` | members |
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
 | `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |
-| `matura.placement.requested`, `.provisioned`, `.ready`, `.moving`, `.retiring`, `.deleted` | data placements (doc 02 §7) |
+| `matura.placement.requested`, `.provisioned`, `.ready`, `.retiring`, `.deleted` | data placements ([technical specification §7](02-technical-specification.md#7-data-placement)) |
 | `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring`, `.deleted` | one tenant's binding of one of the app's services, named in `service` (doc 02 §7.9); for the service `main` sent beside the placement event. They change no contract table |
 | `matura.app.manifest.updated` | the app's manifest (permission catalogue, settings) changed |
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |
@@ -710,8 +710,8 @@ that makes those calls too.
 
 | Stack | Provided |
 |---|---|
-| Python (FastAPI, Django, Flask), TypeScript (Express, Fastify, Next.js), Go | official SDKs (TS7, TS7e) |
-| Java (Spring), .NET (ASP.NET Core) | SDKs after M2; until then the recipes above plus generated API clients |
+| Python, TypeScript, Go | official SDKs. Ready integrations: FastAPI and Celery (Python); Express, Next.js and any handler of fetch's `Request` (TypeScript); `net/http` (Go). In another framework of these languages (Django, Flask, Fastify) call the verifier yourself |
+| Java (Spring), .NET (ASP.NET Core) | **planned**: SDKs; until then the recipes above plus generated API clients |
 | Anything else (PHP, Ruby, Rust, Elixir, low-code) | recipes, OpenAPI-generated clients, contract SQL, test vectors; later the gateway (**planned**) |
 | Databases other than Postgres | contract tables for MySQL/MariaDB, SQL Server and SQLite (TS7e); no RLS there, so the app filters by `tenant_id` or uses schema or database mode |
 
@@ -776,7 +776,7 @@ The model may be the DSL (a string) or OpenFGA's JSON form; it defines the app's
 | Type | Relations | Kept by Matura from |
 |---|---|---|
 | `user` | | |
-| `group` | `member` | not yet written: groups arrive with SCIM (TS14) |
+| `group` | `member` | the tenant's directory groups (SCIM), named by their id |
 | `tenant` | `owner`, `admin` (includes owner), `billing`, `member` (includes admin and billing) | memberships and tenant roles |
 | `workspace` | `tenant`, `member` and `admin` (from the tenant) | workspaces |
 | `role` | `assignee` | app role grants: `role:<name>` tenant-wide, `role:<name>@<workspace id>` in one workspace |
@@ -789,6 +789,7 @@ The app's backend calls, with HTTP Basic (client id and secret), always naming o
 | `POST /v1/apps/{app}/tenants/{tid}:check` | `{"user": "user:<sub>", "relation": "editor", "object": "document:d1"}` | `{"allowed": true}` |
 | `POST /v1/apps/{app}/tenants/{tid}:batch-check` | `{"checks": [...]}` (≤ 50) | `{"results": [{"allowed": …, "error"?: …}]}` |
 | `POST /v1/apps/{app}/tenants/{tid}:list-objects` | `{"user", "relation", "type": "document"}` | `{"objects": ["document:d1"]}` |
+| `POST /v1/apps/{app}/tenants/{tid}:list-users` | `{"object", "relation", "user_type"?}` | `{"users": ["user:<sub>"]}` (or `type:*`) |
 
 Users and objects are named as the app sees them (`user:<sub>`, `document:<id>`, `role:editor#assignee`,
 `group:<id>#member`, `user:*`); Matura scopes every name to the tenant in the path, so the same ids in two tenants
