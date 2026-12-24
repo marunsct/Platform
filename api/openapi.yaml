@@ -5902,8 +5902,8 @@ paths:
         `action-waiting` (a repeat of a proposal still waiting), 402 `plan-limit`, 422 `secret-in-message` or
         `invalid` (an answer that is not one of the stored options), 503 `assistant-budget` or
         `assistant-unavailable`. The model changes nothing: a change is an `action` the person confirms. If the
-        connection drops, the answer finishes on the server; read the conversation again. Not idempotent: send no
-        `Idempotency-Key`.
+        connection drops, the answer finishes on the server; read the conversation again. `stopAssistantTurn` ends it
+        (`stop`: stopped). Not idempotent: send no `Idempotency-Key`.
       tags: [assistant]
       requestBody:
         required: true
@@ -5990,6 +5990,93 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /v1/tenants/{tid}/assistant/conversations/{id}/turn:stop:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: stopAssistantTurn
+      x-stability: preview
+      summary: Stop the answer being written
+      description: |
+        Ends the caller's running answer in this conversation: the request to the model, or the read, under way. What
+        there is of the answer is stored and its tokens are counted. Answers once it has ended (after 5 seconds at
+        most), so that the next message is taken. Also while the assistant is turned off.
+      tags: [assistant]
+      responses:
+        '200':
+          description: Whether an answer was running.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stopped]
+                properties:
+                  stopped:
+                    type: boolean
+                    description: false when no answer was running in this conversation.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/assistant/conversations/{id}/options:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: listAssistantOptions
+      x-stability: preview
+      summary: Search the options of a form or question
+      description: |
+        For a field or question with `more`: the records of its `source` that match, read as the caller, at most 50. A
+        value found here may be submitted or answered; the server reads the record again then. No model is called.
+        403 `options-unavailable` when the list cannot be read.
+      tags: [assistant]
+      parameters:
+        - name: source
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [members, apps, app_roles, workspaces, tenant_roles, role_collections]
+        - name: arg
+          in: query
+          description: The field's `source_arg`; for app_roles the app's slug.
+          schema:
+            type: string
+            maxLength: 100
+        - name: q
+          in: query
+          description: Part of the name, or of a member's address. Empty for the first options.
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        '200':
+          description: The options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, more]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssistantOption'
+                  more:
+                    type: boolean
+                    description: More match than are listed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/tenants/{tid}/assistant/conversations/{id}/tasks:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -12523,13 +12610,15 @@ components:
             A user message only: typed; choice, what was chosen among the options of a question (written by the
             model or read from the organisation); quoted, a message that quotes a proposal's card (Propose it again),
             whose values the model proposed. The server decides it from what it stored. Only typed text counts as the
-            person naming what a proposal in a tainted turn acts on. Absent on user messages stored before this was
-            recorded, which count as neither.
+            person naming what a proposal in a tainted turn acts on, and a record chosen in a question with `pick`.
+            Absent on user messages stored before this was recorded, which count as neither.
         choices:
           type: array
           items:
             type: string
-          description: An answer only, when it asked a question; the labels of its options.
+          description: |
+            On an answer that asked a question, the labels of its options; on a choice made in a question with `pick`,
+            the record chosen (`member:<id>`).
         widget:
           description: A widget message only (role widget).
           oneOf:
@@ -12622,6 +12711,9 @@ components:
         for the person (their `value` is the record's id).
       required: [type, id, questions]
       properties:
+        pick:
+          type: boolean
+          description: The server wrote the question; the record chosen counts as named by the person, for itself only.
         type:
           type: string
           enum: [ask]
@@ -12657,6 +12749,11 @@ components:
               source:
                 type: string
                 enum: [members, apps, app_roles, workspaces, tenant_roles, role_collections]
+              source_arg:
+                type: string
+              more:
+                type: boolean
+                description: The source has more than `options`; search it with `listAssistantOptions`.
               format:
                 type: string
                 enum: [text, email]
@@ -12745,6 +12842,14 @@ components:
         then_label:
           type: string
           description: The label of a pair's second choice.
+        source:
+          type: string
+          description: Where the options come from, for a field that can be searched and for one that depends on it.
+        source_arg:
+          type: string
+        more:
+          type: boolean
+          description: The source has more than `options`; search it with `listAssistantOptions`.
         default:
           description: The value the form starts with (also in the form's values).
         max_length:
@@ -13316,6 +13421,7 @@ components:
         - operator-second-factor-required
         - operator-service-account
         - operator-token-scope
+        - options-unavailable
         - permissions-not-configured
         - permissions-unavailable
         - plan-limit

@@ -129,7 +129,8 @@ type AssistantMessage struct {
 	// Origin of a user message: AssistantOriginTyped or AssistantOriginChoice; empty for other roles and for user
 	// messages stored before origins were recorded.
 	Origin string `json:"origin,omitempty"`
-	// Choices are those an answer offered the person to click (its ask), kept so that a clicked one is recognised.
+	// Choices are those an answer offered the person to click (its ask), kept so that a clicked one is recognised; on
+	// a user message, the records the person chose in a question the server wrote (its pick), as kind:id.
 	Choices []string `json:"choices,omitempty"`
 	// Widget is a widget message's JSON object (its content is then empty).
 	Widget json.RawMessage `json:"widget,omitempty"`
@@ -150,7 +151,7 @@ type NewAssistantMessage struct {
 	OutputTokens int
 	Tainted      bool
 	Origin       string   // user messages only: AssistantOriginTyped, AssistantOriginChoice or AssistantOriginQuoted
-	Choices      []string // assistant messages only: the choices the answer offered
+	Choices      []string // what an answer offered, or the records chosen in a pick (AssistantMessage.Choices)
 	// ID, when not zero, is the message's id: a widget's is sent to the portal before it is stored.
 	ID uuid.UUID
 	// Widget is a widget message's JSON object, with a "type"; Content stays empty.
@@ -496,8 +497,8 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		case m.Origin != "":
 			return nil, invalid("origin %q is not one of a user message", m.Origin)
 		}
-		if len(m.Choices) > 0 && m.Role != AssistantRoleAssistant {
-			return nil, invalid("only an answer offers choices")
+		if len(m.Choices) > 0 && m.Role != AssistantRoleAssistant && !(m.Role == AssistantRoleUser && m.Origin == AssistantOriginChoice) {
+			return nil, invalid("only an answer offers choices, and only a choice made has records")
 		}
 		id := m.ID
 		if id == uuid.Nil {
@@ -919,7 +920,7 @@ func (s *Store) AcquireAssistantTurn(ctx context.Context, sc Scope, tenantID, us
 		err := tx.QueryRow(ctx, `INSERT INTO assistant_turn_lease AS l (tenant_id, user_id, conversation_id, token, until)
 			VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
 			ON CONFLICT (tenant_id, user_id) DO UPDATE SET conversation_id = EXCLUDED.conversation_id,
-				token = EXCLUDED.token, until = EXCLUDED.until WHERE l.until <= now()
+				token = EXCLUDED.token, until = EXCLUDED.until, stop_requested = false WHERE l.until <= now()
 			RETURNING token`, tenantID, userID, conversationID, token, seconds(ttl)).Scan(&got)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAssistantBusy
@@ -936,6 +937,43 @@ func (s *Store) ReleaseAssistantTurn(ctx context.Context, sc Scope, tenantID, us
 			tenantID, userID, token)
 		return err
 	})
+}
+
+// StopAssistantTurn asks the person's running turn in the conversation to stop and returns its lease's token; uuid.Nil
+// when none runs there. A conversation that is not theirs is ErrNotFound.
+func (s *Store) StopAssistantTurn(ctx context.Context, sc Scope, tenantID, userID, conversationID uuid.UUID) (uuid.UUID, error) {
+	var token uuid.UUID
+	err := s.tx(ctx, assistantScope(sc, tenantID, userID), func(tx pgx.Tx) error {
+		token = uuid.Nil
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM assistant_conversation WHERE tenant_id = $1 AND user_id = $2 AND id = $3`,
+			tenantID, userID, conversationID).Scan(&one); err != nil {
+			return mapErr(err)
+		}
+		err := tx.QueryRow(ctx, `UPDATE assistant_turn_lease SET stop_requested = true
+			WHERE tenant_id = $1 AND user_id = $2 AND conversation_id = $3 AND until > now() RETURNING token`,
+			tenantID, userID, conversationID).Scan(&token)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return token, err
+}
+
+// AssistantTurnState says whether the lease taken with token is still held, and whether its turn was asked to stop.
+func (s *Store) AssistantTurnState(ctx context.Context, sc Scope, tenantID, userID, token uuid.UUID) (held, stop bool, err error) {
+	err = s.tx(ctx, assistantScope(sc, tenantID, userID), func(tx pgx.Tx) error {
+		held, stop = false, false
+		err := tx.QueryRow(ctx, `SELECT stop_requested FROM assistant_turn_lease
+			WHERE tenant_id = $1 AND user_id = $2 AND token = $3 AND until > now()`, tenantID, userID, token).Scan(&stop)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		held = err == nil
+		return err
+	})
+	return held, stop, err
 }
 
 // AssistantPurge counts what PurgeAssistant removed.

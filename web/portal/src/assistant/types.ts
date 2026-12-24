@@ -109,6 +109,9 @@ export interface Question {
   kind: "one" | "many" | "text";
   options: AskOption[] | null;
   source?: string;
+  source_arg?: string;
+  /** The source has more than the options: it can be searched. */
+  more?: boolean;
   format?: "text" | "email";
 }
 
@@ -149,6 +152,10 @@ export interface TaskField {
   depends?: string;
   /** A pairs field: what the second choice is called. */
   then_label?: string;
+  source?: string;
+  source_arg?: string;
+  /** The source has more than the options: it can be searched. */
+  more?: boolean;
   default?: unknown;
   max_length?: number;
   min?: number;

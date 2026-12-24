@@ -37,6 +37,8 @@ type fakeStore struct {
 	tenants   map[uuid.UUID]store.AssistantUsage // by organisation
 	shared    bool                               // the installation has other organisations
 	leases    map[string]uuid.UUID
+	leaseOf   map[uuid.UUID]uuid.UUID // the conversation of a lease's turn
+	stops     map[uuid.UUID]bool      // the leases marked to stop
 	convs     map[uuid.UUID]*store.AssistantConversation
 	msgs      map[uuid.UUID][]store.AssistantMessage
 	actions   map[uuid.UUID]*store.AssistantAction
@@ -51,6 +53,7 @@ type refusal struct {
 func newFakeStore() *fakeStore {
 	return &fakeStore{gate: store.AssistantGate{PlanAllows: true, TenantStatus: "active"},
 		usage: map[uuid.UUID]store.AssistantUsage{}, tenants: map[uuid.UUID]store.AssistantUsage{}, leases: map[string]uuid.UUID{},
+		leaseOf: map[uuid.UUID]uuid.UUID{}, stops: map[uuid.UUID]bool{},
 		convs: map[uuid.UUID]*store.AssistantConversation{}, msgs: map[uuid.UUID][]store.AssistantMessage{},
 		actions: map[uuid.UUID]*store.AssistantAction{}}
 }
@@ -101,14 +104,14 @@ func (f *fakeStore) AddUsage(_ context.Context, p Principal, _ time.Time, u stor
 	return nil
 }
 
-func (f *fakeStore) AcquireTurn(_ context.Context, p Principal, _ uuid.UUID, _ time.Duration) (uuid.UUID, error) {
+func (f *fakeStore) AcquireTurn(_ context.Context, p Principal, conv uuid.UUID, _ time.Duration) (uuid.UUID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, busy := f.leases[leaseKey(p)]; busy {
 		return uuid.Nil, store.ErrAssistantBusy
 	}
 	t := uuid.New()
-	f.leases[leaseKey(p)] = t
+	f.leases[leaseKey(p)], f.leaseOf[t] = t, conv
 	return t, nil
 }
 
@@ -119,6 +122,30 @@ func (f *fakeStore) ReleaseTurn(_ context.Context, p Principal, token uuid.UUID)
 		delete(f.leases, leaseKey(p))
 	}
 	return nil
+}
+
+func (f *fakeStore) StopTurn(_ context.Context, p Principal, id uuid.UUID) (uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.own(p, id); err != nil {
+		return uuid.Nil, err
+	}
+	token, ok := f.leases[leaseKey(p)]
+	if !ok || f.leaseOf[token] != id {
+		return uuid.Nil, nil
+	}
+	f.stops[token] = true
+	return token, nil
+}
+
+func (f *fakeStore) TurnState(ctx context.Context, p Principal, token uuid.UUID) (held, stop bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	held = f.leases[leaseKey(p)] == token
+	return held, held && f.stops[token], nil
 }
 
 func (f *fakeStore) own(p Principal, id uuid.UUID) (*store.AssistantConversation, error) {
@@ -429,6 +456,16 @@ func forbidden() Response {
 		"code": "forbidden", "detail": "owners and admins only"}, false)
 }
 
+var agentBot = map[string]any{"id": botID.String(), "name": "Report bot", "client_id": "agent-report", "status": "active"}
+
+func (f *fakeAPI) collections() []map[string]any {
+	return []map[string]any{
+		{"id": salesID.String(), "tenant_id": f.tenant.String(), "name": "Sales", "description": "", "on_join": false,
+			"items": []map[string]any{{"app": "notes", "role": "editor", "full_access": false}}},
+		{"id": keysID.String(), "tenant_id": f.tenant.String(), "name": "Full control", "description": "Everything in Notes",
+			"on_join": false, "items": []map[string]any{{"app": "notes", "role": "owner", "full_access": true}}}}
+}
+
 func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -457,7 +494,13 @@ func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 		return jsonResp(200, map[string]any{"items": []map[string]any{{"app": "notes", "name": "editor", "description": "Edits notes"},
 			{"app": "notes", "name": "viewer", "description": nil}}}, false), nil
 	case "listMembers":
-		return jsonResp(200, map[string]any{"items": f.members}, false), nil
+		found := []map[string]any{}
+		for _, m := range f.members { // the name or address holds q, case aside
+			if text := strings.ToLower(fmt.Sprint(m["display_name"], "\n", m["email"])); strings.Contains(text, strings.ToLower(c.Query.Get("q"))) {
+				found = append(found, m)
+			}
+		}
+		return jsonResp(200, map[string]any{"items": found}, false), nil
 	case "getTenant":
 		return jsonResp(200, map[string]any{"id": f.tenant, "slug": "acme", "name": "Acme", "kind": "company", "status": "active"}, false), nil
 	case "listWorkspaces":
@@ -487,13 +530,19 @@ func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 		f.spaces = append(f.spaces, w)
 		return jsonResp(201, w, false), nil
 	case "listRoleCollections":
-		return jsonResp(200, map[string]any{"items": []map[string]any{
-			{"id": salesID.String(), "tenant_id": f.tenant.String(), "name": "Sales", "description": "", "on_join": false,
-				"items": []map[string]any{{"app": "notes", "role": "editor", "full_access": false}}},
-			{"id": keysID.String(), "tenant_id": f.tenant.String(), "name": "Full control", "description": "Everything in Notes",
-				"on_join": false, "items": []map[string]any{{"app": "notes", "role": "owner", "full_access": true}}}}}, false), nil
+		return jsonResp(200, map[string]any{"items": f.collections()}, false), nil
+	case "getRoleCollection":
+		for _, rc := range f.collections() {
+			if strings.HasSuffix(c.Path, "/"+rc["id"].(string)) {
+				return jsonResp(200, rc, false), nil
+			}
+		}
 	case "listAgents":
-		return jsonResp(200, map[string]any{"items": []map[string]any{{"id": botID.String(), "name": "Report bot", "client_id": "agent-report"}}}, false), nil
+		return jsonResp(200, map[string]any{"items": []map[string]any{agentBot}}, false), nil
+	case "getAgent":
+		if strings.HasSuffix(c.Path, "/"+botID.String()) {
+			return jsonResp(200, agentBot, false), nil
+		}
 	case "listMyConsents", "listAgentConsents":
 		return jsonResp(200, map[string]any{"items": []map[string]any{{"id": consentID.String(), "agent_id": botID.String(),
 			"user_id": miaID.String(), "agent_name": "Report bot"}}}, false), nil

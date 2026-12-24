@@ -480,6 +480,8 @@ operations:
   getAssistantConversation: {class: never}
   deleteAssistantConversation: {class: never}
   sendAssistantMessage: {class: never}
+  stopAssistantTurn: {class: never, note: "the person's Stop"}
+  listAssistantOptions: {class: never, note: "the panel's search in a form or question; the model reads with its own tools"}
   confirmAssistantAction: {class: never, note: "only the person confirms, from the card; no tool does"}
   cancelAssistantAction: {class: never}
   confirmAssistantActions: {class: never}

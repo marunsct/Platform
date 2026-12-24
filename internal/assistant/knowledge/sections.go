@@ -25,6 +25,8 @@ type Section struct {
 	Audience Audience
 	Weight   float64
 	Text     string // the Markdown of the section, its heading line included
+	Parts    int    // how many parts a long section was cut into; 0 for one in one piece
+	Next     string // the ID of the part after this one, if any
 }
 
 // Ref is the section's document and anchor without the part, the form doc: references use.
@@ -118,6 +120,9 @@ func parts(s Section, body []string) []Section {
 			p.ID = s.ID + "~" + strconv.Itoa(i+1)
 			// later parts repeat the heading trail so that they read on their own
 			p.Text = "(" + strings.Join(s.Trail, " › ") + ", continued)\n\n" + c
+		}
+		if p.Parts = len(chunks); i+1 < len(chunks) {
+			p.Next = s.ID + "~" + strconv.Itoa(i+2)
 		}
 		out[i] = p
 	}

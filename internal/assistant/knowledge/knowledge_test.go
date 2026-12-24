@@ -79,6 +79,14 @@ func TestSplitLongSection(t *testing.T) {
 		if i > 0 && (s.ID != "guide/long.md#long~"+string(rune('1'+i)) || s.Ref() != "guide/long.md#long") {
 			t.Errorf("part %d: id %s ref %s", i, s.ID, s.Ref())
 		}
+		// each part says how many there are and which one follows
+		next := ""
+		if i+1 < len(secs) {
+			next = secs[i+1].ID
+		}
+		if s.Parts != len(secs) || s.Next != next {
+			t.Errorf("part %d: parts %d next %q, want %d %q", i, s.Parts, s.Next, len(secs), next)
+		}
 	}
 }
 

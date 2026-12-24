@@ -453,9 +453,22 @@ type FormField struct {
 	Depends   string                 `json:"depends,omitempty"`
 	ThenLabel string                 `json:"then_label,omitempty"`
 	Default   any                    `json:"default,omitempty"`
-	MaxLength int                    `json:"max_length,omitempty"`
-	Min       *float64               `json:"min,omitempty"`
-	Max       *float64               `json:"max,omitempty"`
+	// Source is where a choice's options come from when the person can search it (Options): More says that Source holds
+	// more than Options. A dependent field of such a choice has its Source too, for the options of a value found.
+	Source    string   `json:"source,omitempty"`
+	SourceArg string   `json:"source_arg,omitempty"`
+	More      bool     `json:"more,omitempty"`
+	MaxLength int      `json:"max_length,omitempty"`
+	Min       *float64 `json:"min,omitempty"`
+	Max       *float64 `json:"max,omitempty"`
+}
+
+// fieldBefore is a field of the steps written so far or of the one being written.
+func (f *FormWidget) fieldBefore(cur FormStep, name string) *FormField {
+	if i := slices.IndexFunc(cur.Fields, func(x FormField) bool { return x.Name == name }); i >= 0 {
+		return &cur.Fields[i]
+	}
+	return f.field(name)
 }
 
 func (f *FormWidget) field(name string) *FormField {
@@ -544,7 +557,7 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 			}
 		} else {
 			var more bool
-			if opts, more, err = ts.sourceOptions(source, arg); more {
+			if opts, more, err = ts.sourceOptions(source, arg, ""); more {
 				partial[key] = true
 			}
 		}
@@ -578,6 +591,9 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 				}
 			case tf.Depends != "":
 				ff.OptionsBy = by(tf.Source, offered[tf.Depends])
+				if p := f.fieldBefore(fs, tf.Depends); p != nil && p.More {
+					ff.Source = tf.Source
+				}
 			case tf.Kind == KindPairs:
 				if ff.Options, err = load(tf.Source, tf.SourceArg); err == nil {
 					ff.OptionsBy = by(tf.Then, ff.Options)
@@ -589,8 +605,12 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 			}
 			if err == nil && tf.Source != "" && tf.Depends == "" && partial[tf.Source+"\x00"+tf.SourceArg] {
 				// never cut without a sign: the form says that the organisation has more than it offers
-				ff.Help = strings.TrimSpace(ff.Help + fmt.Sprintf(" Only the first %d are offered here; for another, "+
-					"use the page in the portal.", len(ff.Options)))
+				note := " Only the first %d are offered here; for another, use the page in the portal."
+				if tf.Kind != KindPairs {
+					ff.Source, ff.SourceArg, ff.More = tf.Source, tf.SourceArg, true
+					note = " The first %d are listed; type a name to find another."
+				}
+				ff.Help = strings.TrimSpace(ff.Help + fmt.Sprintf(note, len(ff.Options)))
 			}
 			if err != nil {
 				if tf.Required {
@@ -612,6 +632,84 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 		f.Steps = append(f.Steps, fs)
 	}
 	return f, nil
+}
+
+// findChosen adds to the form the records its values name that it did not offer, those the person found by searching,
+// each read again as the person, and the options that depend on them. It says whether the form changed.
+func (ts *turnState) findChosen(t *Task, f *FormWidget, values map[string]any) (bool, error) {
+	changed := false
+	for _, tf := range t.fields() {
+		ff := f.field(tf.Name)
+		if ff == nil || !ff.More {
+			continue
+		}
+		var chosen []string
+		switch v := values[tf.Name].(type) {
+		case string:
+			chosen = []string{v}
+		case []any:
+			for _, x := range v {
+				if s, ok := x.(string); ok {
+					chosen = append(chosen, s)
+				}
+			}
+		}
+		had := len(ff.Options)
+		opts, err := ts.findOptions(ff.Source, ff.SourceArg, ff.Options, chosen)
+		if err != nil {
+			return changed, fieldsProblem(http.StatusUnprocessableEntity, CodeInvalid, map[string]string{tf.Name: "This could not be looked up. Try again."})
+		}
+		ff.Options = opts
+		changed = changed || len(opts) > had
+		if tf.Kind == KindOne && len(chosen) == 1 && slices.ContainsFunc(opts, func(o AskOption) bool { return o.Value == chosen[0] }) {
+			changed = ts.addDependent(t, f, tf.Name, chosen[0]) || changed
+		}
+	}
+	return changed, nil
+}
+
+// addDependent loads the options that value of the field name brings to the fields that depend on it, where the form
+// lacks them. It says whether it added any.
+func (ts *turnState) addDependent(t *Task, f *FormWidget, name, value string) bool {
+	added := false
+	for _, dep := range t.fields() {
+		ff := f.field(dep.Name)
+		if dep.Depends != name || ff == nil || len(ff.OptionsBy[value]) > 0 {
+			continue
+		}
+		// one whose options cannot be read is offered without them, as in newForm
+		if opts, _, err := ts.sourceOptions(dep.Source, value, ""); err == nil && len(opts) > 0 {
+			if ff.OptionsBy == nil {
+				ff.OptionsBy = map[string][]AskOption{}
+			}
+			ff.OptionsBy[value] = opts[:min(len(opts), maxDependentOpts)]
+			added = true
+		}
+	}
+	return added
+}
+
+// findNamed is matchOption for a value the model gave. Where the source has more than the form offers, it searches
+// there too, and offers what it finds, so that the person can choose when no single one matches.
+func (ts *turnState) findNamed(t *Task, f *FormWidget, ff *FormField, v string) (string, bool) {
+	if o, ok := matchOption(ff.optionsOf(f.Values), v); ok || !ff.More {
+		return o, ok
+	}
+	found, more, err := ts.sourceOptions(ff.Source, ff.SourceArg, v)
+	if err != nil {
+		return "", false
+	}
+	for _, o := range found {
+		if !slices.ContainsFunc(ff.Options, func(x AskOption) bool { return x.Value == o.Value }) {
+			ff.Options = append(ff.Options, o)
+		}
+	}
+	o, ok := matchOption(found, v)
+	if !ok || more {
+		return "", false
+	}
+	ts.addDependent(t, f, ff.Name, o)
+	return o, true
 }
 
 // defaultOf is a field's default as a value of the form, or nil when it is not one of the options it offers.
@@ -742,7 +840,7 @@ func (ts *turnState) prefill(t *Task, f *FormWidget, given []pair) ([]string, []
 				v = false
 			}
 		case KindOne:
-			if o, ok := matchOption(ff.optionsOf(f.Values), vals[0]); ok {
+			if o, ok := ts.findNamed(t, f, ff, vals[0]); ok {
 				v = o
 			} else {
 				f.setSearch(tf.Name, vals[0])
@@ -750,7 +848,7 @@ func (ts *turnState) prefill(t *Task, f *FormWidget, given []pair) ([]string, []
 		case KindMany:
 			var list []any
 			for _, x := range vals {
-				if o, ok := matchOption(ff.Options, x); ok && !slices.Contains(list, any(o)) {
+				if o, ok := ts.findNamed(t, f, ff, x); ok && !slices.Contains(list, any(o)) {
 					list = append(list, o)
 				} else if !ok {
 					f.setSearch(tf.Name, x)
@@ -850,6 +948,10 @@ func (ts *turnState) history(th store.AssistantThread) {
 		// stored before origins were recorded is not known to be typed
 		if m.Role == store.AssistantRoleUser && m.Origin == store.AssistantOriginTyped {
 			ts.userTexts = append(ts.userTexts, m.Content)
+		}
+		// but a record chosen in a question that the server wrote is the person's own choice (pick)
+		if m.Role == store.AssistantRoleUser && m.Origin == store.AssistantOriginChoice {
+			ts.picked = append(ts.picked, m.Choices...)
 		}
 		// taint sticks to a conversation: text read in an earlier turn can still be in what the model says now
 		if m.Tainted {
@@ -988,6 +1090,11 @@ func (s *Service) SubmitTask(ctx context.Context, req TaskSubmit) (TaskResult, e
 	if !ok {
 		return TaskResult{}, errFormClosed
 	}
+	ts := s.taskState(ctx, p, req.Dispatcher, th, lvl)
+	found, err := ts.findChosen(t, &f, req.Values)
+	if err != nil {
+		return TaskResult{}, err
+	}
 	values, fieldErrs, secret := checkValues(t, &f, req.Values)
 	if len(fieldErrs) > 0 {
 		code := CodeInvalid
@@ -996,7 +1103,6 @@ func (s *Service) SubmitTask(ctx context.Context, req TaskSubmit) (TaskResult, e
 		}
 		return TaskResult{}, fieldsProblem(http.StatusUnprocessableEntity, code, fieldErrs)
 	}
-	ts := s.taskState(ctx, p, req.Dispatcher, th, lvl)
 	ts.formID, ts.task = f.ID.String(), t.ID
 	// what the person typed or chose themselves is theirs; a suggested value kept as it was is the assistant's
 	var kept []string
@@ -1052,6 +1158,9 @@ func (s *Service) SubmitTask(ctx context.Context, req TaskSubmit) (TaskResult, e
 		}
 		if cur.ActionID != nil {
 			prev = *cur.ActionID
+		}
+		if found {
+			cur.Steps = f.Steps
 		}
 		id := a.ID
 		cur.State, cur.ActionID, cur.Values, cur.Suggested, cur.Search = FormProposed, &id, values, nonNil(kept), nil

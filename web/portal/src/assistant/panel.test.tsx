@@ -75,6 +75,19 @@ function streamed(...first: [string, unknown][]) {
   };
 }
 
+/** A reply that arrives when the test says so. */
+function streamedJSON(body: unknown) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  return {
+    body: new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) }),
+    arrive: () =>
+      act(async () => {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+        controller.close();
+      }),
+  };
+}
+
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
@@ -320,6 +333,83 @@ describe("the panel", () => {
     expect(document.activeElement).toBe(view.box);
     fireEvent.click(screen.getByRole("button", { name: "Check whether it finished" }));
     await screen.findByText("There is no answer yet. The assistant may still finish it on the server.");
+  });
+
+  it("stops the answer on the server, shows nothing more of it, and sends the next message only then", async () => {
+    const turn = streamed(["text", { text: "Half" }]);
+    const stop = streamedJSON({ stopped: true });
+    const sent: unknown[] = [];
+    const view = await openPanel(
+      routes({
+        [TURN]: (body) => {
+          sent.push(body);
+          return { raw: sent.length > 1 ? sse(["text", { text: "Second." }], done) : turn.body };
+        },
+        [`POST ${BASE}/conversations/c1/turn:stop`]: { raw: stop.body },
+      }),
+    );
+    ask(view.box, "Something");
+    await screen.findByText("Half");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(view.calls.filter((c) => c.endsWith("/turn:stop"))).toHaveLength(1));
+    await turn.send(["text", { text: " and more" }]);
+    expect(screen.getByText("Half")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    ask(view.box, "Next");
+    expect(sent).toHaveLength(1);
+    await stop.arrive();
+    await turn.abort();
+    await screen.findByText("You stopped this answer.");
+    expect(screen.queryByRole("button", { name: "Check whether it finished" })).toBeNull();
+    expect(view.calls.filter((c) => c.endsWith("/turn:stop"))).toHaveLength(1);
+    ask(view.box, "Next");
+    await screen.findByText("Second.");
+  });
+
+  it("shows all of an answer that was over before it could be stopped", async () => {
+    const turn = streamed(["text", { text: "Ann" }]);
+    const messages = [{ id: "m1", seq: 1, role: "user", content: "Who?", origin: "typed", citations: [] }, { id: "m2", seq: 2, role: "assistant", content: "Ann and Ben.", citations: [] }];
+    const view = await openPanel(
+      routes({ [TURN]: { raw: turn.body }, [`POST ${BASE}/conversations/c1/turn:stop`]: { body: { stopped: false } }, [`GET ${BASE}/conversations/c1`]: { body: { conversation, actions: [], messages } } }),
+    );
+    ask(view.box, "Who?");
+    await screen.findByText("Ann");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await turn.send(done);
+    await turn.end();
+    await screen.findByText("Ann and Ben.");
+    expect(screen.queryByText("You stopped this answer.")).toBeNull();
+  });
+
+  it("makes a new line on a touch keyboard's Enter, and sends with the button", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }));
+    const view = await openPanel(routes({ [TURN]: { raw: sse(["text", { text: "Yes." }], done) } }));
+    fireEvent.change(view.box, { target: { value: "First line" } });
+    expect(fireEvent.keyDown(view.box, { key: "Enter" })).toBe(true);
+    expect(value(view.box)).toBe("First line");
+    expect(view.box.getAttribute("enterkeyhint")).toBe("enter");
+    expect(view.calls.filter((c) => c.endsWith("/turns"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Yes.");
+  });
+
+  it("gives a repeated message back when it did not arrive", async () => {
+    let sends = 0;
+    const yes = { id: "m1", seq: 1, role: "user", content: "yes", origin: "typed", citations: [] };
+    const view = await openPanel(
+      routes({
+        [TURN]: () => {
+          if (sends++) throw new TypeError("Failed to fetch");
+          return { raw: sse(["text", { text: "Good." }], done) };
+        },
+        [`GET ${BASE}/conversations/c1`]: { body: { conversation, actions: [], messages: [yes, { id: "m2", seq: 2, role: "assistant", content: "Good.", citations: [] }] } },
+      }),
+    );
+    ask(view.box, "yes");
+    await screen.findByText("Good.");
+    ask(view.box, "yes");
+    await screen.findByText(/your message did not arrive/);
+    expect(value(view.box)).toBe("yes");
   });
 
   it("stops on Escape before it closes", async () => {
