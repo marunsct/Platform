@@ -98,6 +98,8 @@ type Server struct {
 	launchKeys launchKeyCache
 	// levels are the isolation levels organisations are shown, held for a minute (levels.go)
 	levels levelCache
+	// auditChecks and auditExports are the audit chains being read whole for a request (auditgate.go)
+	auditChecks, auditExports chainGate
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops

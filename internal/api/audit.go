@@ -106,6 +106,10 @@ func (s *Server) exportAudit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if !s.auditExports.enter(w, tid, exportRetry) {
+		return
+	}
+	defer s.auditExports.leave(tid)
 	if err := s.store.RecordAudit(r.Context(), sc, tid, "audit.exported", "tenants/"+tid.String()+"/audit",
 		map[string]any{"from": q.From, "to": q.To}); err != nil {
 		s.fail(w, r, err)
@@ -197,7 +201,12 @@ func (s *Server) writeVerification(w http.ResponseWriter, r *http.Request, sc st
 	var out store.AuditVerification
 	var found bool
 	var err error
-	if !full {
+	if full {
+		if !s.auditChecks.enter(w, tid, verifyRetry) {
+			return
+		}
+		defer s.auditChecks.leave(tid)
+	} else {
 		if out, found, err = s.store.StoredAuditVerification(r.Context(), sc, tid); err != nil {
 			s.fail(w, r, err)
 			return

@@ -571,6 +571,6 @@ func TestSecurityPolicy(t *testing.T) {
 	}
 
 	// lifting the list lets members back in at once on this replica
-	op.must(http.StatusOK, "PUT", base, map[string]any{"require_mfa": false, })
+	op.must(http.StatusOK, "PUT", base, map[string]any{"require_mfa": false})
 	alice.must(http.StatusOK, "GET", "/v1/tenants/"+aid, nil)
 }

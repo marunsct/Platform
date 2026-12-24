@@ -303,6 +303,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Replacing retention or the security policy says its switch:** `PUT …/retention` without `legal_hold`, and
   `PUT …/security-policy` without `require_mfa`, is 422 and changes nothing. Before, left out meant off. Scripts that send
   part of the settings must send all of them.
+- **Audit log:** each replica runs one full verification (`audit:verify?full=true`) and one export of a chain at a time, and
+  at most four of each; more are 429 with `Retry-After`. The stored result of the last verification is answered as before.
 - **Every list pages alike:** `cursor` and `limit` (100 unless said, more than 1,000 is taken as 1,000, no number is 400), and
   `next_cursor` only when there is more; the audit lists alone answer `null` on their last page. New for
   `/admin/v1/users` (`after` still works, for one release), `/admin/v1/tenants` (100 a page, was 50; a wrong cursor is

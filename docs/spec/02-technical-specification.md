@@ -2451,7 +2451,8 @@ api/openapi.yaml
   verified_seq, checked_at}`. `head_seq` is the head now, `verified_seq` how far the check got and `checked_at` when it
   last reached the head or a break. `full=true`, or a chain with nothing stored yet, checks the chain within the
   request instead, for about 20 s at most; `checked_at` is then null. A break found with `full=true` is stored too.
-  When no check has reached the head or a break, the status is 202 with `complete` and `ok` false.
+  When no check has reached the head or a break, the status is 202 with `complete` and `ok` false. A replica runs one
+  `full=true` check and one export (§13.3) of a chain at a time, and at most four of each; more are 429.
 - Not yet: signed hourly checkpoints anchored to WORM storage or a transparency log (doc 07 §3).
 
 ### 13.3 Reading, export and streaming

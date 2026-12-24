@@ -103,7 +103,8 @@ var (
 // The kinds of the labelled counters that are served as 0 from the start, so that an increase from nothing is seen.
 var (
 	// RateLimitKinds are the values of matura_rate_limited_total's label kind.
-	RateLimitKinds = []string{"public", "auth", "app", "scim", "user", "signup", "signin_events", "assistant_test"}
+	RateLimitKinds = []string{"public", "auth", "app", "scim", "user", "signup", "signin_events", "assistant_test",
+		"audit"}
 	// AuthKinds are the values of matura_auth_failures_total's label kind.
 	AuthKinds = []string{"token", "revoked_token", "app", "scim", "operator_token", "internal"}
 	// TokenContextResults are the values of matura_token_context_total's label result.
