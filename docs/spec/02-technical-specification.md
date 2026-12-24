@@ -605,8 +605,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
 
 The extension also holds the event listener `matura-events` (the realm lists it in `eventsListeners`), which reports
 sign-ins, failed sign-ins, refused code exchanges and sign-outs to `POST /internal/v1/sign-in-events` for the audit
-log (§13.1). Unlike the mapper it fails open: it sends from a bounded queue on a thread of its own and drops what
-maturad does not take.
+log (§13.1). Unlike the mapper it fails open: it sends from bounded queues on a thread of its own. Sign-ins and
+sign-outs are queued after Keycloak's commit and sent before failures, up to 99 events a post; a post without an answer
+or answered 5xx is repeated after 1 s, doubling to 30 s, until its events are ten minutes old, and a 4xx is not
+repeated. The number of events that never reached maturad goes with a later post, at most once a minute. The steps that
+fail closed (the mapper, the sign-in and second-factor policies, single sign-on, registration) log the reason at
+`ERROR`, each at most once a minute, without the internal token.
 
 Besides `roles`, the mapper adds `perms`: the union of the permissions of the user's active roles for the calling
 app in the token's tenant and workspace, sorted, `["*"]` if any role has `*`. Above 40 entries it adds
@@ -1971,8 +1975,10 @@ without an SDK.
 | `azurekv` | `MATURA_AZURE_KEY_URL` (an RSA key), token from `MATURA_AZURE_ACCESS_TOKEN`, a workload identity or the managed identity (IMDS) | a hash wrapped with the key (RSA-OAEP-256 takes none) |
 
 **Identities.** For each cloud the first identity below that is configured is used. Short-lived credentials are kept in
-memory and replaced before they expire, from token files read again each time; for AWS, Azure Workload Identity and a
-Kubernetes login, a replacement that fails leaves the current credential in use while it is valid. None of this has been
+memory and replaced before they expire, from token files read again each time. The replacement is fetched in the
+background, one fetch at a time and for 15 s at most, while the current credential stays in use as long as it is valid;
+without a valid one, a call waits for the fetch no longer than its own request. The metadata services are asked without
+a proxy. None of this has been
 run against a live cloud, OpenBao or Vault (the tests use fake services). Operator guide:
 [key rotation](../guide/key-rotation.md#how-maturad-logs-in-to-a-key-service).
 
@@ -2337,8 +2343,11 @@ api/openapi.yaml
   printable, otherwise a new one; echoed in the response), client address and user agent. Work with no actor (the
   provisioner) is recorded as `system`.
 - **Sign-ins.** Keycloak's event listener `matura-events` (§6) reports each sign-in, failed sign-in (at the sign-in
-  page, or a token refused after it: `CODE_TO_TOKEN_ERROR`) and sign-out to `POST /internal/v1/sign-in-events`, from a
-  bounded queue that never makes a sign-in wait (what maturad does not take is dropped and counted in Keycloak's log).
+  page, or a token refused after it: `CODE_TO_TOKEN_ERROR`) and sign-out to `POST /internal/v1/sign-in-events`, from
+  bounded queues that never make a sign-in wait. The body is one event or an array of up to 100, whose answer says how
+  many of the first ones are done with (`taken`; work on one post ends after five seconds) and how many of those the
+  limit on failures refused; the listener sends the others again, so an event can be recorded twice. `{"dropped": n}` in
+  place of an event is recorded as `signin.events_lost` in the installation log.
   maturad records `user.signed_in`, `user.sign_in_failed` or `user.signed_out`, the person as actor, Keycloak's view of
   the address, and the client, error, identity provider and named organisation as data (never what was typed as a user
   name), in the log of the organisation the sign-in was for when the person is an active member of it; else of each
@@ -2726,7 +2735,10 @@ mail settings; the shipped realm file defaults to an empty host. The Compose fil
 STARTTLS or TLS as configured and verifies the certificate, and so does maturad (`MATURA_SMTP_SECURITY` from
 `smtp.security`; `smtp.maturadAddr`, when given beside `tls`, is the server's STARTTLS address). The chart refuses
 `none` outside development unless maturad's address is a loopback one. The
-Keycloak image refuses an import with an SMTP user or password that would break the realm's JSON. The chart refuses to render without `publicURL` and `keycloak.hostname`
+Keycloak image refuses an import with an SMTP user or password that would break the realm's JSON, with a
+`MATURA_PUBLIC_URL` that is not `https://` and a host, or with mail in clear to a server that is not on a loopback
+address (the last two not in development: `start-dev`, `MATURA_ENV=development` or an `http://` `KC_HOSTNAME`), and any
+start without an internal token of 32 characters. The chart refuses to render without `publicURL` and `keycloak.hostname`
 (https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
 demo client and no social provider (the chart adds Google or GitHub when configured, Compose adds the demo client). The token is cached
 until 30 s before it expires and fetched again once on a 401. Callers that need a token share one sign-in, each waiting

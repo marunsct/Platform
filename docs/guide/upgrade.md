@@ -793,6 +793,37 @@ their rows in apps whose data map marks person columns (`person`), one organisat
   mailer it sends as it did before.
 - **Rolling back** needs no restore.
 
+## The Keycloak image checks its settings (no migration)
+
+Matura's Keycloak image of this release refuses to start where it would have started before. The chart outside
+`env=development` meets every rule unless its `publicURL` has a path; look at your own manifests, and at a chart with
+`env=development`:
+
+| Rule | What to do |
+|---|---|
+| `start` and `start-dev` need `MATURA_INTERNAL_TOKEN` of at least 32 characters | Set the token maturad has |
+| With `--import-realm`, `MATURA_PUBLIC_URL` is `https://` and a host, with a port if need be. Slashes at the end are dropped; a path, a query or `http://` is refused | Correct it. `http://` is allowed in a development installation |
+| With `--import-realm`, mail to a server that is not on a loopback address needs `MATURA_KEYCLOAK_SMTP_STARTTLS` or `MATURA_KEYCLOAK_SMTP_SSL`. STARTTLS is the default now | Set one of them. Mail without TLS is allowed in a development installation |
+
+A development installation is one that runs `start-dev`, has `MATURA_ENV=development` in Keycloak's environment, or
+whose `KC_HOSTNAME` starts with `http://`. A chart with `env=development`, an `https://` Keycloak hostname and either an
+`http://` public URL or `smtp.security: none` needs the variable: add
+`{name: MATURA_ENV, value: development}` to `keycloak.extraEnv`.
+
+Upgrade maturad first, then the Keycloak image. In the other order nothing is lost: the new listener sends an older
+maturad one sign-in event at a time.
+
+Keycloak imports a realm once, so an existing realm changes in two steps of yours:
+
+1. **`admin-cli`.** Run `keycloak/update_realm.py --apply` ([how](kubernetes.md#updating-an-existing-realm)); it switches
+   off the password grant of that client in Matura's realm. A script of yours that signs in to this realm with
+   `admin-cli` needs [a client of its own](kubernetes.md#scripts-and-ci) first. The master realm, and so Keycloak's own
+   administration, is not touched.
+2. **Mail.** Look at Realm settings → Email in the admin console: a realm imported without the chart has STARTTLS off
+   unless you set it. Turn it on there, or run [the command](kubernetes.md#mail-settings-of-an-existing-realm).
+
+**Rolling back** needs no restore.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |
