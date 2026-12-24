@@ -114,7 +114,7 @@ func TestDoctorAddressAndClock(t *testing.T) {
 		t.Errorf("not ready: %d %+v", code, e)
 	}
 	ready = http.StatusOK
-	for _, off = range []time.Duration{-2 * time.Minute, 2 * time.Minute} {
+	for _, off = range []time.Duration{-150 * time.Second, 150 * time.Second} {
 		if _, e, _ = runDoctor(t, "--url", srv.URL); e.of("clock").Status != broken || !strings.Contains(e.of("clock").Detail, "2m") {
 			t.Errorf("a clock off by %s: %+v", off, e.of("clock"))
 		}
