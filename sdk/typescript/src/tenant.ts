@@ -124,7 +124,10 @@ export interface TenantClientsOptions {
   replicas?: number;
   /** Connections of the pool all shared tenants use (default 10). */
   sharedMax?: number;
-  /** How long a transaction waits for a connection (default 5 s); then the tenant is not ready. */
+  /**
+   * How long a transaction waits for a connection (default 5 s, or `poolConfig.connectionTimeoutMillis` if shorter); then
+   * the tenant is not ready.
+   */
   acquireTimeoutMs?: number;
   /**
    * How long credentials are used without maturad confirming them (default 60 s, or until `expires_at` if sooner). They
@@ -317,7 +320,7 @@ export class TenantClients {
   }
 
   private get acquireTimeout(): number {
-    return this.o.acquireTimeoutMs ?? 5_000;
+    return Math.min(this.o.acquireTimeoutMs ?? 5_000, Number(this.o.poolConfig?.["connectionTimeoutMillis"]) || Infinity);
   }
 
   /** When a pool, and its connections, are closed for want of use. */
@@ -540,9 +543,9 @@ export class TenantClients {
       const pool = new this.o.Pool({
         ssl: sslOf(route.sslmode),
         idleTimeoutMillis: this.idle(shared),
+        ...extra,
         // later than acquire() gives up, so that a server that does not answer keeps no place in the pool
         connectionTimeoutMillis: this.acquireTimeout + 1_000,
-        ...extra,
         host: route.host, port: route.port, database: route.database, user: route.user, password: route.password,
         max: shared ? this.o.sharedMax ?? 10 : this.most(route),
         application_name: this.o.app.slice(0, 63),

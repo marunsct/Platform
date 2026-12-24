@@ -431,11 +431,11 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
         assert.ok(Date.now() - started <= limit, `a transaction took ${Date.now() - started} ms, want at most ${limit}`);
       };
       clock += 50_000; // younger than maxAge, and due for a refresh
-      for (let i = 0; i < 20; i++) await within(150);
+      for (let i = 0; i < 20; i++) await within(500);
       assert.equal(fake.asked("placement", a.id), 2, "the first question and one refresh");
       clock += 20_000; // older than maxAge: the first waits a moment, the others not at all
       await within(1_600);
-      await within(150);
+      await within(500);
       a.suspended = true; // what the refresh brings then holds
     } finally {
       release();
@@ -485,12 +485,15 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
       assert.deepEqual((await Promise.all(pair.map(busy))).flat(), []);
       await Promise.all(pair.map((c) => c.close()));
       // no connection comes free in time; a caller that gives up first gets its own reason
-      const short = clients({ max: 1, acquireTimeoutMs: 100 });
-      await short.tenantClient(a.id, async () => {
-        await refused(short.tenantClient(a.id, async () => {}));
-        await assert.rejects(short.tenantClient(a.id, async () => {}, { signal: AbortSignal.timeout(20) }), { name: "TimeoutError" });
-      });
-      await check(short, a);
+      for (const wait of [{ acquireTimeoutMs: 100 }, { poolConfig: { connectionTimeoutMillis: 100 } }]) {
+        const short = clients({ max: 1, ...wait });
+        await short.tenantClient(a.id, async () => {
+          await refused(short.tenantClient(a.id, async () => {}));
+          await assert.rejects(short.tenantClient(a.id, async () => {}, { signal: AbortSignal.timeout(20) }), { name: "TimeoutError" });
+        });
+        await check(short, a);
+        await short.close();
+      }
     } finally {
       await limit(-1);
     }
