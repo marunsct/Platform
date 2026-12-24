@@ -183,8 +183,74 @@ func (s *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request, tid uu
 	s.writeSCIMGroup(w, r, tid, http.StatusOK, g)
 }
 
+// scimMemberChange reads operations that do nothing but add and remove members they name, as identity providers send
+// them: `add` of members (by path, or in a value without one), `remove` of members with a list, and `remove` of
+// members[value eq "<id>"]. A person named by several operations ends as the last one says. ok is false for anything
+// else (a rename, a replacement, all members removed, a value that is not a user id), which needs the whole group.
+func scimMemberChange(ops []scimPatchOperation) (add, remove []uuid.UUID, ok bool) {
+	last := map[uuid.UUID]bool{} // whether the person is a member afterwards
+	var order []uuid.UUID
+	note := func(value string, member bool) bool {
+		id, err := uuid.Parse(value)
+		if err != nil || len(value) != 36 {
+			return false
+		}
+		if _, seen := last[id]; !seen {
+			order = append(order, id)
+		}
+		last[id] = member
+		return true
+	}
+	for _, op := range ops {
+		kind, path, value := strings.ToLower(op.Op), op.Path, op.Value
+		if kind != "add" && kind != "remove" {
+			return nil, nil, false
+		}
+		if path == "" {
+			obj, isObj := value.(map[string]any)
+			if kind != "add" || !isObj || len(obj) != 1 {
+				return nil, nil, false
+			}
+			for k, v := range obj {
+				path, value = k, v
+			}
+		}
+		p, err := parseSCIMPath(path)
+		if err != nil || !strings.EqualFold(p.Attr, "members") || len(p.Rest) > 0 {
+			return nil, nil, false
+		}
+		if p.Filter != nil {
+			c := p.Filter[0]
+			id, isText := c.Value.(string)
+			if kind != "remove" || len(p.Filter) != 1 || !strings.EqualFold(c.Attr, "value") || c.Bracket != nil ||
+				!isText || !note(id, false) {
+				return nil, nil, false
+			}
+			continue
+		}
+		list, isList := value.([]any)
+		if !isList {
+			return nil, nil, false
+		}
+		for _, e := range list {
+			if id, has := elemValue(e); !has || !note(id, kind == "add") {
+				return nil, nil, false
+			}
+		}
+	}
+	for _, id := range order {
+		if last[id] {
+			add = append(add, id)
+		} else {
+			remove = append(remove, id)
+		}
+	}
+	return add, remove, len(ops) > 0
+}
+
 // scimPatchGroup applies the operations (rename, add and remove members) and answers 204, as Okta and Entra ID
-// expect; the response would otherwise carry every member. The result is saved at the version read; when the group
+// expect; the response would otherwise carry every member. Operations that only name members to add and remove change
+// those and read no others (scimMemberChange). For the rest the result is saved at the version read; when the group
 // changed in between, a request without If-Match is applied again (retryConcurrent).
 func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
 	id, ok := scimUserID(w, r)
@@ -199,6 +265,24 @@ func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, tid uuid
 	raw, err := readSCIMPatch(w, r)
 	if err != nil {
 		s.scimFail(w, r, err)
+		return
+	}
+	req, err := scimPatchOps(raw)
+	if err != nil {
+		s.scimFail(w, r, err)
+		return
+	}
+	answersGroup := len(splitAttrs(r.URL.Query().Get("attributes"))) > 0
+	if add, remove, ok := scimMemberChange(req.Operations); ok {
+		g, err := s.store.ChangeSCIMGroupMembers(r.Context(), tid, id, add, remove, ifv)
+		if err == nil && answersGroup {
+			g, err = s.store.GetSCIMGroup(r.Context(), tid, id, wantsAttr(r, "members"))
+		}
+		if err != nil {
+			s.scimFail(w, r, err)
+			return
+		}
+		s.scimGroupPatched(w, r, tid, g, answersGroup)
 		return
 	}
 	var g store.SCIMGroup
@@ -236,7 +320,12 @@ func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, err)
 		return
 	}
-	if len(splitAttrs(r.URL.Query().Get("attributes"))) > 0 {
+	s.scimGroupPatched(w, r, tid, g, answersGroup)
+}
+
+// scimGroupPatched answers a PATCH of a group: 204 with the new ETag, or the group when attributes were asked for.
+func (s *Server) scimGroupPatched(w http.ResponseWriter, r *http.Request, tid uuid.UUID, g store.SCIMGroup, answersGroup bool) {
+	if answersGroup {
 		s.writeSCIMGroup(w, r, tid, http.StatusOK, g)
 		return
 	}

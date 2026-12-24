@@ -17,6 +17,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
+  nothing. Scripts that complete large access reviews must expect 202
+  ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
 - **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
   and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
   ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
@@ -292,6 +295,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   is 409. An app that repeats `:erased` within a minute gets the same answer, and nothing more is recorded.
 - A service added to an app's manifest gets its bindings at the provisioner's next round, as before; other bindings
   that are owed are looked for every 30 seconds instead of every two.
+- **Access reviews of any size**: a review with more than 500 grants is applied in steps. `:complete` answers 202 with
+  the new status `completing`, and the background finishes it, going on where it stopped if it is interrupted. A review
+  with more than 1,000 items is answered with `items` empty, `items_truncated: true` and `item_count`; its items are
+  listed in pages by the new `GET /v1/tenants/{tid}/access-reviews/{id}/items`.
+- **Consents of an agent** (`GET /v1/tenants/{tid}/agents/{id}/consents`) come in pages: `limit` (default and most 1,000),
+  `cursor` and `next_cursor`.
+- **SCIM groups**: a PATCH that adds or removes members touches those members only, and several at the same time all
+  succeed. Requests about groups may be 8 MB (other SCIM requests 1 MB).
+- **Role collections**: a change goes to the background (202, `applying`) when it gives or takes more than 5,000 roles in
+  all (people times roles changed), not only when it reaches more than 1,000 people.
 - **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
   that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
   `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and

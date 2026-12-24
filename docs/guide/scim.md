@@ -178,7 +178,7 @@ cannot be provisioned.
 | 409 "…managed by its operators" | The address belongs to an account that runs the installation. Take it out of the assignment; an owner or admin can add it as a member by hand. |
 | 409 `uniqueness` | That `userName` or `externalId` is already provisioned. The IdP should match the existing user (Okta and Entra do so through a filter). |
 | 409 "…only active owner" | The IdP deactivates or removes the last owner. Make someone else owner in Matura; the audit log records the refusal once (`scim.last_owner_refused`). |
-| 412 | The resource changed since the IdP read it (`If-Match`). The IdP retries after reading it again. A `PATCH` without `If-Match` is applied again by Matura (up to three times) before it answers 412. |
+| 412 | The resource changed since the IdP read it (`If-Match`). The IdP retries after reading it again. A `PATCH` without `If-Match` that does more than add and remove members is applied again by Matura (up to three times) before it answers 412. |
 | 400 `invalidFilter` | Only `eq` filters joined by `and` are supported (see spec §19.2). |
 | 503 | Keycloak was unreachable, the request ran out of time, or the database was busy; the IdP retries (after `Retry-After`, when the answer has it). Retries are safe: an unchanged update does not change the version, and a repeated deactivation signs out again. |
 
@@ -194,6 +194,16 @@ Bulk requests (`POST …/Bulk`, up to 100 operations) are supported; operations 
 are answered with status 503 and have to be sent again; a later operation can refer to a user or group
 created earlier in the same request as `bulkId:<id>`. Each change is audited as the connection that made it
 (`scim:<token name>`). Matura does not support sorting or `or`/`co`/`sw` filters; Okta and Entra need neither.
+
+## Large groups
+
+- A request about a group (`POST`, `PUT` or `PATCH` of `/Groups`) may be up to **8 MB**, about 75,000 members as Okta
+  writes them. Every other SCIM request may be up to 1 MB. A larger one is answered 413.
+- Adding or removing members one by one with `PATCH`, as Entra ID does, costs the same in a group of 10 and of 50,000
+  members, and several such requests for one group at the same time all count.
+- Each member added or removed is recorded and gets or loses the mapped roles in the request: a first push of 20,000
+  members took 37 seconds on a small test machine. Requests about groups may run for 10 minutes; if your IdP gives up
+  earlier it sends the group again. If that never succeeds, push the members in several smaller `PATCH` requests.
 
 ## Rate limits
 
