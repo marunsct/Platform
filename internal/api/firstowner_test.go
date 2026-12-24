@@ -85,6 +85,13 @@ func TestOperatorCreatesTenantForOwner(t *testing.T) {
 	if len(mailed) != 1 {
 		t.Fatalf("invitations mailed: %d", len(mailed))
 	}
+	// the operator can hand the organisation over without a mail server: the link is in the answer that made it, once
+	if link, _ := made["accept_url"].(string); link == "" || tokenIn(t, link) != mailed[0] {
+		t.Fatalf("created without the owner's link: %v", made)
+	}
+	if rec := op.must(http.StatusOK, "GET", "/v1/tenants/"+tid, nil); rec["accept_url"] != nil {
+		t.Fatalf("the link is readable later: %v", rec)
+	}
 	path := "/admin/v1/tenants/" + tid + "/owner-invitation"
 	inv := op.must(http.StatusOK, "GET", path, nil)
 	if inv["email"] != emailOf(first) || inv["tenant_role"] != "owner" || inv["state"] != "pending" || inv["accept_url"] != nil {
@@ -131,6 +138,9 @@ func TestOperatorCreatesTenantForOwner(t *testing.T) {
 	op.must(http.StatusNotFound, "GET", path, nil)
 	op.problem(http.StatusConflict, "conflict", "POST", path, map[string]any{"email": emailOf(op)})
 	normal := first.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})
+	if normal["accept_url"] != nil {
+		t.Fatalf("a link without an owner invitation: %v", normal)
+	}
 	npath := "/admin/v1/tenants/" + normal["id"].(string) + "/owner-invitation"
 	op.must(http.StatusNotFound, "GET", npath, nil)
 	op.problem(http.StatusConflict, "conflict", "POST", npath, map[string]any{"email": emailOf(op)})
