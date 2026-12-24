@@ -28,5 +28,6 @@ CREATE TABLE IF NOT EXISTS matura_app_role (
     status text NOT NULL, version integer NOT NULL, updated_at text NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_sync_cursor (stream text PRIMARY KEY, cursor text NOT NULL, synced_at text NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_inbox (event_id text PRIMARY KEY, received_at text NOT NULL);
+CREATE INDEX IF NOT EXISTS matura_inbox_received ON matura_inbox (received_at);
 CREATE TABLE IF NOT EXISTS matura_contract (version text PRIMARY KEY, applied_at text NOT NULL);
 INSERT INTO matura_contract (version, applied_at) VALUES ('matura.contract.v1', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT (version) DO NOTHING;

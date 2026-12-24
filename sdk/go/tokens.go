@@ -28,6 +28,10 @@ var ErrInvalidToken = errors.New("invalid token")
 // token can be judged (answer 503 and let the caller retry: it is not signed out). It does not wrap ErrInvalidToken.
 var ErrKeysUnavailable = errors.New("matura: the token signing keys are unavailable")
 
+// ErrPermissionsUnavailable: the token is valid, but the permissions its perms_ref stands for could not be read
+// (VerifierOptions.RolePermissions failed): answer 503 and let the caller retry. It does not wrap ErrInvalidToken.
+var ErrPermissionsUnavailable = errors.New("matura: the permissions of the caller's roles are unavailable")
+
 // ErrForbidden: the caller lacks a permission, role or tenant (answer 403).
 var ErrForbidden = errors.New("forbidden")
 
@@ -50,7 +54,7 @@ type VerifierOptions struct {
 	JWKSURL  string // default Issuer + "/protocol/openid-connect/certs"
 	// JWKS is a static key set (no network), for tests with maturatest.FakeIssuer or pinned keys.
 	JWKS       *JWKS
-	Leeway     time.Duration // clock skew allowed on exp and nbf (default 30s)
+	Leeway     time.Duration // clock skew allowed on exp, nbf and iat (default 30s)
 	CacheTTL   time.Duration // how long fetched keys are reused (default 5m)
 	RefetchMin time.Duration // minimum time between fetch attempts after an unknown kid or a failure (default 10s)
 	// UnknownKeyWait is how long a token with an unknown kid waits for the fetch in flight before it is refused,
@@ -59,9 +63,17 @@ type VerifierOptions struct {
 	// Now is the clock, for tests. Fetches run beside the callers, so it must be safe for concurrent use.
 	Now        func() time.Time
 	HTTPClient *http.Client // default: a client with a 10s timeout; a fetch never takes longer than 10s
-	// Revocations, when set, are checked after the signature and claims: a revoked token fails like an invalid one.
+	// Revocations, when set, are checked after the signature and claims: a revoked token fails like an invalid one,
+	// and so does a token without iat, which no revocation could be compared with.
 	Revocations *Revocations
+	// RolePermissions gives the permissions of a token that carries perms_ref instead of perms (over 40), so that
+	// Verify returns a principal with them (maturapg.RolePermissions reads them from matura_app_role). Without it such
+	// a principal has no permissions, and RequirePermission answers 500.
+	RolePermissions RolePermissions
 }
+
+// RolePermissions returns the permissions of an app's roles, all of them together, in any order.
+type RolePermissions func(ctx context.Context, roles []string) ([]string, error)
 
 // Verifier verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry,
 // and that it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
@@ -78,6 +90,7 @@ type Verifier struct {
 	client                    *http.Client
 	static                    bool
 	revocations               *Revocations
+	rolePermissions           RolePermissions
 
 	mu        sync.Mutex // guards the fields below
 	keys      []JWK
@@ -95,7 +108,7 @@ func NewVerifier(o VerifierOptions) (*Verifier, error) {
 	v := &Verifier{
 		issuer: strings.TrimRight(o.Issuer, "/"), audience: o.Audience, jwksURL: o.JWKSURL,
 		leeway: o.Leeway, cacheTTL: o.CacheTTL, refetch: o.RefetchMin, now: o.Now, client: o.HTTPClient,
-		revocations: o.Revocations, unknownWait: o.UnknownKeyWait,
+		revocations: o.Revocations, unknownWait: o.UnknownKeyWait, rolePermissions: o.RolePermissions,
 	}
 	if v.jwksURL == "" {
 		v.jwksURL = v.issuer + "/protocol/openid-connect/certs"
@@ -142,20 +155,26 @@ func b64JSON(part string) (map[string]any, error) {
 	return m, nil
 }
 
-// Verify checks a token and returns its principal. Errors wrap ErrInvalidToken, or ErrKeysUnavailable when no
-// signing key could be loaded.
+// Verify checks a token and returns its principal. Errors wrap ErrInvalidToken, ErrKeysUnavailable when no signing key
+// could be loaded, or ErrPermissionsUnavailable when RolePermissions failed.
 func (v *Verifier) Verify(ctx context.Context, token string) (*Principal, error) {
 	c, err := v.VerifyClaims(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if v.revocations != nil && v.revocations.Revoked(c) {
-		return nil, invalid("token revoked")
+	p := PrincipalFromClaims(c)
+	if p.PermsRef == "" || v.rolePermissions == nil {
+		return p, nil
 	}
-	return PrincipalFromClaims(c), nil
+	perms, err := v.rolePermissions(ctx, p.Roles)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPermissionsUnavailable, err)
+	}
+	return p.withPermissions(perms), nil
 }
 
-// VerifyClaims checks a token and returns its claims. Errors are those of Verify.
+// VerifyClaims checks a token, also against Revocations, and returns its claims. Errors wrap ErrInvalidToken, or
+// ErrKeysUnavailable when no signing key could be loaded.
 func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[2] == "" {
@@ -191,7 +210,16 @@ func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, err
 	if err := checkAccessToken(header, claims); err != nil {
 		return nil, err
 	}
-	return claimsFrom(claims), nil
+	c := claimsFrom(claims)
+	if v.revocations != nil {
+		if claims["iat"] == nil {
+			return nil, invalid("the token has no %q claim", "iat")
+		}
+		if v.revocations.Revoked(c) {
+			return nil, invalid("token revoked")
+		}
+	}
+	return c, nil
 }
 
 func signatureOK(alg string, key crypto.PublicKey, data, sig []byte) bool {
@@ -240,8 +268,12 @@ func (v *Verifier) checkClaims(c map[string]any) error {
 		}
 	}
 	if iat, present := c["iat"]; present {
-		if _, ok := iat.(float64); !ok {
+		n, ok := iat.(float64)
+		if !ok {
 			return invalid("iat must be a number")
+		}
+		if n > now+leeway {
+			return invalid("the token is issued in the future (iat)")
 		}
 	}
 	if c["iss"] != v.issuer {

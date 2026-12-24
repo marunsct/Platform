@@ -90,6 +90,8 @@ CREATE TABLE matura_inbox (
     event_id nvarchar(128) NOT NULL PRIMARY KEY,
     received_at datetime2(6) NOT NULL
 );
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'matura_inbox_received')
+CREATE INDEX matura_inbox_received ON matura_inbox (received_at);
 IF OBJECT_ID('matura_contract') IS NULL
 CREATE TABLE matura_contract (
     version nvarchar(32) NOT NULL PRIMARY KEY,

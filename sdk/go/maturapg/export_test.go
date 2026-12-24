@@ -2,7 +2,11 @@
 
 package maturapg
 
-import "time"
+import (
+	"time"
+
+	matura "github.com/marunsct/Platform/sdk/go"
+)
 
 // SetClock sets the clock a tenant pool dates its credentials with.
 func (t *TenantPool) SetClock(now func() time.Time) { t.now = now }
@@ -22,4 +26,9 @@ func (s *TenantSync) ForgetPruning() {
 	s.pruned.mu.Lock()
 	defer s.pruned.mu.Unlock()
 	s.pruned.last = time.Time{}
+}
+
+// RolePermissionsAt is RolePermissions with a clock.
+func RolePermissionsAt(db Executor, now func() time.Time) matura.RolePermissions {
+	return rolePermissions(db, now)
 }
