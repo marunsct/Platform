@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
 // Settings: the security policy and the SSO-only switch; the operator's lifting of an IP allow-list.
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
 
@@ -58,6 +58,76 @@ describe("the security policy", () => {
     fireEvent.click(within(f).getByRole("button", { name: "Save security policy" }));
     expect((await within(f).findByRole("alert")).textContent).toContain("must include your own address (198.51.100.4)");
     expect(field(f, "IP allow-list").value).toBe("203.0.113.0/24");
+  });
+});
+
+describe("a security policy someone else changes meanwhile", () => {
+  const theirs = { ...stored, session_max_age: 7200, allowed_email_domains: ["acme.test", "acme.example"], version: 8 };
+  /** A maturad that keeps the policy and refuses a version that is not the stored one. */
+  function server() {
+    const s = { now: stored as typeof theirs, sent: [] as object[] };
+    const over: Routes = {
+      "GET /v1/tenants/t1/security-policy": () => ({ body: s.now }),
+      "PUT /v1/tenants/t1/security-policy": (body) => {
+        s.sent.push(body as object);
+        if (s.sent.length === 1) return problem(412, "precondition-failed", "the policy was changed");
+        return { body: (s.now = { ...s.now, ...(body as object), version: s.now.version + 1 }) };
+      },
+    };
+    return { s, over };
+  }
+  const save = (f: HTMLElement) => fireEvent.click(within(f).getByRole("button", { name: "Save security policy" }));
+
+  it("keeps what was typed, says so, and saves it over the rest of their version", async () => {
+    const { s, over } = server();
+    renderPortal("/t/t1/settings", routes("owner", [], over));
+    const f = await form();
+    fireEvent.change(field(f, "IP allow-list"), { target: { value: "192.0.2.7" } });
+    s.now = theirs;
+    save(f);
+    expect((await within(f).findByRole("alert")).textContent).toContain("Someone else changed this policy.");
+    // what was left alone follows their version, so that saving does not undo it
+    await waitFor(() => expect(field(f, "Longest sign-in, in minutes").value).toBe("120"));
+    expect(f.isConnected).toBe(true);
+    expect(field(f, "IP allow-list").value).toBe("192.0.2.7");
+    save(f);
+    await screen.findByText("Security policy saved");
+    expect(s.sent[1]).toEqual({ require_mfa: true, session_max_age: 7200, idle_timeout: null, allowed_email_domains: ["acme.test", "acme.example"], ip_allowlist: ["192.0.2.7"] });
+    expect(within(f).queryByRole("alert")).toBeNull();
+  });
+
+  it("loads their version when asked", async () => {
+    const { s, over } = server();
+    renderPortal("/t/t1/settings", routes("owner", [], over));
+    const f = await form();
+    fireEvent.change(field(f, "IP allow-list"), { target: { value: "192.0.2.7" } });
+    s.now = theirs;
+    save(f);
+    fireEvent.click(await within(f).findByRole("button", { name: "Load their version" }));
+    await waitFor(() => expect(field(f, "Longest sign-in, in minutes").value).toBe("120"));
+    expect(field(f, "IP allow-list").value).toBe("10.0.0.0/8");
+    expect(within(f).queryByRole("alert")).toBeNull();
+  });
+
+  it("is told of when the page reads it again, before anything is sent", async () => {
+    const { s, over } = server();
+    const { qc } = renderPortal("/t/t1/settings", routes("owner", [], over));
+    const f = await form();
+    fireEvent.change(field(f, "IP allow-list"), { target: { value: "192.0.2.7" } });
+    s.now = theirs;
+    await act(() => qc.invalidateQueries());
+    expect((await within(f).findByRole("alert")).textContent).toContain("Someone else changed this policy.");
+    expect(field(f, "IP allow-list").value).toBe("192.0.2.7");
+  });
+
+  it("is shown without a word while nothing was typed", async () => {
+    const { s, over } = server();
+    const { qc } = renderPortal("/t/t1/settings", routes("owner", [], over));
+    await form();
+    s.now = theirs;
+    await act(() => qc.invalidateQueries());
+    await waitFor(async () => expect(field(await form(), "Longest sign-in, in minutes").value).toBe("120"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

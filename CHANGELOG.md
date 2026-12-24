@@ -883,6 +883,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   maturad warns at start when it runs without `MATURA_INTERNAL_TOKEN` outside development.
 - Sealing and opening secrets no longer waits for new credentials of the key service while those held are still valid.
 - Deletions and erasures by a data map work on partitioned tables, and tables others inherit from, that have no key.
+- **Portal: what a change reports is over an open dialog**, where it can be read, dismissed and announced by a screen
+  reader. A refusal to delete an agent, remove a domain or disconnect the identity provider is told in the dialog that
+  asked.
+- Portal: a secret shown once is left by its button only: Escape does not close it, and there is no Close button.
+- Portal: a click outside no longer closes a dialog in which something was typed or chosen. Escape and Cancel do.
+- Portal: when someone else changes the security policy, the form keeps what was typed and says so; what was left alone
+  follows the stored policy, and **Load their version** starts from it.
+- Portal: a refused **Confirm anyway** on the Deletions page says why, and a new sign-up link starts from an empty dialog.
 
 ### Added
 

@@ -17,15 +17,15 @@ export interface Once extends OnceValue {
 }
 
 /**
- * A secret the server tells once. A click outside does not close it, and it lives in the caller's state only: closing
- * the dialog forgets it.
+ * A secret the server tells once. Only its button closes it, and it lives in the caller's state only: closing the
+ * dialog forgets it.
  */
 export function OnceDialog({ secret, onClose, children }: { secret: Once | null; onClose: () => void; children?: ReactNode }) {
   return (
     <Dialog
       open={secret !== null}
       onClose={onClose}
-      backdropClose={false}
+      once
       title={secret?.title ?? ""}
       description="Copy it now. It is shown once and cannot be retrieved later."
       footer={

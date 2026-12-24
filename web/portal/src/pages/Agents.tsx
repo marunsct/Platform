@@ -18,7 +18,7 @@ function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClo
     <Dialog
       open={agent !== null}
       onClose={onClose}
-      backdropClose={false}
+      once
       title={`Credentials for ${agent?.name ?? ""}`}
       description="Copy the secret now. It is shown once and cannot be retrieved later; rotate it if lost."
       footer={
@@ -151,7 +151,8 @@ function AgentsContent() {
       void refresh();
       toast.success(`${a.name} deleted`);
     },
-    onError: (e) => toast.error("Couldn't delete", errorText(e)),
+    // the dialog says why, unless it was left meanwhile
+    onError: (e, a) => void (deleting?.id !== a.id && toast.error("Couldn't delete", errorText(e))),
   });
 
   return (
@@ -233,7 +234,14 @@ function AgentsContent() {
                   return [
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
                     { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: changing, onSelect: () => toggle.mutate(a) },
-                    { label: "Delete", danger: true, onSelect: () => setDeleting(a) },
+                    {
+                      label: "Delete",
+                      danger: true,
+                      onSelect: () => {
+                        remove.reset();
+                        setDeleting(a);
+                      },
+                    },
                   ];
                 }}
               />
@@ -262,6 +270,7 @@ function AgentsContent() {
         title={`Delete ${deleting?.name ?? ""}?`}
         description="Its credentials stop working and its app roles are revoked. Audit history is kept."
         confirmLabel="Delete"
+        error={remove.error && errorText(remove.error)}
       />
     </>
   );

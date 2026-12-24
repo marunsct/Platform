@@ -16,7 +16,13 @@ test("a form dialog focuses its field and keeps what was typed when a selection 
   await page.mouse.move(5, 5);
   await page.mouse.up();
   await expect(email).toHaveValue("half-typed@portal.e2e.test");
-  await clickBackdrop(page); // an ordinary click outside still closes it
+  await clickBackdrop(page); // nor does a click outside lose it
+  await expect(email).toHaveValue("half-typed@portal.e2e.test");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.getByRole("button", { name: "Invite people" }).first().click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await clickBackdrop(page); // with nothing typed since it opened, a click outside closes it
   await expect(page.getByRole("dialog")).toBeHidden();
 });
 
