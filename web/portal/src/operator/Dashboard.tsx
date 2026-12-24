@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// The installation at a glance: how many there are of each, which tenants want a look, and the apps.
-import type { ReactNode } from "react";
-import { Link } from "@tanstack/react-router";
+// The installation at a glance: how many there are of each, which organisations want a look, and the apps; on a fresh
+// one, what to do first.
+import { useState, type ReactNode } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Building2, Users } from "lucide-react";
 import { PageHeader, QueryView, formatDate } from "../app/states";
-import { Card, DataTable, EmptyState, InlineAlert, Section, StatusBadge } from "../ui";
+import { Button, Card, DataTable, EmptyState, InlineAlert, Section, StatusBadge } from "../ui";
 import { operatorKeys, useOperatorApi, type TenantSummary } from "./api";
+import { ManifestDialog } from "./AppManifest";
+import { GettingStarted } from "./GettingStarted";
+import { NewTenantDialog } from "./NewTenant";
 import { TENANT_STATUSES, statusLabel } from "./status";
 
 const link = "rounded-sm hover:text-accent-text hover:underline";
@@ -80,10 +84,13 @@ function ByStatus({ counts, render }: { counts: Record<string, number>; render: 
 
 export function DashboardPage() {
   const api = useOperatorApi();
+  const navigate = useNavigate();
   const stats = useQuery({ queryKey: operatorKeys.stats, queryFn: api.stats });
+  const [registering, setRegistering] = useState(false);
+  const [creating, setCreating] = useState(false);
   return (
     <>
-      <PageHeader title="Dashboard" description="Tenants, users and apps of this installation." />
+      <PageHeader title="Dashboard" description="Organisations, users and apps of this installation." />
       <QueryView query={stats}>
         {(s) => (
           <div className="flex flex-col gap-8">
@@ -92,17 +99,28 @@ export function DashboardPage() {
                 Operators sign in without a second factor (<span className="font-mono">MATURA_OPERATOR_SECOND_FACTOR=off</span>).
               </InlineAlert>
             ) : null}
+            <GettingStarted
+              steps={[
+                { label: "Register your first app", why: "From its manifest: its sign-in, roles and permissions.", done: s.apps.total > 0, run: () => setRegistering(true) },
+                { label: "Create an organisation", why: "For your first customer; you invite its owner.", done: (s.tenants.total ?? 0) > 0, run: () => setCreating(true) },
+              ]}
+            />
             <div className="grid gap-3 sm:grid-cols-2">
               <Count
-                label="Tenants"
+                label="Organisations"
                 icon={Building2}
                 total={
                   <Link to="/operator/tenants" className={link}>
                     {s.tenants.total ?? 0}
-                    <span className="sr-only"> tenants in all</span>
+                    <span className="sr-only"> organisations in all</span>
                   </Link>
                 }
               >
+                {s.tenants.total ? null : (
+                  <Button size="sm" className="mt-2" onClick={() => setCreating(true)}>
+                    Create an organisation
+                  </Button>
+                )}
                 <ByStatus
                   counts={s.tenants}
                   render={(status, words) =>
@@ -142,7 +160,7 @@ export function DashboardPage() {
                 label="Apps"
                 rows={s.apps.items}
                 rowKey={(a) => a.app}
-                empty={<EmptyState icon={<AppWindow />} title="No apps registered" />}
+                empty={<EmptyState icon={<AppWindow />} title="No apps registered" action={<Button onClick={() => setRegistering(true)}>Register your first app</Button>} />}
                 columns={[
                   {
                     id: "app",
@@ -155,13 +173,19 @@ export function DashboardPage() {
                     ),
                   },
                   { id: "status", header: "Status", cell: (a) => <StatusBadge kind="app" status={a.status} /> },
-                  { id: "tenants", header: "Tenants using it", align: "right", className: "tabular-nums", cell: (a) => a.tenants },
+                  { id: "tenants", header: "Organisations using it", align: "right", className: "tabular-nums", cell: (a) => a.tenants },
                 ]}
               />
             </Section>
           </div>
         )}
       </QueryView>
+      <ManifestDialog
+        open={registering}
+        onClose={() => setRegistering(false)}
+        onApplied={(r) => void navigate({ to: "/operator/apps/$slug", params: { slug: r.app.slug } })}
+      />
+      <NewTenantDialog open={creating} onClose={() => setCreating(false)} />
     </>
   );
 }

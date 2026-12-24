@@ -927,9 +927,23 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   follows the stored policy, and **Load their version** starts from it.
 - Portal: why someone cannot be removed, or an organisation renamed, is told in the dialog that asked.
 - Portal: a refused **Confirm anyway** on the Deletions page says why, and a new sign-up link starts from an empty dialog.
+- Portal: when the identity provider cannot be reached while a token is renewed, the page and what was typed stay and the
+  portal tries again. A sign-out that did not reach it says so, with **Try again**.
+- Portal: **Create an organisation** has an **Address name** of its own, suggested from the name, and says there when it
+  is taken or reserved.
+- Portal: **Sign-in methods** shows passkeys and an organisation's single sign-on also where no social provider is on.
+- Portal: a join that was refused offers **Try again** and **Your organisations**; a sign-up link asks before joining
+  unless a way in was chosen for that same link.
+- Portal: switching organisation from a collection opens the other's collections, and from a page one may not open there
+  its Overview.
+- The invitation page tells an unconfirmed address and a deactivated account from a wrong account. It and the agents'
+  consent page announce what changes to screen readers.
+- Development sign-in starts as the README's user and offers the test users used before in this browser.
 
 ### Added
 
+- **The operator's dashboard says what to do first**: until there is an app and an organisation, **Getting started** lists
+  both and ticks off what is done; empty lists offer the same. The pages say "organisation" where they said "tenant".
 - `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
   alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
