@@ -534,6 +534,7 @@ operations:
   deleteRoleCollection: {class: sensitive, confirm: confirm, card: "Delete the role collection {id}", action: "Delete collection", resolve: {id: collection}, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "everyone who holds it loses the roles it gave"}
   listRoleCollectionAssignments: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections"}
   assignRoleCollection: {class: change, card: "Give the role collection {id} to {user_id}", action: "Give collection", next: [createGrant], resolve: {id: collection, user_id: member}, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "the task give_collection proposes it for one member. Giving it to a directory group (group) is done on the collection's page"}
+  assignRoleCollectionMany: {class: never, note: "for many people at once: the owner's or admin's own act on the collection's People tab"}
   unassignRoleCollection: {class: handoff, page: /t/$tid/collections, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "the plan names it a change; an assignment has no name a card could show (no resolver), so it is taken back on the collection's People tab"}
   getMemberAccess: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "a person's roles per app with where each comes from"}
   revokeGrants: {class: never, note: "the review screen's bulk revoke"}

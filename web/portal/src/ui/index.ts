@@ -6,7 +6,7 @@ export { Breadcrumbs, type Crumb } from "./Breadcrumbs";
 export { Button, type ButtonProps } from "./Button";
 export { Card, Section } from "./Card";
 export { Checkbox, RadioCards, Switch, type RadioCard } from "./Choice";
-export { Combobox, type ComboboxOption } from "./Combobox";
+export { Combobox, type ComboboxOption, type ComboboxProps } from "./Combobox";
 export { CommandPalette, type Command } from "./CommandPalette";
 export { CopyField, SecretField, useCopy, writeClipboard } from "./Copy";
 export { DataTable, type Column, type RowAction } from "./DataTable";

@@ -20,8 +20,12 @@ import type {
   GroupMapping,
   ScimTokenList,
   ScimTokenWithSecret,
+  Counted,
   Grant,
+  GrantQuery,
   Invitation,
+  InvitationPage,
+  InvitationQuery,
   InvitedRole,
   Items,
   LauncherItem,
@@ -33,6 +37,7 @@ import type {
   SignupLinkList,
   SignupPreview,
   Member,
+  MemberQuery,
   MyTenant,
   Role,
   SupportAccess,
@@ -66,7 +71,7 @@ const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 export const PAGE = 1000;
 
 /**
- * Every item of a list of /v1, following `next_cursor` a page at a time (the list convention: a list answers
+ * Every item of a list of /v1 that is short in any organisation (its plan bounds it), following `next_cursor` a page at a time (the list convention: a list answers
  * `next_cursor` only when it left items out), so that no list the portal shows is cut without a sign. The first page's
  * other fields come with it.
  */
@@ -119,7 +124,8 @@ export function endpoints(api: ApiClient) {
     endSupport: (tid: string, id: string) =>
       api.post<SupportAccess>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access/${id}:end`),
 
-    members: (tid: string) => every<Member>(api, `${t(tid)}/members`),
+    // lists as long as the organisation is large: a page at a time, narrowed by the server
+    members: (tid: string, q: MemberQuery) => api.get<Counted<Member>>(`${t(tid)}/members?${query(q)}`),
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>
       api.patch<Member>(`${t(tid)}/members/${uid}`, { tenant_role }),
     removeMember: (tid: string, uid: string) => api.del(`${t(tid)}/members/${uid}`),
@@ -128,7 +134,7 @@ export function endpoints(api: ApiClient) {
     signOutMember: (tid: string, uid: string) => api.post<void>(`${t(tid)}/members/${uid}:sign-out`),
     resetMemberMFA: (tid: string, uid: string) => api.post<{ removed: number }>(`${t(tid)}/members/${uid}:reset-mfa`),
 
-    invitations: (tid: string) => every<Invitation>(api, `${t(tid)}/invitations`),
+    invitations: (tid: string, q: InvitationQuery) => api.get<InvitationPage>(`${t(tid)}/invitations?${query(q)}`),
     invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[]; collections?: string[] }) =>
       api.post<Invitation>(`${t(tid)}/invitations`, { ...body, delivery: "link" }),
     resendInvitation: (tid: string, id: string) => api.post<Invitation>(`${t(tid)}/invitations/${id}:resend`),
@@ -154,7 +160,7 @@ export function endpoints(api: ApiClient) {
     enableApp: (tid: string, app: string) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`),
     disableApp: (tid: string, app: string) => api.del(`${t(tid)}/apps/${encodeURIComponent(app)}`),
 
-    grants: (tid: string) => every<Grant>(api, `${t(tid)}/grants`),
+    grants: (tid: string, q: GrantQuery) => api.get<Items<Grant>>(`${t(tid)}/grants?${query(q)}`),
     grant: (tid: string, body: { app: string; user_id: string; role: string; workspace_id?: string }) =>
       api.post<Grant>(`${t(tid)}/grants`, body),
     revokeGrant: (tid: string, id: string) => api.del(`${t(tid)}/grants/${id}`),
@@ -229,6 +235,9 @@ export function endpoints(api: ApiClient) {
       every<RoleCollectionAssignment>(api, `${t(tid)}/role-collections/${id}/assignments`),
     assignRoleCollection: (tid: string, id: string, to: { user_id: string } | { group: string }) =>
       api.post<RoleCollectionAssignment>(`${t(tid)}/role-collections/${id}/assignments`, to),
+    /** Several people or everyone in one request: all of them get it or, when it fails, nobody. */
+    assignRoleCollectionMany: (tid: string, id: string, to: { user_ids: string[] } | { all_members: true }) =>
+      api.post<{ assigned: number; already: number }>(`${t(tid)}/role-collections/${id}/assignments:bulk`, to),
     unassignRoleCollection: (tid: string, id: string, aid: string) => api.del(`${t(tid)}/role-collections/${id}/assignments/${aid}`),
     memberAccess: (tid: string, uid: string) => api.get<MemberAccess>(`${t(tid)}/members/${uid}/access`),
     revokeGrants: (tid: string, ids: string[]) => api.post<GrantsRevoked>(`${t(tid)}/grants:revoke`, { ids }),

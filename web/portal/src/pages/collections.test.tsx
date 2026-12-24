@@ -4,7 +4,7 @@
 // one collection, a member's access, the invite, link and mapping forms, the notice and the review.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
+import { grantsRoute, invitationsRoute, membersRoute, problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
 import { reviewRows } from "../app/AccessReview";
 import { changeWords } from "./Collection";
 
@@ -28,9 +28,9 @@ const routes = (who: Role, over: Routes = {}): Routes => ({
   "GET /v1/tenants/t1/workspaces": items(),
   "GET /v1/tenants/t1/role-collections": items(analyst, boss),
   "GET /v1/tenants/t1/role-collections/c1": { body: analyst },
-  "GET /v1/tenants/t1/members": items(person("u1", "Ann", "owner"), person("u2", "Bob")),
-  "GET /v1/tenants/t1/grants": items(),
-  "GET /v1/tenants/t1/invitations": items(),
+  "GET /v1/tenants/t1/members": membersRoute([person("u1", "Ann", "owner"), person("u2", "Bob")]),
+  "GET /v1/tenants/t1/grants": grantsRoute([]),
+  "GET /v1/tenants/t1/invitations": invitationsRoute([]),
   "GET /v1/tenants/t1/signup-links": { body: { allowed: true, unverified_allowed: false, max_uses: 100, items: [] } },
   "GET /v1/tenants/t1/support-access": items(),
   "GET /v1/tenants/t1/scim/group-mappings": items(),
@@ -129,16 +129,46 @@ describe("role collections", () => {
     await waitFor(() => expect(calls).toContain("DELETE /v1/tenants/t1/role-collections/c1/assignments/x1"));
   });
 
-  it("adds several people", async () => {
+  it("adds the people found by typing, in one request", async () => {
     renderPortal("/t/t1/collections/c1?tab=people", routes("owner", {
       "GET /v1/tenants/t1/role-collections/c1/assignments": items(),
-      "POST /v1/tenants/t1/role-collections/c1/assignments": keep(201, {}),
+      "POST /v1/tenants/t1/role-collections/c1/assignments:bulk": keep(200, { assigned: 2, already: 0 }),
     }));
     fireEvent.click(await screen.findByRole("button", { name: "Add people" }));
     const d = await dialog("Add people to Analyst");
-    fireEvent.click(await within(d).findByRole("button", { name: "Choose all members (2)" }));
+    const find = within(d).getByRole("combobox", { name: "Find a person" });
+    for (const name of ["bob@", "ann"]) {
+      fireEvent.change(find, { target: { value: name } });
+      fireEvent.click(await within(d).findByRole("option", { name: new RegExp(name, "i") }));
+    }
+    expect(within(d).getByRole("list", { name: "Chosen: people" }).textContent).toBe("BobAnn");
     press(d, "Add");
-    await waitFor(() => expect(sent).toEqual([{ user_id: "u1" }, { user_id: "u2" }]));
+    await screen.findByText("2 people added");
+    expect(sent).toEqual([{ user_ids: ["u2", "u1"] }]);
+  });
+
+  it("adds everyone in one request; a refusal leaves the choice as it is", async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => person(`p${i}`, `Person${i}`));
+    let refuse = true;
+    const { calls } = renderPortal("/t/t1/collections/c1?tab=people", routes("owner", {
+      "GET /v1/tenants/t1/members": membersRoute(many),
+      "GET /v1/tenants/t1/role-collections/c1/assignments": items(),
+      "POST /v1/tenants/t1/role-collections/c1/assignments:bulk": (b) => {
+        sent.push(b);
+        return refuse ? problem(503, "unavailable", "try again in a moment") : { status: 202, body: { assigned: 2499, already: 1 } };
+      },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add people" }));
+    const d = await dialog("Add people to Analyst");
+    fireEvent.click(await within(d).findByRole("button", { name: "Choose all members (2500)" }));
+    press(d, "Add");
+    await within(d).findByText(/try again in a moment/i);
+    expect(d.textContent).toContain("Every active member: 2500 people");
+    refuse = false;
+    press(d, "Add");
+    await screen.findByText("2499 people added");
+    expect(sent).toEqual([{ all_members: true }, { all_members: true }]);
+    expect(calls.filter((c) => c.includes("/members?"))).toHaveLength(1);
   });
 
   it("adds a directory group", async () => {
@@ -155,7 +185,7 @@ describe("role collections", () => {
 
   it("shows what uses it and turns everyone who joins on", async () => {
     renderPortal("/t/t1/collections/c1?tab=used", routes("owner", {
-      "GET /v1/tenants/t1/invitations": items({ id: "i1", email: "bo@else.test", state: "pending", collections: ["c1"] }, { id: "i2", email: "old@else.test", state: "accepted", collections: ["c1"] }),
+      "GET /v1/tenants/t1/invitations": invitationsRoute([{ id: "i1", email: "bo@else.test", state: "pending", collections: ["c1"] }, { id: "i2", email: "old@else.test", state: "accepted", collections: ["c1"] }]),
       "PATCH /v1/tenants/t1/role-collections/c1": keep(200, { ...analyst, on_join: true, version: 4 }),
     }));
     await screen.findByRole("link", { name: "Invitation to bo@else.test" });
@@ -281,8 +311,8 @@ describe("naming collections", () => {
 
 describe("the change to access only through roles", () => {
   const tenant = { ...(signedIn("owner")["GET /v1/tenants/t1"] as { body: object }).body, access: { changed_at: "2026-06-01T00:00:00Z", admins_granted: 1, to_review: 2, reviewed_at: null } };
-  const members = items(person("u1", "Ann", "owner"), person("u2", "Bob"), person("u3", "Dee", "admin"), person("u4", "New", "member", "2026-07-01T00:00:00Z"));
-  const grants = items(grant("g1", "u2", "viewer", "default"), grant("g2", "u3", "admin", "admin"), grant("g3", "u4", "viewer"), grant("g4", "u1", "viewer", undefined, [{ kind: "collection" }]));
+  const members = membersRoute([person("u1", "Ann", "owner"), person("u2", "Bob"), person("u3", "Dee", "admin"), person("u4", "New", "member", "2026-07-01T00:00:00Z")]);
+  const grants = grantsRoute([grant("g1", "u2", "viewer", "default"), grant("g2", "u3", "admin", "admin"), grant("g3", "u4", "viewer"), grant("g4", "u1", "viewer", undefined, [{ kind: "collection" }])]);
   const over: Routes = { "GET /v1/tenants/t1": { body: tenant }, "GET /v1/tenants/t1/members": members, "GET /v1/tenants/t1/grants": grants };
 
   it("is on the overview until dismissed", async () => {
@@ -296,7 +326,7 @@ describe("the change to access only through roles", () => {
     ["revoked", { to_review: 0 }],
   ])("is gone from the overview once everything was %s", async (_how, now) => {
     const reviewed = { ...tenant, access: { ...tenant.access, ...now } };
-    const { calls } = renderPortal("/t/t1", routes("owner", { ...over, "GET /v1/tenants/t1": { body: reviewed }, "GET /v1/tenants/t1/invitations": items({ id: "i1", state: "pending", expires_at: new Date(Date.now() + 3_600_000).toISOString() }) }));
+    const { calls } = renderPortal("/t/t1", routes("owner", { ...over, "GET /v1/tenants/t1": { body: reviewed }, "GET /v1/tenants/t1/invitations": invitationsRoute([{ id: "i1", state: "pending", expires_at: new Date(Date.now() + 3_600_000).toISOString() }]) }));
     await screen.findByRole("link", { name: "1 invitation expires within two days" });
     await waitFor(() => expect(calls).toContain("GET /v1/tenants/t1"));
     expect(screen.queryByRole("link", { name: "How access to apps works has changed" })).toBeNull();
@@ -313,6 +343,28 @@ describe("the change to access only through roles", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Revoke selected" })[0]!);
     press(await dialog("Revoke 1 role?"), "Revoke");
     await waitFor(() => expect(sent).toEqual([{ ids: ["g1"] }]));
+  });
+
+  it("reads each list a page at a time, with the people it names", async () => {
+    const many = Array.from({ length: 120 }, (_, i) => person(`p${i}`, `Person${i}`));
+    const { calls } = renderPortal("/t/t1/apps?review=defaults", routes("owner", {
+      ...over,
+      "GET /v1/tenants/t1/members": membersRoute(many),
+      "GET /v1/tenants/t1/grants": grantsRoute(many.map((m, i) => grant(`g${i}`, m.user_id, "viewer", "default"))),
+    }));
+    const auto = await screen.findByRole("table", { name: "Probably given automatically" });
+    expect(within(auto).getAllByRole("checkbox")).toHaveLength(50);
+    expect(screen.getByText("Select the 50 shown")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(within(auto).getAllByRole("checkbox")).toHaveLength(100));
+    expect(calls.filter((c) => c.includes("/grants?"))).toEqual([
+      "GET /v1/tenants/t1/grants?earlier_rule=default&limit=50",
+      "GET /v1/tenants/t1/grants?earlier_rule=admin&limit=50",
+      "GET /v1/tenants/t1/grants?earlier_rule=default&limit=50&cursor=50",
+    ]);
+    const asked = calls.filter((c) => c.includes("/members?"));
+    expect(asked).toHaveLength(2);
+    expect(asked.every((c) => c.includes("user_id=") && c.endsWith("&limit=100"))).toBe(true);
   });
 
   it("keeps all through the server, which revokes nothing", async () => {

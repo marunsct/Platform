@@ -118,7 +118,7 @@ If the section says sign-up links are turned off by the installation or its plan
 ## How to change roles, or remove someone
 
 1. Open **Members**.
-2. To change a role, pick a new one in the person's **Role** list. It saves at once.
+2. To change a role, pick a new one in the person's **Role** list and confirm with **Change role**.
 3. To remove someone, click **Remove** and confirm.
 
 ![Members page listing three people with their role, app roles and Manage and Remove buttons](images/members.png)
@@ -241,7 +241,8 @@ difference.
    permission: give it with care. Apps that are not enabled are under **Not enabled here**.
 3. A bar says what the change does ("adds viewer in Notes for 12 people"). Click **Save**.
 4. Give it to people:
-   - **People** → **Add people**: choose members (**Choose all members** adds everyone), then **Add**.
+   - **People** → **Add people**: find members by typing (**Choose all members** adds every active
+     member), then **Add**. If it is refused, nobody was added.
    - **Directory groups** → **Add group**: the group's name as your identity provider syncs it
      ([directory sync](#how-to-sync-people-from-your-directory)). Its members hold the collection while they are in it.
    - **Used by** → **Give to everyone who joins**: everyone who joins from now on gets it, by invitation, sign-up link,
@@ -464,7 +465,8 @@ An operator can ask to look at your organisation. Access is read-only and ends b
 2. Read the reason. Click **Approve** or **Deny**.
 3. To end access early, open **Settings** and click **Revoke** on the request.
 
-To change the rule (owners only), open **Settings** and pick from **Who may open this organisation**:
+To change the rule (owners only), open **Settings**, choose under **Who may open this organisation** and click
+**Save support access**:
 
 | Choice | Effect |
 |---|---|

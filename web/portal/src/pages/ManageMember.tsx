@@ -5,12 +5,12 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useApp } from "../app/context";
 import { useMemberAccess } from "../app/MemberAccess";
-import { optimisticList } from "../app/optimistic";
+import { optimisticPages } from "../app/optimistic";
+import { memberName } from "../app/people";
 import { keys } from "../app/queries";
 import { errorText, formatDateTime } from "../app/states";
 import type { Member, Session } from "../lib/types";
 import { Button, ConfirmDialog, Dialog, Spinner, useToast } from "../ui";
-import { memberName } from "./Members";
 
 type Action = "deactivate" | "reactivate" | "sign-out" | "reset-mfa";
 
@@ -91,7 +91,7 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
       if (a !== "deactivate" && a !== "reactivate") return undefined;
       setAsking(null);
       const status = a === "deactivate" ? "deactivated" : "active";
-      return optimisticList<Member>(qc, keys.members(tid), { update: (x) => (x.user_id === m.user_id ? { ...x, status } : x) });
+      return optimisticPages<Member>(qc, keys.members(tid), { update: (x) => (x.user_id === m.user_id ? { ...x, status } : x) });
     },
     onSuccess: (done) => toast.success(done),
     onError: (e, a, rollback) => {
@@ -100,8 +100,7 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
     },
     onSettled: (_done, _error, a) => {
       setAsking(null);
-      // exact: the sessions are under this key, and a deactivated member's must not be asked for again
-      void qc.invalidateQueries({ queryKey: keys.members(tid), exact: true });
+      void qc.invalidateQueries({ queryKey: keys.members(tid) });
       if (a !== "deactivate") void qc.invalidateQueries({ queryKey: keys.memberSessions(tid, m.user_id) });
     },
   });

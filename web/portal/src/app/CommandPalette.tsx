@@ -11,7 +11,7 @@ import { usePageCommands } from "./commands";
 import { useApp } from "./context";
 import { launchHref, useLauncher } from "./Launcher";
 import { OPERATOR_NAV, TENANT_NAV, tenantNav } from "./nav";
-import { queries, useCurrentTenant, useMe, useTenants } from "./queries";
+import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { useInOperatorArea, useNavTenant } from "./Rail";
 import { isMac, useSingleKeys } from "./shortcuts";
 import { rememberTenant } from "./theme";
@@ -48,7 +48,11 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
   const apps = useLauncher(tid, open && here);
   const search = useDebounced(typed);
   const wanted = search.length >= 2;
-  const members = useQuery({ ...queries.members(ep, tid), enabled: open && here && wanted });
+  const members = useQuery({
+    queryKey: [...keys.members(tid), "palette", search],
+    queryFn: () => ep.members(tid, { q: search, limit: "8" }).then((r) => r.items),
+    enabled: open && here && wanted,
+  });
   const admin = open && installation && wanted;
   const foundTenants = useQuery({
     queryKey: ["operator", "palette", "tenants", search],
@@ -100,7 +104,7 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
         id: `member-${m.user_id}`,
         group: "Members",
         label: name,
-        keywords: m.email ?? "",
+        matched: true,
         icon: <UserRound aria-hidden />,
         run: to("/t/$tid/members", { tid }, { search: { member: m.user_id } }),
       });

@@ -2,10 +2,10 @@
 // The router's loaders: what a page reads first, asked for when its link is hovered or focused and again as it opens.
 // A loader never makes navigation wait and never reports a failure: the page's own query does. It asks only for what
 // the page itself would ask for with the person's role, so that nothing new can be refused.
-import type { FetchQueryOptions, QueryClient } from "@tanstack/react-query";
+import type { FetchInfiniteQueryOptions, FetchQueryOptions, QueryClient } from "@tanstack/react-query";
 import { launcherKey } from "./Launcher";
 import { findOrganisation } from "./organisations";
-import { auditQuery, keys, queries } from "./queries";
+import { auditQuery, keys, memberFilter, queries } from "./queries";
 import type { Endpoints } from "../lib/endpoints";
 import { permissions, type Permissions } from "../lib/permissions";
 
@@ -15,12 +15,12 @@ export interface PortalRouterContext {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Query = FetchQueryOptions<any, any, any, any>;
+type Query = FetchQueryOptions<any, any, any, any> | FetchInfiniteQueryOptions<any, any, any, any, any>;
 
-const fetch = (qc: QueryClient, ...list: Query[]) => list.forEach((q) => void qc.prefetchQuery(q));
+const fetch = (qc: QueryClient, ...list: Query[]) => list.forEach((q) => void ("initialPageParam" in q ? qc.prefetchInfiniteQuery(q as never) : qc.prefetchQuery(q as never)));
 export type TenantPage = "overview" | "members" | "invitations" | "apps" | "workspaces" | "roles" | "agents" | "audit" | "scim" | "sso" | "settings";
 
-type Reads = (c: PortalRouterContext, tid: string) => Query[];
+type Reads = (c: PortalRouterContext, tid: string, search?: object) => Query[];
 
 /**
  * The identity provider's connection as the pages read it (null while there is none), asked of …/sso only when the
@@ -32,26 +32,32 @@ const connection = ({ ep, queryClient }: PortalRouterContext, t: string): Query 
   queryFn: async () => ((await queryClient.fetchQuery(queries.domainsState(ep, t))).sso?.connected ? ep.sso(t) : null),
 });
 
-/** What every member reads on a page, and what only some roles do. open: managers, while the organisation is active. */
-const TENANT_PAGES: Record<TenantPage, { member?: Reads; intent?: Reads; admin?: Reads; manager?: Reads; owner?: Reads; open?: Reads }> = {
+/**
+ * What every member reads on a page, and what only some roles do. open: managers, while the organisation is active;
+ * plain: those who may not open the admin pages; enter: only as the page opens, not when its link is hovered (lists as
+ * long as the organisation is large).
+ */
+const TENANT_PAGES: Record<TenantPage, { member?: Reads; plain?: Reads; intent?: Reads; enter?: Reads; admin?: Reads; manager?: Reads; owner?: Reads; open?: Reads }> = {
   overview: {
     // the apps tell an empty launcher's two cases apart
-    member: ({ ep }, t) => [queries.tenant(ep, t), queries.members(ep, t), queries.tenantApps(ep, t)],
+    member: ({ ep }, t) => [queries.tenant(ep, t), queries.tenantApps(ep, t)],
+    plain: ({ ep }, t) => [queries.memberCount(ep, t)],
     // the launcher is read again whenever it is shown, so only an intent to open the page is worth asking for it
     intent: ({ ep }, t) => [{ queryKey: launcherKey(t), queryFn: () => ep.launcher(t) }],
-    admin: ({ ep }, t) => [queries.invitations(ep, t), queries.workspaces(ep, t)],
+    admin: ({ ep }, t) => [queries.pendingInvitations(ep, t), queries.workspaces(ep, t), queries.entitlements(ep, t)],
     // what pages/OverviewAdmin.tsx shows (the domains' answer says whether an identity provider is connected)
-    open: ({ ep }, t) => [queries.supportAccess(ep, t), queries.entitlements(ep, t), queries.auditSinks(ep, t), queries.domainsState(ep, t), queries.recentAudit(ep, t)],
+    open: ({ ep }, t) => [queries.supportAccess(ep, t), queries.pendingInvitations(ep, t, true), queries.auditSinks(ep, t), queries.domainsState(ep, t), queries.recentAudit(ep, t)],
   },
   members: {
     // the apps are what "App access" counts
-    member: ({ ep }, t) => [queries.members(ep, t), queries.grants(ep, t), queries.tenantApps(ep, t), queries.apps(ep)],
+    member: ({ ep }, t) => [queries.tenantApps(ep, t), queries.apps(ep)],
+    enter: ({ ep }, t, search) => [queries.members(ep, t, memberFilter(search))],
     // the organisation's record says whether it moved to access only through roles
     manager: ({ ep }, t) => [queries.signupLinks(ep, t), queries.tenant(ep, t)],
   },
   invitations: { admin: ({ ep }, t) => [queries.invitations(ep, t)], manager: ({ ep }, t) => [queries.signupLinks(ep, t)] },
   apps: {
-    member: ({ ep }, t) => [queries.apps(ep), queries.tenantApps(ep, t), queries.grants(ep, t), queries.members(ep, t), queries.workspaces(ep, t)],
+    member: ({ ep }, t) => [queries.apps(ep), queries.tenantApps(ep, t), queries.workspaces(ep, t)],
     manager: ({ ep }, t) => [queries.bindings(ep, t)],
   },
   workspaces: { member: ({ ep }, t) => [queries.workspaces(ep, t)] },
@@ -65,7 +71,6 @@ const TENANT_PAGES: Record<TenantPage, { member?: Reads; intent?: Reads; admin?:
       queries.tenant(c.ep, t),
       { queryKey: ["tenant", t, "portal"], queryFn: () => c.ep.portalSettings(t) },
       queries.supportAccess(c.ep, t),
-      queries.members(c.ep, t),
       queries.entitlements(c.ep, t),
       queries.securityPolicy(c.ep, t),
       connection(c, t),
@@ -78,14 +83,14 @@ function pageReads(c: PortalRouterContext, page: TenantPage, tid: string, may: P
   const qc = c.queryClient;
   if (may.canView) {
     fetch(qc, ...(p.admin?.(c, tid) ?? []));
-    if (page === "audit") void qc.prefetchInfiniteQuery(queries.audit(keys.audit(tid), (q) => c.ep.audit(tid, q), auditQuery(search)));
-  }
+    if (page === "audit") fetch(qc, queries.audit(keys.audit(tid), (q) => c.ep.audit(tid, q), auditQuery(search)));
+  } else fetch(qc, ...(p.plain?.(c, tid) ?? []));
   if (may.canManage) fetch(qc, ...(p.manager?.(c, tid) ?? []));
   if (may.isOwner) fetch(qc, ...(p.owner?.(c, tid) ?? []));
 }
 
-/** The loader of an organisation's page. search holds the filters of the address that is about to open. */
-export function loadTenantPage(c: PortalRouterContext | undefined, page: TenantPage, tid: string, search?: object): void {
+/** The loader of an organisation's page. search holds the filters of the address that is about to open; opening: it does. */
+export function loadTenantPage(c: PortalRouterContext | undefined, page: TenantPage, tid: string, search?: object, opening = false): void {
   if (!c) return;
   const { queryClient: qc, ep } = c;
   // Which organisation this is and its status come first: nothing is asked about one that is pending deletion or not
@@ -96,8 +101,8 @@ export function loadTenantPage(c: PortalRouterContext | undefined, page: TenantP
     // an address by slug is replaced by the id first; one pending deletion has no pages; a stranger gets none
     if (!entry && (findOrganisation(mine, tid) || !me.operator)) return;
     if (entry?.status === "pending_deletion") return;
-    const { member, intent } = TENANT_PAGES[page];
-    fetch(qc, ...(member?.(c, tid) ?? []), ...(intent?.(c, tid) ?? []));
+    const { member, intent, enter } = TENANT_PAGES[page];
+    fetch(qc, ...(member?.(c, tid) ?? []), ...(intent?.(c, tid) ?? []), ...((opening && enter?.(c, tid, search)) || []));
     const may = permissions(entry?.tenant_role ?? "operator", me.operator);
     pageReads(c, page, tid, may, search);
     if (may.canManage && entry?.status === "active") {
@@ -144,5 +149,5 @@ function filters(a: { cause?: string; location?: { search?: object } }): object 
 }
 
 // loaders return nothing: navigation never waits for them
-export const tenantPage = (page: TenantPage): Loader => (a) => loadTenantPage(context(a), page, (a.params as { tid: string }).tid, filters(a));
+export const tenantPage = (page: TenantPage): Loader => (a) => loadTenantPage(context(a), page, (a.params as { tid: string }).tid, filters(a), a.cause === "enter");
 export const operatorPage = (page: OperatorPage): Loader => (a) => loadOperatorPage(context(a), page, a.params as OperatorParams, filters(a));

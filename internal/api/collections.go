@@ -191,6 +191,32 @@ func (s *Server) assignRoleCollection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, out)
 }
 
+// assignRoleCollectionMany is POST /v1/tenants/{tid}/role-collections/{id}/assignments:bulk: the collection for several
+// members, or for every active one, at once.
+func (s *Server) assignRoleCollectionMany(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserIDs    []uuid.UUID `json:"user_ids"`
+		AllMembers bool        `json:"all_members"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	tid, id, sc, ok := s.collectionRequest(w, r)
+	if !ok {
+		return
+	}
+	out, applying, err := s.store.AssignCollectionMany(r.Context(), sc, tid, id, in.UserIDs, in.AllMembers)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if applying {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, out)
+}
+
 func (s *Server) unassignRoleCollection(w http.ResponseWriter, r *http.Request) {
 	tid, id, sc, ok := s.collectionRequest(w, r)
 	if !ok {

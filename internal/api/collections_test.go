@@ -138,3 +138,33 @@ func TestRoleCollectionsAPI(t *testing.T) {
 		t.Fatalf("deleted: %d", code)
 	}
 }
+
+// TestAssignCollectionToManyAPI: one request gives a collection to several members or to all, by owners and admins only.
+func TestAssignCollectionToManyAPI(t *testing.T) {
+	srv := setup(t)
+	owner := client{t: t, srv: srv, user: ids.New()}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme-many", "name": "Acme"})["id"].(string)
+	base := "/v1/tenants/" + tid
+	var people []uuid.UUID
+	var member client
+	for range 3 {
+		member = client{t: t, srv: srv, user: ids.New()}
+		member.must(http.StatusOK, "GET", "/v1/me", nil)
+		owner.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": member.user})
+		people = append(people, member.user)
+	}
+	id := owner.must(http.StatusCreated, "POST", base+"/role-collections", map[string]any{"name": "Team"})["id"].(string)
+	bulk := base + "/role-collections/" + id + "/assignments:bulk"
+	if code, _ := member.do("POST", bulk, map[string]any{"all_members": true}); code != http.StatusForbidden {
+		t.Fatalf("a member gives a collection: %d", code)
+	}
+	for _, bad := range []map[string]any{{}, {"user_ids": people, "all_members": true}, {"user_ids": []uuid.UUID{people[0], ids.New()}}} {
+		owner.must(http.StatusUnprocessableEntity, "POST", bulk, bad)
+	}
+	if out := owner.must(http.StatusOK, "POST", bulk, map[string]any{"user_ids": people[:2]}); out["assigned"] != 2.0 || out["already"] != 0.0 {
+		t.Fatalf("two: %v", out)
+	}
+	if out := owner.must(http.StatusOK, "POST", bulk, map[string]any{"all_members": true}); out["assigned"] != 2.0 || out["already"] != 2.0 {
+		t.Fatalf("all: %v", out)
+	}
+}

@@ -306,27 +306,47 @@ type MemberListing struct {
 	sortKey string // lower(email), as PostgreSQL lowers it: the page's key
 }
 
-// MemberQuery is a page of the member list, with Q matching email or display name (case-insensitive, any part).
+// MemberQuery is a page of the member list, narrowed by every filter that is set. Count asks for how many match in all.
 type MemberQuery struct {
 	Page
-	Q string
+	Q      string // part of the email or display name, in any case
+	Role   string
+	Status string
+	Source string
+	Users  []uuid.UUID // only these people
+	Count  bool
+}
+
+// memberFilter is MemberQuery's filters, on membership m and app_user u, as parameters $1 to $7 (args).
+const memberFilter = `m.tenant_id = $1 AND m.status <> 'removed' AND u.kind = 'human'
+	AND ($2 = '' OR u.email ILIKE $3 OR u.display_name ILIKE $3)
+	AND ($4 = '' OR m.tenant_role = $4) AND ($5 = '' OR m.status = $5) AND ($6 = '' OR m.source = $6)
+	AND ($7::uuid[] IS NULL OR m.user_id = ANY($7))`
+
+func (q MemberQuery) args(tenantID uuid.UUID) []any {
+	return []any{tenantID, q.Q, likePattern(q.Q), q.Role, q.Status, q.Source, q.Users}
 }
 
 // ListMembers lists the tenant's people (not removed; service accounts and agents have their own list) by email, a
-// page at a time; next is "" on the last page.
-func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID, q MemberQuery) (out []MemberListing, next string, err error) {
+// page at a time; next is "" on the last page. count is how many the filters match, when q.Count asks for it.
+func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID, q MemberQuery) (out []MemberListing, next string, count int, err error) {
 	after, err := q.after("members", "su")
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if q.Count {
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM membership m JOIN app_user u ON u.id = m.user_id
+				WHERE `+memberFilter, q.args(tenantID)...).Scan(&count); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(ctx, `SELECT `+memberListingCols+`, coalesce(lower(u.email), '')
 			FROM membership m JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 AND m.status <> 'removed' AND u.kind = 'human'
-				AND ($2 = '' OR u.email ILIKE $3 OR u.display_name ILIKE $3)
-				AND ($4 OR (coalesce(lower(u.email), ''), m.user_id) > ($5, $6::uuid))
-			ORDER BY coalesce(lower(u.email), ''), m.user_id LIMIT $7`,
-			tenantID, q.Q, likePattern(q.Q), after == nil, keyAt(after, 0), uuidOr(keyAt(after, 1)), q.Size()+1)
+			WHERE `+memberFilter+`
+				AND ($8 OR (coalesce(lower(u.email), ''), m.user_id) > ($9, $10::uuid))
+			ORDER BY coalesce(lower(u.email), ''), m.user_id LIMIT $11`,
+			append(q.args(tenantID), after == nil, keyAt(after, 0), uuidOr(keyAt(after, 1)), q.Size()+1)...)
 		if err != nil {
 			return err
 		}
@@ -340,10 +360,10 @@ func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID, q
 		return err
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	out, next = cut(out, q.Page, "members", func(l MemberListing) []string { return []string{l.sortKey, l.UserID.String()} })
-	return out, next, nil
+	return out, next, count, nil
 }
 
 const memberListingCols = memberCols + `, m.source, m.signup_link_id`

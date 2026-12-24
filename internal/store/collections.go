@@ -1432,6 +1432,86 @@ func (s *Store) AssignRoleCollection(ctx context.Context, sc Scope, tenantID, id
 	return out, applying, err
 }
 
+// MaxAssignPeople is how many people AssignCollectionMany takes by id.
+const MaxAssignPeople = 1000
+
+// CollectionAssigned is what AssignCollectionMany did: how many people were given the collection, and how many had been
+// given it already.
+type CollectionAssigned struct {
+	Assigned int `json:"assigned"`
+	Already  int `json:"already"`
+}
+
+// AssignCollectionMany gives a collection to several active members in one transaction: to everyone or to no one. With
+// all, to every active member there is. People who were given it already are left as they are, so that a request whose
+// answer was lost can be sent again. applying as for AssignRoleCollection.
+func (s *Store) AssignCollectionMany(ctx context.Context, sc Scope, tenantID, id uuid.UUID, users []uuid.UUID, all bool) (
+	out CollectionAssigned, applying bool, err error) {
+	if all == (len(users) > 0) || len(users) > MaxAssignPeople {
+		return out, false, invalid("give user_ids (1 to %d people) or all_members", MaxAssignPeople)
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		out, applying = CollectionAssigned{}, false
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		c, err := getCollection(ctx, tx, tenantID, id, true)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT m.user_id, EXISTS (SELECT 1 FROM role_collection_assignment a
+				WHERE a.collection_id = $2 AND a.user_id = m.user_id AND a.subject = 'user')
+			FROM membership m JOIN app_user u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.status = 'active' AND u.kind = 'human' AND ($3 OR m.user_id = ANY($4))
+			ORDER BY m.user_id`, tenantID, id, all, users)
+		if err != nil {
+			return err
+		}
+		var added, assignments []uuid.UUID
+		var user uuid.UUID
+		var has bool
+		if _, err := pgx.ForEachRow(rows, []any{&user, &has}, func() error {
+			if has {
+				out.Already++
+				return nil
+			}
+			added, assignments = append(added, user), append(assignments, ids.New())
+			return nil
+		}); err != nil {
+			return err
+		}
+		out.Assigned = len(added)
+		if !all {
+			asked := map[uuid.UUID]bool{}
+			for _, u := range users {
+				asked[u] = true
+			}
+			if missing := len(asked) - out.Assigned - out.Already; missing > 0 {
+				return invalid("%d of the people are not active members of this organisation; nobody was given the collection", missing)
+			}
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO role_collection_assignment (id, tenant_id, collection_id, subject, user_id,
+				source, created_by)
+			SELECT x.id, $1, $2, 'user', x.user_id, 'manual', $3 FROM unnest($4::uuid[], $5::uuid[]) AS x(id, user_id)`,
+			tenantID, id, nilIfZero(ActorFrom(ctx).ID), assignments, added); err != nil {
+			return mapErr(err)
+		}
+		if applying, err = applyToPeople(ctx, tx, tenantID, c, added); err != nil {
+			return err
+		}
+		data := map[string]any{"id": id, "name": c.Name, "subject": "user", "source": "manual", "people": len(added),
+			"all_members": all, "applying": applying}
+		if !all { // at most MaxAssignPeople; with all, the assignments say who
+			data["user_ids"] = added
+		}
+		return audit(ctx, tx, tenantID, "role_collection.assigned", collectionTarget(tenantID, id), data)
+	})
+	return out, applying, err
+}
+
 // applyToPeople reconciles the people a change of the collection concerns now, or marks the collection applying for
 // the worker when that is more than one transaction handles (inRequest).
 func applyToPeople(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c RoleCollection, users []uuid.UUID) (bool, error) {

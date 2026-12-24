@@ -81,17 +81,32 @@ describe("a pending support access request", () => {
 });
 
 describe("the support access setting", () => {
-  it("is changed by an owner against the version they saw", async () => {
-    const sent: string[] = [];
+  it("is changed by an owner with Save, against the version they saw", async () => {
+    const sent: unknown[] = [];
     renderPortal("/t/t1/settings", {
       ...routes("owner", { now: "ended" }),
-      "PATCH /v1/tenants/t1": () => {
-        sent.push("patch");
+      "PATCH /v1/tenants/t1": (body) => {
+        sent.push(body);
         return { body: { ...tenant, support_access: "off", version: 5 } };
       },
     });
-    fireEvent.change(await screen.findByLabelText("Who may open this organisation"), { target: { value: "off" } });
-    await screen.findByText(/Operators cannot ask for access/);
-    expect(sent).toEqual(["patch"]);
+    const group = await screen.findByRole("group", { name: "Who may open this organisation" });
+    const save = screen.getByRole("button", { name: "Save support access" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    // an arrow key moves the choice, as a click does; it saves nothing
+    fireEvent.click(within(group).getByRole("radio", { name: "Without approval" }));
+    fireEvent.click(within(group).getByRole("radio", { name: "Off" }));
+    expect(sent).toEqual([]);
+    fireEvent.click(save);
+    await screen.findByText("Support access setting saved");
+    expect(sent).toEqual([{ support_access: "off" }]);
+    expect((within(group).getByRole("radio", { name: "Off" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("asks for the person who answered, not for every member", async () => {
+    const { calls } = renderPortal("/t/t1/settings", routes("owner", { now: "denied" }));
+    const row = await screen.findByRole("row", { name: /op@host.test/ });
+    await waitFor(() => expect(row.textContent).toContain("denied by ann@acme.test"));
+    expect(calls.filter((c) => c.includes("/members"))).toEqual(["GET /v1/tenants/t1/members?user_id=u1&limit=100"]);
   });
 });

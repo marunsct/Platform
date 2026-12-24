@@ -26,14 +26,14 @@ const problem = (status: number, type: string, detail: string) =>
 describe("api client", () => {
   it("reads every page of a list, so none is cut without a sign", async () => {
     const pages: Record<string, unknown> = {
-      "": { items: [{ user_id: "u1" }, { user_id: "u2" }], next_cursor: "c2" },
-      c2: { items: [{ user_id: "u3" }], next_cursor: "c3" },
-      c3: { items: [{ user_id: "u4" }] },
+      "": { items: [{ id: "u1" }, { id: "u2" }], next_cursor: "c2" },
+      c2: { items: [{ id: "u3" }], next_cursor: "c3" },
+      c3: { items: [{ id: "u4" }] },
     };
     const { ep, calls } = client((url) => new Response(JSON.stringify(pages[new URL(url, "http://x").searchParams.get("cursor") ?? ""])));
-    expect((await ep.members("t1")).map((m) => m.user_id)).toEqual(["u1", "u2", "u3", "u4"]);
-    expect(calls.map((c) => c.url)).toEqual(["/v1/tenants/t1/members?limit=1000", "/v1/tenants/t1/members?limit=1000&cursor=c2",
-      "/v1/tenants/t1/members?limit=1000&cursor=c3"]);
+    expect((await ep.workspaces("t1")).map((w) => w.id)).toEqual(["u1", "u2", "u3", "u4"]);
+    expect(calls.map((c) => c.url)).toEqual(["/v1/tenants/t1/workspaces?limit=1000", "/v1/tenants/t1/workspaces?limit=1000&cursor=c2",
+      "/v1/tenants/t1/workspaces?limit=1000&cursor=c3"]);
     // a list with fields besides its items keeps the first page's
     const links = client((url) => new Response(JSON.stringify(new URL(url, "http://x").searchParams.get("cursor")
       ? { allowed: false, items: [{ id: "l2" }] } : { allowed: true, max_uses: 5, items: [{ id: "l1" }], next_cursor: "n" })));
@@ -43,9 +43,9 @@ describe("api client", () => {
   });
 
   it("sends auth headers and unwraps item lists", async () => {
-    const { ep, calls } = client(() => new Response(JSON.stringify({ items: [{ user_id: "u1" }] })));
-    expect(await ep.members("t1")).toEqual([{ user_id: "u1" }]);
-    expect(calls[0].url).toBe("/v1/tenants/t1/members?limit=1000");
+    const { ep, calls } = client(() => new Response(JSON.stringify({ items: [{ id: "u1" }] })));
+    expect(await ep.workspaces("t1")).toEqual([{ id: "u1" }]);
+    expect(calls[0].url).toBe("/v1/tenants/t1/workspaces?limit=1000");
     expect(calls[0].init.method).toBe("GET");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer t");
   });
@@ -73,7 +73,7 @@ describe("api client", () => {
 
   it("turns problem+json into ApiError", async () => {
     const { ep } = client(() => problem(403, "forbidden", "you do not have permission to do this"));
-    const err = await ep.invitations("t1").catch((e) => e);
+    const err = await ep.invitations("t1", {}).catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(403);
     expect(err.code).toBe("forbidden");

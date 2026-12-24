@@ -16,7 +16,7 @@ export const keys = {
   apps: ["apps"] as const,
   tenant: (tid: string) => ["tenant", tid] as const,
   members: (tid: string) => ["tenant", tid, "members"] as const,
-  memberSessions: (tid: string, uid: string) => ["tenant", tid, "members", uid, "sessions"] as const,
+  memberSessions: (tid: string, uid: string) => ["tenant", tid, "member-sessions", uid] as const,
   invitations: (tid: string) => ["tenant", tid, "invitations"] as const,
   tenantApps: (tid: string) => ["tenant", tid, "apps"] as const,
   grants: (tid: string) => ["tenant", tid, "grants"] as const,
@@ -80,19 +80,47 @@ export function auditQuery(search?: object): AuditFilter {
   return { actor: searchText(search, "actor"), action: searchText(search, "action"), ...dayRange(searchText(search, "from"), searchText(search, "to")), ...(via && { via }) };
 }
 
+/** How many rows of a long list the portal asks for at once. */
+export const ROWS = "50";
+const SOON_MS = 2 * 86_400_000;
+
+/** A list the server gives page by page. One that was opened far is not read again whenever the window is looked at. */
+export const paged = <P extends { next_cursor?: string | null }>(queryKey: readonly unknown[], load: (cursor: string) => Promise<P>) =>
+  infiniteQueryOptions({
+    queryKey,
+    initialPageParam: "",
+    queryFn: ({ pageParam }) => load(pageParam),
+    getNextPageParam: (p: P) => p.next_cursor ?? undefined,
+    refetchOnWindowFocus: (q) => (q.state.data?.pages.length ?? 0) < 5,
+  });
+
+/** What the member list asks the server for, given the filters in its address. */
+export const memberFilter = (search?: object) => ({ q: searchText(search, "q").trim(), role: searchText(search, "role"), status: searchText(search, "status"), source: searchText(search, "source") });
+
 /**
  * One factory per read that a page starts with, so that the router's loaders (app/prefetch.ts), start-up and the page
- * ask for the same thing under the same key: useQuery(queries.members(ep, tid)).
+ * ask for the same thing under the same key: useQuery(queries.tenant(ep, tid)). Members, grants and invitations are
+ * as many as the organisation is large: useInfiniteQuery, or a count.
  */
 export const queries = {
   me: (ep: Endpoints) => queryOptions({ queryKey: keys.me, queryFn: () => ep.me(), staleTime: 60_000 }),
   tenants: (ep: Endpoints) => queryOptions({ queryKey: keys.tenants, queryFn: () => ep.myTenants(), staleTime: 60_000 }),
   apps: (ep: Endpoints) => queryOptions({ queryKey: keys.apps, queryFn: () => ep.apps(), staleTime: SLOW_MS }),
   tenant: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.tenant(tid), queryFn: () => ep.tenant(tid) }),
-  members: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.members(tid), queryFn: () => ep.members(tid) }),
-  invitations: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid) }),
+  members: (ep: Endpoints, tid: string, filter = memberFilter()) =>
+    paged([...keys.members(tid), "list", filter], (cursor) => ep.members(tid, { ...filter, limit: ROWS, cursor, count: cursor ? "" : "true" })),
+  memberCount: (ep: Endpoints, tid: string) =>
+    queryOptions({ queryKey: [...keys.members(tid), "count"], queryFn: () => ep.members(tid, { limit: "1", count: "true" }).then((r) => r.count) }),
+  invitations: (ep: Endpoints, tid: string, filter = { q: "", state: "" }) =>
+    paged([...keys.invitations(tid), "list", filter], (cursor) => ep.invitations(tid, { ...filter, limit: ROWS, cursor, count: cursor ? "" : "true" })),
+  /** How many invitations wait for an answer, or only those that expire within two days. */
+  pendingInvitations: (ep: Endpoints, tid: string, soon = false) =>
+    queryOptions({
+      queryKey: [...keys.invitations(tid), "pending", soon],
+      queryFn: () =>
+        ep.invitations(tid, { state: "pending", expires_before: soon ? new Date(Date.now() + SOON_MS).toISOString() : "", limit: "1", count: "true" }).then((r) => r.count),
+    }),
   tenantApps: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) }),
-  grants: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.grants(tid), queryFn: () => ep.grants(tid) }),
   workspaces: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.workspaces(tid), queryFn: () => ep.workspaces(tid) }),
   agents: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid) }),
   signupLinks: (ep: Endpoints, tid: string) => queryOptions({ queryKey: signupLinksKey(tid), queryFn: () => ep.signupLinks(tid) }),
@@ -124,12 +152,7 @@ export const queries = {
     queryOptions({ queryKey: keys.auditRecent(tid), queryFn: () => ep.client.get<AuditPage>(`/v1/tenants/${encodeURIComponent(tid)}/audit?limit=5`) }),
   /** An audit chain, as app/AuditLog.tsx first reads it. */
   audit: (key: readonly string[], load: (q: AuditFilter & { cursor: string }) => Promise<AuditPage>, filter: AuditFilter = NO_FILTER) =>
-    infiniteQueryOptions({
-      queryKey: [...key, filter.actor, filter.action, filter.from, filter.to, filter.via ?? ""],
-      initialPageParam: "",
-      queryFn: ({ pageParam }) => load({ ...filter, cursor: pageParam }),
-      getNextPageParam: (p: AuditPage) => p.next_cursor ?? undefined,
-    }),
+    paged([...key, filter.actor, filter.action, filter.from, filter.to, filter.via ?? ""], (cursor) => load({ ...filter, cursor })),
 };
 
 export function useMe() {
