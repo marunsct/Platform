@@ -154,9 +154,9 @@ export const TENANT_GROUPS: ActionGroup[] = [
 
 /** What the filter of the installation's log offers. */
 export const INSTALLATION_GROUPS: ActionGroup[] = [
-  group("Operators", "operator"),
+  group("Operators", "operator", "installation."), // installation.seeded makes an operator
   group("People", "user.", "account.", "session.", "signin.", "revocation."),
   group("Apps", "app.", "binding.", "placement."),
-  group("Installation", "installation.", "db_server.", "service_instance.", "plan.", "keys.", "assistant.", "audit", "billing.", "evidence.", "reconcile.", "fga."),
+  group("Installation", "db_server.", "service_instance.", "plan.", "keys.", "assistant.", "audit", "billing.", "evidence.", "reconcile.", "fga."),
   group("Refused requests", "authz."),
 ];
