@@ -2,7 +2,7 @@
 /** Access-token verification against the Matura realm's signing keys (contract §2, level 1). */
 
 // WebCrypto and no node: module at run time, so that a token is also checked where Next.js runs its middleware.
-import type { JsonWebKey, webcrypto } from "node:crypto";
+import type { webcrypto } from "node:crypto";
 
 import { text, unb64url, utf8, type Bytes } from "./bytes.js";
 import { Principal, type Claims } from "./principal.js";
@@ -52,7 +52,7 @@ export class PermissionsUnavailable extends Error {
 /** Returns the permissions of an app's roles, all of them together, in any order. */
 export type RolePermissions = (roles: readonly string[]) => readonly string[] | Promise<readonly string[]>;
 
-export interface Jwk extends JsonWebKey {
+export interface Jwk extends webcrypto.JsonWebKey {
   kid?: string;
   alg?: string;
   use?: string;
@@ -112,7 +112,7 @@ function importKey(jwk: Jwk, alg: Algorithm): Promise<webcrypto.CryptoKey> {
     ? [{ kty: "EC", crv: jwk.crv, x: jwk.x, y: jwk.y }, { name: "ECDSA", namedCurve: CURVE[alg]! }]
     : [{ kty: "RSA", n: jwk.n, e: jwk.e },
       { name: alg.startsWith("PS") ? "RSA-PSS" : "RSASSA-PKCS1-v1_5", hash: HASH[alg] }];
-  return crypto.subtle.importKey("jwk", key as JsonWebKey, params, false, ["verify"]);
+  return crypto.subtle.importKey("jwk", key as webcrypto.JsonWebKey, params, false, ["verify"]);
 }
 
 function b64urlJson(part: string): Record<string, unknown> {

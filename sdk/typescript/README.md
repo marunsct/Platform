@@ -14,8 +14,8 @@ cd /path/to/your/app && npm install /path/to/matura/sdk/typescript
 Once published it will be `npm install @matura/sdk`.
 
 Both module systems work: `import` gets the ES modules, `require()` the CommonJS build (`dist/cjs`), on every Node.js
-from 20, and so does the `@matura/sdk/portal` entry. Use one of the two in a process: they are two copies of the
-SDK, so `instanceof` and `currentPrincipal()` do not reach across them.
+from 20, and so do the entries `@matura/sdk/signin` and `@matura/sdk/portal`. Use one of the two in a process: they are two
+copies of the SDK, so `instanceof` and `currentPrincipal()` do not reach across them.
 
 ## Verify tokens (Express, Next.js)
 
@@ -68,6 +68,154 @@ Access to an app is only through roles. Your manifest's `owner_role` is the role
 without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
 member who was given nothing gets a valid token with empty `roles` and `perms`: answer them with a "no access" page,
 not an error ([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
+
+## Sign people in: `@matura/sdk/signin`
+
+The sign-in kit for a web app with a backend: it signs people in through Matura, keeps their session and refreshes it.
+The browser holds a cookie it cannot read, never a token. What it does is
+[contract §13](../../docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), the same in every Matura SDK. It has no
+dependencies and uses no `node:` module.
+
+Settings come from the environment, or as options of `createSignIn({ issuer, clientId, … })`:
+
+```sh
+MATURA_ISSUER=https://id.example.com/realms/matura
+MATURA_CLIENT_ID=notes
+MATURA_CLIENT_SECRET=…                          # empty for a public client
+MATURA_APP_URL=https://notes.example.com        # http only on localhost
+MATURA_SESSION_SECRET=$(openssl rand -base64 32) # keep it; "new,old" to replace it
+MATURA_URL=https://matura.example.com           # optional: the person's organisations, the portal's address
+```
+
+`MATURA_ISSUER_INTERNAL` is the realm's address as the backend reaches it, and `MATURA_PORTAL_URL` the portal's for the
+browser, where those differ. The kit throws at start when a setting is missing or unsafe. In the manifest,
+`auth.redirect_uris` has `https://notes.example.com/auth/callback`, `auth.post_logout_redirect_uris` has
+`https://notes.example.com/`, and `launch.url` is best `https://notes.example.com/auth/sign-in`.
+
+### Express
+
+```ts
+import express from "express";
+import { createSignIn } from "@matura/sdk/signin";
+
+const signIn = createSignIn.fromEnv();          // one per process
+const app = express();
+app.use(signIn.express());                      // /auth/sign-in, /auth/callback, /auth/sign-out, /auth/switch, /auth/me, …
+
+app.get("/notes", signIn.requireUser(), (req, res) => {
+  const { principal } = req.matura!;            // the Session: principal, accessToken, expiresAt, organisations()
+  res.send(`Notes of ${principal.tenantSlug}, for ${principal.email}`);
+});
+app.post("/notes", signIn.requireUser({ permission: "note.write" }), addNote);
+app.delete("/notes", signIn.requireUser({ permission: "note.write", stepUp: true }), deleteAll); // a second factor
+app.get("/api/notes", signIn.requireUser({ bearer: true }), list);  // also Authorization: Bearer, for agents and scripts
+```
+
+Without a session a page goes to sign-in and comes back; any other request gets 401 with
+`{"error": "signed_out", "sign_in_url": …}`. A missing permission is 403. A request that changes something must come from
+the app's own pages (`Origin`), or it is refused. Both functions also fit Connect and `node:http`: they take
+`(req, res, next)`.
+
+### Next.js (App Router)
+
+```ts
+// lib/sign-in.ts
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { NextResponse } from "next/server";
+import { createSignIn } from "@matura/sdk/signin";
+
+export const signIn = createSignIn.fromEnv({ next: { headers, redirect, NextResponse } });
+
+// proxy.ts (Next.js 16); middleware.ts with `export default` before that
+import { signIn } from "./lib/sign-in";
+
+export const proxy = signIn.nextMiddleware({
+  protect: ["/notes/:path*", { path: "/admin/:path*", permission: "note.admin", stepUp: true }],
+});
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+
+// app/notes/page.tsx
+export default async function Page() {
+  const session = await signIn.requireSession({ permission: "note.read" });
+  return <p>Notes of {session.principal.tenantSlug}</p>;
+}
+```
+
+- The middleware answers `/auth/*` itself, refreshes the session and hands it to the page, because a server component
+  cannot set a cookie. Let its matcher include `/auth/:path*` and every page that reads a session.
+- **Call `requireSession` in every protected page**, also when `protect` names it: a matcher can miss a path. It
+  redirects to sign-in, and throws `SignInRefused` (`code` `forbidden`) without the permission. `signIn.session()` is the
+  session or null, for pages that are open to everybody.
+- A route handler: `export const POST = signIn.withSession(async (request, session) => …, { permission: "note.write" })`.
+  It applies the cross-site rule; `requireSession` cannot see the method and does not.
+- For an app without the middleware, `app/auth/[...matura]/route.ts` with
+  `export const { GET, POST } = signIn.nextHandlers();` answers `/auth/*`. Pages do not refresh a session then: after
+  5 minutes a person passes through sign-in again, without a page while their Matura session lasts.
+
+### Any other framework
+
+The core takes fetch's `Request` and gives a `Response`:
+
+```ts
+const own = await signIn.handle(request);                       // undefined: not one of the kit's routes
+const got = await signIn.authenticate(request, { permission: "note.read" });
+if (got instanceof Response) return got;                        // the redirect or refusal
+got.session;                                                    // and put got.setCookies on your answer, with no-store
+const page = signIn.withSession((request, session) => new Response(session.principal.email)); // does both
+```
+
+### Pages and scripts
+
+Sign out and switch with forms of your own pages:
+
+```html
+<form method="post" action="/auth/sign-out"><button>Sign out</button></form>
+<form method="post" action="/auth/switch"><input type="hidden" name="organisation" value="@choose"><button>Switch organisation</button></form>
+```
+
+A script asks `GET /auth/me` who is signed in (`?permission=note.write` adds `allowed`) and `GET /auth/organisations` for a
+chooser, and posts the fields `organisation` and `return_to` to `/auth/switch` as a form. Signing out ends the person's Matura
+session; `signOut: "app"` leaves the portal and other apps signed in. `errorPage: (code, page) => Response` replaces the
+kit's page for refusals, and `revocations` and `rolePermissions` are those of the `Verifier`.
+
+### One process, or a store
+
+A refresh token works once, so one process must refresh a session. With the cookie alone run **one process, or sticky
+sessions**; that holds for the instances of a Next.js middleware too. Otherwise give the kit a `store`, which also ends
+sessions at once when Matura says so (register `https://notes.example.com/auth/backchannel-logout` as
+`auth.backchannel_logout_uri`) and has no limit on the size of a token. `memoryStore()` is for tests and one process. Over
+PostgreSQL:
+
+```ts
+// CREATE TABLE signin_session (id text PRIMARY KEY, sid text NOT NULL, contents text NOT NULL, until timestamptz NOT NULL)
+const store: SessionStore = {
+  get: async (id) => (await pool.query("SELECT contents FROM signin_session WHERE id = $1 AND until > now()", [id])).rows[0]?.contents,
+  set: (id, sid, contents, ttl) => pool.query(
+    `INSERT INTO signin_session (id, sid, contents, until) VALUES ($1, $2, $3, now() + $4 * interval '1 second')
+     ON CONFLICT (id) DO UPDATE SET sid = excluded.sid, contents = excluded.contents, until = excluded.until`,
+    [id, sid, contents, ttl]),
+  delete: (id) => pool.query("DELETE FROM signin_session WHERE id = $1", [id]),
+  deleteBySid: (sid) => pool.query("DELETE FROM signin_session WHERE sid = $1", [sid]),
+  lock: async (id) => {
+    const c = await lockPool.connect(); // a pool of its own: whoever holds a lock still needs a connection for the rest
+    try {
+      await c.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [id]);
+    } catch (err) {
+      c.release(true);
+      throw err;
+    }
+    return () => c.release(true); // closing the connection ends the lock, as does a process that stops
+  },
+};
+```
+
+Delete rows whose `until` has passed from time to time; put an index on `sid`. The contents are sealed with the session
+secret. A token of many roles can take three cookies, 11 kB: a proxy in front must accept a `Cookie` header of that
+size, and Node.js itself takes 16 kB of headers (`--max-http-header-size`).
+
+Prove the sign-in of your running app with
+[`matura-conformance signin`](../../docs/guide/conformance.md#the-sign-in-kit).
 
 ## Revoked tokens
 
@@ -408,7 +556,8 @@ npm run typecheck
 ```
 
 The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning; set `MATURA_TEST_DATABASE_URL` (a
-PostgreSQL superuser) to also run the tenant routing tests.
+PostgreSQL superuser) to also run the tenant routing tests, and `MATURA_CONFORMANCE` (the path of a built
+`matura-conformance`; default `bin/matura-conformance` of the repository) to run its sign-in checks.
 
 ## Limits to know about
 

@@ -54,6 +54,11 @@ describe("sign-in: settings", () => {
     try {
       const kit = createSignIn.fromEnv({}, {});
       await assert.rejects(async () => kit.handle(new Request(`${APP}/auth/me`)), /issuer/);
+      const dynamic = new Error("this page is made at each request"); // how headers() of Next.js ends a prerendering
+      const next = { headers: () => { throw dynamic; }, redirect: () => assert.fail(), NextResponse: { next: () => assert.fail() } };
+      for (const read of ["session", "requireSession"] as const) {
+        await assert.rejects(createSignIn.fromEnv({ next }, {})[read](), dynamic);
+      }
     } finally {
       delete process.env["NEXT_PHASE"];
     }
@@ -201,8 +206,11 @@ for (const mode of ["cookie", "store"] as const) {
       assert.equal((await browser.send("/notes", DATA)).status, 200);
       assert.equal(realm.refreshes.length, 1);
       revocations.add({ id: "2", user_id: "ana", not_before: at(60) });
+      realm.refuse = null; // no answer: a token that was refused does not serve meanwhile
+      await error(await browser.send("/notes", DATA), 503, "unavailable");
+      realm.refuse = undefined;
       await error(await browser.send("/notes", DATA), 401, "signed_out");
-      assert.equal(realm.refreshes.length, 2);
+      assert.equal(realm.refreshes.length, 3);
       assert.equal(browser.cookies.size, 0);
     });
 
@@ -313,6 +321,18 @@ describe("sign-in: cookies of one process", () => {
     assert.equal(second.headers.get("location"), "/auth/sign-in?return_to=%2Fnotes%3Fa%3D1");
     assert.equal(browser.cookies.size, 0);
     assert.equal(realm.refreshes.length, 1, "the refused token is not sent again");
+  });
+
+  it("a sign-out that finds the token spent sends the browser to the realm", async () => {
+    const { realm, browser } = setup();
+    realm.life = 20;
+    await browser.signIn();
+    realm.refuse = { status: 400, body: { error: "invalid_grant" } };
+    await browser.send("/notes", DATA);
+    const r = await browser.send("/auth/sign-out", { ...PAGE, ...OWN }, {});
+    assert.match(r.headers.get("location")!, /^https:\/\/id\.test\/realms\/matura\/protocol\/openid-connect\/logout\?/);
+    assert.equal(realm.to("/logout").length, 0);
+    assert.equal(browser.cookies.size, 0);
   });
 
   it("a request with the old cookie after the sign-out finds it", async () => {
@@ -508,6 +528,17 @@ describe("sign-in: routes of the app", () => {
 });
 
 describe("sign-in: the kit's own routes", () => {
+  it("maturad does not answer: 503, also from a handler that asks for the organisations", async () => {
+    const realm = new Realm();
+    const kit = createSignIn(realm.options({ maturaUrl: "https://nowhere.test/none" }));
+    const list = kit.withSession(async (_r, s) => Response.json(await s.organisations()));
+    const browser = new Browser(async (r) => (await kit.handle(r)) ?? list(r, undefined), realm);
+    await browser.signIn();
+    realm.down = true;
+    await error(await browser.send("/auth/organisations", DATA), 503, "unavailable");
+    await error(await browser.send("/list", DATA), 503, "unavailable");
+  });
+
   it("methods, other paths, too many permissions, no maturaUrl", async () => {
     const { kit, browser } = setup({ maturaUrl: "" });
     await browser.signIn();
@@ -554,6 +585,47 @@ describe("sign-in: the kit's own routes", () => {
     await error(r, 400, "state");
   });
 
+  it("an error page's own status stays, unless it is 200", async () => {
+    const { browser } = setup({ errorPage: () => new Response("gone", { status: 410 }) });
+    await error(await browser.send("/auth/callback", { ...PAGE }).then((r) => (r.headers.set("content-type", "text/html"), r)), 410, "state");
+  });
+
+  it("the form is urlencoded, and default ports do not count", async () => {
+    const { realm, kit } = setup({ appUrl: "http://localhost:80" });
+    const here = new Browser(app(kit), realm, "http://localhost");
+    await here.signIn();
+    const own = { ...DATA, origin: "http://localhost" };
+    assert.equal((await here.send("/auth/switch", own, { organisation: "beta" })).status, 200);
+    const cookie = [...here.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+    const multipart = new FormData();
+    multipart.set("organisation", "acme");
+    for (const [body, type] of [[multipart, undefined], ['{"organisation":"acme"}', "application/json"]] as const) {
+      const headers = { ...own, cookie, ...(type ? { "content-type": type } : {}) };
+      const r = await kit.handle(new Request("http://localhost/auth/switch", { method: "POST", body, headers }));
+      await error(r!, 403, "not_a_member");
+    }
+  });
+
+  it("back-channel logout while the session is refreshed wins; without keys it is 503", async () => {
+    const { realm, browser } = setup({ store: memoryStore() });
+    realm.life = 20;
+    await browser.signIn();
+    const token = realm.issuer.signClaims({
+      iss: realm.issuer.issuer, aud: "notes", iat: realm.clock, exp: realm.clock + 60, sid: realm.sessions[0]!.sid,
+      events: { "http://schemas.openid.net/event/backchannel-logout": {} },
+    });
+    const post = (to: Browser) => to.send("/auth/backchannel-logout", {}, { logout_token: token });
+    realm.delay = 60;
+    const page = browser.send("/notes", DATA);
+    while (!realm.refreshes.length) await new Promise((r) => setTimeout(r, 1));
+    assert.equal((await post(new Browser(browser.serve, realm))).status, 200);
+    await error(await page, 401, "signed_out");
+    await error(await browser.send("/notes", DATA), 401, "signed_out");
+    const down = setup({ store: memoryStore() });
+    down.realm.jwksDown = true;
+    await error(await post(down.browser), 503, "unavailable");
+  });
+
   it("back-channel logout ends the sessions of that sign-in only", async () => {
     const { realm, browser } = setup({ store: memoryStore() });
     await browser.signIn();
@@ -563,8 +635,8 @@ describe("sign-in: the kit's own routes", () => {
       events: { "http://schemas.openid.net/event/backchannel-logout": {} }, ...claims,
     }, { typ: "logout+jwt" });
     const post = (token: string) => new Browser(browser.serve, realm).send("/auth/backchannel-logout", {}, { logout_token: token });
-    await error(await post(logout({})), 400, "invalid_request");
-    await error(await post("nonsense"), 400, "invalid_request");
+    await error(await post(logout({})), 400, "invalid_token");
+    await error(await post("nonsense"), 400, "invalid_token");
     assert.equal((await browser.send("/notes", DATA)).status, 200);
     assert.equal((await post(logout({ sid: realm.sessions[0]!.sid }))).status, 200);
     await error(await browser.send("/notes", DATA), 401, "signed_out");

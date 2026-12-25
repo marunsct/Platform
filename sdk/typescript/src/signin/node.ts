@@ -39,24 +39,24 @@ declare global {
 
 const MAX_BODY = 64 * 1024;
 
-async function bodyOf(req: NodeRequest): Promise<{ body: string | Uint8Array<ArrayBuffer>; type?: string }> {
+async function bodyOf(req: NodeRequest): Promise<string | Uint8Array<ArrayBuffer>> {
   const { body } = req;
-  if (typeof body === "string") return { body };
-  if (body instanceof Uint8Array) return { body: new Uint8Array(body) };
-  if (body && typeof body === "object" && Object.keys(body).length) { // read by express.urlencoded or express.json
+  if (typeof body === "string") return body;
+  if (body instanceof Uint8Array) return new Uint8Array(body);
+  if (body && typeof body === "object" && Object.keys(body).length) { // read by a body parser
     const fields = Object.entries(body).filter((e): e is [string, string] => typeof e[1] === "string");
-    return { body: new URLSearchParams(fields).toString(), type: "application/x-www-form-urlencoded" };
+    return new URLSearchParams(fields).toString();
   }
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
   const stream = req as unknown as AsyncIterable<Uint8Array<ArrayBuffer>> & { readableEnded?: boolean };
-  if (typeof stream[Symbol.asyncIterator] !== "function" || stream.readableEnded) return { body: "" };
+  if (typeof stream[Symbol.asyncIterator] !== "function" || stream.readableEnded) return "";
   for await (const chunk of stream) {
     size += chunk.byteLength;
     if (size <= MAX_BODY) chunks.push(chunk);
   }
-  if (size > MAX_BODY) return { body: "" }; // none of the kit's forms is that long
-  return { body: new Uint8Array(await new Blob(chunks).arrayBuffer()) };
+  if (size > MAX_BODY) return ""; // none of the kit's forms is that long
+  return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
 /** `req` as fetch's `Request`, with its body when `withBody`. */
@@ -69,11 +69,7 @@ export async function toRequest(req: NodeRequest, origin: string, withBody: bool
   const path = req.originalUrl ?? req.url ?? "/";
   const method = req.method ?? "GET";
   const init: RequestInit = { method, headers };
-  if (withBody && method === "POST") {
-    const { body, type } = await bodyOf(req);
-    init.body = body;
-    if (type) headers.set("content-type", type);
-  }
+  if (withBody && method === "POST") init.body = await bodyOf(req);
   return new Request(origin + (path.startsWith("/") ? path : "/"), init);
 }
 

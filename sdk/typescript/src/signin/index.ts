@@ -66,14 +66,17 @@ export class SignIn {
     return session ? { session, setCookies: [...ctx.set.values()] } : refused;
   }
 
-  /** A handler of fetch's `Request` and `Response` for signed-in people: a Next.js route handler, or any server's. */
+  /**
+   * A handler of fetch's `Request` and `Response` for signed-in people: a Next.js route handler, or any server's. A
+   * {@link SignInRefused} that `handler` throws is answered as the kit's own refusals are.
+   */
   withSession<C = unknown>(
     handler: (request: Request, session: Session, context: C) => Response | Promise<Response>, need: RequireOptions = {},
   ): (request: Request, context: C) => Promise<Response> {
     return async (request, context) => {
       const ctx = Context.of(request);
       const got = await this.#check(ctx, need);
-      return got instanceof Response ? got : this.#core.finish(ctx, await handler(request, got.session, context));
+      return got instanceof Response ? got : this.#core.answer(ctx, async () => handler(request, got.session, context), false);
     };
   }
 
@@ -114,7 +117,7 @@ export class SignIn {
   // --- Next.js ---
 
   #next(): NextFunctions {
-    const { next } = this.#core.settings;
+    const { next } = this.#options;
     if (!next) throw new Error("matura sign-in: give createSignIn the option next: { headers, redirect, NextResponse }");
     return next;
   }
@@ -159,6 +162,7 @@ export class SignIn {
   }
 
   async #read(from: Headers | Request | undefined): Promise<Context> {
+    // before the settings: at a build this is what tells Next.js that the page is made at each request
     const headers = from instanceof Headers ? from : (from?.headers ?? (await this.#next().headers()));
     const at = headers.get(PATH);
     const ctx = new Context("GET", new URL(this.#core.settings.appUrl + (returnToOk(at) ? at : this.#core.settings.afterSignIn)), headers);
@@ -170,7 +174,8 @@ export class SignIn {
   /** In a server component or route handler of Next.js: the session, or null. It is only read here, never refreshed. */
   async session(from?: Headers | Request): Promise<Session | null> {
     try {
-      return (await this.#core.current(await this.#read(from))).session;
+      const ctx = await this.#read(from);
+      return (await this.#core.current(ctx)).session;
     } catch (err) {
       if (err instanceof SignInRefused && err.code === "signed_out") return null;
       throw err;
@@ -182,8 +187,8 @@ export class SignIn {
    * {@link SignInRefused} when the permission is missing. Use it in every page: a matcher can miss one.
    */
   async requireSession(need: Omit<RequireOptions, "bearer"> = {}, from?: Headers | Request): Promise<Session> {
-    const core = this.#core;
     const ctx = await this.#read(from);
+    const core = this.#core;
     try {
       const { session } = await core.current(ctx);
       core.demand(ctx, session.principal, need);

@@ -50,7 +50,7 @@ export interface SignInOptions {
   signOut?: "everywhere" | "app";
   /** Keep sessions on the server; by default they are in an encrypted cookie. */
   store?: SessionStore;
-  /** Your own page for a refusal. Its status and the headers `Matura-Error` and `Cache-Control` are the kit's. */
+  /** Your own page for a refusal. A status of 200 becomes the code's; the headers `Matura-Error` and `Cache-Control` are the kit's. */
   errorPage?: (code: ErrorCode, page: ErrorPage) => Response | Promise<Response>;
   /** For the verifier: refuse revoked tokens before they expire. */
   revocations?: Revocations;

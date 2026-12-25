@@ -60,6 +60,8 @@ interface Detail {
   /** Query of the sign-in that helps. */
   signIn?: Record<string, string>;
   returnTo?: string;
+  /** Another status than the code's own. */
+  status?: number;
 }
 
 /** Why a request was refused: `code` is the one of contract §13. */
@@ -68,7 +70,7 @@ export class SignInRefused extends Error {
   constructor(readonly code: RefusalCode, readonly detail: Detail = {}) {
     super(`refused: ${code}`);
     this.name = "SignInRefused";
-    this.status = code in ERRORS ? ERRORS[code as ErrorCode][0] : OTHER_ERRORS[code as keyof typeof OTHER_ERRORS];
+    this.status = detail.status ?? (code in ERRORS ? ERRORS[code as ErrorCode][0] : OTHER_ERRORS[code as keyof typeof OTHER_ERRORS]);
   }
 }
 
@@ -214,7 +216,7 @@ export class Core {
     const link = (to: string, label: string) => `<a href="${escapeHtml(to)}">${label}</a>`;
     const links = [link(page.chooseOrganisationUrl, "Choose another organisation"), link(page.signInUrl, "Sign in again")];
     if (code === "no_organisation" && page.portalUrl) links.push(link(page.portalUrl, "Open the portal"));
-    const out = own ? new Response(own.body, { status, headers: own.headers }) : new Response(
+    const out = own ? new Response(own.body, { status: own.status === 200 ? status : own.status, headers: own.headers }) : new Response(
       `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">`
       + `<title>Sign-in</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}`
       + `a{margin-right:1rem}</style><p>${escapeHtml(message)}</p><p>${links.join(" ")}</p></html>`,
@@ -380,14 +382,22 @@ export class Core {
     try {
       const principal = await this.verified(tokens.at);
       if (!principal) return await ended();
+      if (await this.gone(c)) return { outcome: "signed_out" };
       await this.keep(c.rt, { contents });
       return { contents, principal };
     } catch (err) {
       if (!(err instanceof Unavailable)) throw err;
       this.realm.log(err.message);
+      if (await this.gone(c)) return { outcome: "signed_out" };
       await this.keep(c.rt, { contents });
       return { contents };
     }
+  }
+
+  /** Whether a back-channel logout, which takes no lock, deleted the stored session while it was refreshed. */
+  private async gone(c: Contents): Promise<boolean> {
+    const { store } = this.settings;
+    return store !== undefined && !(await this.stored(store.get(c.id)));
   }
 
   private signedOut(ctx: Context, signIn: Record<string, string> = {}): SignInRefused {
@@ -649,22 +659,23 @@ export class Core {
     return { v: 1, id: b64url(random(16)), iat, end: iat + SESSION_SECONDS, exp, at, rt, rexp, sid };
   }
 
-  /** The fields of a small form. */
+  /** The fields of a small form sent as application/x-www-form-urlencoded; every other body has none. */
   private async form(request: Request): Promise<(name: string) => string> {
-    const chunks: Uint8Array<ArrayBuffer>[] = [];
-    let size = 0;
+    const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    if (type !== "application/x-www-form-urlencoded") return () => "";
+    const decoder = new TextDecoder();
+    let [read, size] = ["", 0];
     try {
       for await (const chunk of request.body ?? []) {
         size += chunk.byteLength;
         if (size > MAX_FORM_BYTES) return () => "";
-        chunks.push(chunk);
+        read += decoder.decode(chunk, { stream: true });
       }
-      const type = request.headers.get("content-type") ?? "";
-      const form = await new Response(new Blob(chunks), { headers: { "content-type": type } }).formData();
-      return (name) => str(form.get(name));
     } catch {
-      return () => ""; // not a form, or cut off
+      return () => ""; // cut off
     }
+    const form = new URLSearchParams(read);
+    return (name) => form.get(name) ?? "";
   }
 
   private done(ctx: Context, to: string, body: unknown): Response {
@@ -732,9 +743,11 @@ export class Core {
       try {
         const { contents: c, ended } = store ? { contents: await this.load(ctx), ended: undefined } : await this.newest(held);
         if (c && ended !== "signed_out") {
-          if (signOut === "app") await this.realm.post("revocation_endpoint", { token: c.rt, token_type_hint: "refresh_token" });
-          else {
-            const { status } = await this.realm.post("end_session_endpoint", { refresh_token: c.rt });
+          if (signOut === "app") {
+            if (!ended) await this.realm.post("revocation_endpoint", { token: c.rt, token_type_hint: "refresh_token" });
+          } else {
+            // a spent token ends nothing: another process holds the one that would
+            const { status } = ended ? { status: null } : await this.realm.post("end_session_endpoint", { refresh_token: c.rt });
             if (status === null || status < 200 || status > 299) {
               // the browser ends the session there itself; without discovery, at Keycloak's own address
               const at = new URL(await this.realm.forBrowser("end_session_endpoint").catch(() => `${issuer}/protocol/openid-connect/logout`));
@@ -786,7 +799,8 @@ export class Core {
       items = ((await r.json()) as { items: typeof items }).items;
       if (!Array.isArray(items)) throw new Error("no items");
     } catch (err) {
-      throw new Unavailable(`cannot read the person's organisations: ${(err as Error).message}`);
+      this.realm.log(`cannot read the person's organisations: ${(err as Error).message}`);
+      throw new SignInRefused("unavailable");
     }
     return items.map((o) => ({
       id: str(o["id"]), slug: str(o["slug"]), name: str(o["name"]), selectable: o["selectable"] === true,
@@ -805,7 +819,7 @@ export class Core {
       if (err instanceof KeysUnavailable) throw new Unavailable(err.message);
       if (!(err instanceof InvalidToken)) throw err;
       this.realm.log(`back-channel logout refused: ${err.message}`);
-      throw new SignInRefused("invalid_request");
+      throw new SignInRefused("invalid_token", { status: 400 });
     }
     await this.stored(store.deleteBySid(sid));
     return new Response(null, { status: 200 });

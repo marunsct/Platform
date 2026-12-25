@@ -36,7 +36,7 @@ export class Session {
     return this.#token;
   }
 
-  /** The person's organisations; needs `maturaUrl`. */
+  /** The person's organisations; needs `maturaUrl`. Throws `SignInRefused` (503) when maturad does not answer. */
   organisations(): Promise<Organisation[]> {
     return this.#organisations(this.#token, this.principal.tenantId);
   }

@@ -34,7 +34,6 @@ export const OTHER_ERRORS = {
   permissions_not_expanded: 500,
   method_not_allowed: 405,
   not_found: 404,
-  invalid_request: 400,
 } as const;
 
 /** Every code of the `Matura-Error` header and of `{"error": …}`. */
