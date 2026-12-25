@@ -1046,6 +1046,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
+  app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
   and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from

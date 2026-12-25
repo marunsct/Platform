@@ -47,6 +47,7 @@ var operatorTokenRoutes = map[string]string{
 	"GET /v1/tenants/{tid}/placements":                                   "tenants:read",
 	"GET /v1/tenants/{tid}/bindings":                                     "tenants:read",
 	"GET /v1/tenants/{tid}/entitlements":                                 "tenants:read",
+	"GET /v1/tenants/{tid}/usage":                                        "tenants:read",
 	"GET /v1/tenants/{tid}/security-policy":                              "tenants:read",
 	"POST /admin/v1/tenants/{tid}":                                       "tenants:write", // :suspend, :resume, :restore
 	"DELETE /admin/v1/tenants/{tid}":                                     "tenants:write",

@@ -272,7 +272,7 @@ operator roles for people later.
 | Area | Endpoints |
 |---|---|
 | Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
-| Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
+| Entitlements | `GET /v1/tenants/{tid}/entitlements`, `…/usage` (§22.2); operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `GET/PATCH …/{wid}` (archive by status) |
 | Members | `GET/POST /v1/tenants/{tid}/members`, `GET/PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
@@ -509,7 +509,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
   they offer revoking tokens only, since their organisation manages them (§20).
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
+  entitlements, usage, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
   owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
   name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
   Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
@@ -583,7 +583,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `tenant-suspended` on every tenant route, and members of a tenant pending deletion 403 `tenant-pending-deletion`
   except `GET /v1/tenants/{tid}`, `DELETE` and `:restore`. A `deleting` or `deleted` tenant is 404 to members.
 - **Operators inside tenants.** Operators keep operator scope on the tenant record (`GET/PATCH/DELETE
-  /v1/tenants/{tid}`, `:restore`), its placements, its entitlements and its security policy (to lift an IP
+  /v1/tenants/{tid}`, `:restore`), its placements, its entitlements, its usage and its security policy (to lift an IP
   allow-list that locked the tenant out). Every other tenant route (members,
   workspaces, apps, grants, invitations, support access) needs active support access (403
   `support-access-required`), runs in the tenant's own scope (not operator scope) and is read-only (403
@@ -3566,6 +3566,9 @@ limited or used meter's current period under `usage.meters`.
   `usage_event_occurred`, migration 0062). With a billing provider configured only events at or before its export
   cursor go; events in a dead letter stay. `day` counters older than the retention go as well; `month` and `total`
   counters stay. After the retention an event id is forgotten, so a reused id is new usage.
+- **History** — `GET /v1/tenants/{tid}/usage?months=` (1 to 24, default 12; members and operators) answers the counters
+  by calendar month in UTC, `day` counters added up, `total` counters under `totals`. `day` counters of a month that
+  began longer ago than the retention are left out, since some of its days may be gone.
 - **SDK** — `GET /v1/apps/{app}/tenants/{tid}/entitlements` gives the tenant's features and the app's meters
   (`ETag`: the tenant's version). The Go SDK's `EntitlementCache` keeps it for 30 s and serves a stale copy when
   maturad is down. `ConsumeQuota` and `RecordUsage` wrap the calls.

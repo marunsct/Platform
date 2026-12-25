@@ -679,7 +679,7 @@ earlier end. (The API: `POST /admin/v1/operator-tokens`.) The scopes:
 | `evidence:write` | `POST /admin/v1/evidence` (`scripts/backup.sh --report`), any kind but `app-conformance` |
 | `app-conformance:<app slug>` | `POST /admin/v1/evidence` of kind `app-conformance` for that app only (the conformance kit's `--report-to`); one scope per app |
 | `readiness:read` | `GET /admin/v1/readiness` (`matura check`), `GET /admin/v1/evidence`, `GET /admin/v1/stats` |
-| `tenants:read` | the organisation list and plans, and an organisation's record, placements, bindings, entitlements, security policy, owner invitation and sign-up link counts |
+| `tenants:read` | the organisation list and plans, and an organisation's record, placements, bindings, entitlements, usage, security policy, owner invitation and sign-up link counts |
 | `tenants:write` | suspending, resuming, restoring and deleting organisations; plans; an organisation's name and security policy; disconnecting its own portal |
 | `service-instances:write` | database servers and service instances, assigning them to organisations, and an operator's word that an app's data is gone (`:data-deleted`, without overriding a hold) |
 | `data:read`, `data:write` | an app's data map, its runs and isolation checks: reading them, and asking for a plan, a check or an isolation check |
@@ -823,7 +823,7 @@ normalising them. Check from an address outside the list that `curl -i https://i
 What this does **not** cover:
 
 - Operators also act through tenant routes under `/v1/tenants` (creating a tenant, renaming and deleting one, its
-  entitlements, placements and security policy), which every member's portal uses too; they stay reachable.
+  entitlements, usage, placements and security policy), which every member's portal uses too; they stay reachable.
 - `/portal/operator` is a page of the single-page portal: blocking it stops the address being opened, not the portal's
   own navigation. The protection is that every call those pages make to `/admin/v1` is refused.
 - Keycloak's administration (`/admin` and the realm `master`) is separate; the chart's ingress

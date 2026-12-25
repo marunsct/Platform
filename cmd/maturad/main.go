@@ -311,6 +311,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	api.AllowHTTPIdentityProviders = cfg.Env == "development"
 	server.SetDeletionGrace(cfg.DeleteGrace)
 	server.SetTenantSignup(cfg.TenantSignup)
+	server.SetUsageRetention(cfg.UsageRetention)
 	server.SetSelfSignup(api.SelfSignup{On: cfg.SelfSignup, MaxUses: cfg.SignupLinkMaxUses,
 		MembersCreateTenants: cfg.SignupMembersCreateTenants, UnverifiedAllowed: cfg.SignupUnverified,
 		DiscoveryURL: realmDiscoveryURL(cfg)})

@@ -234,7 +234,7 @@
       "can": [
         "owners and admins change the security policy: require a second factor, longest sign-in and idle time, email domains that may be invited",
         "only owners change the IP allow-list and require single sign-on",
-        "see the plan and usage against its limits",
+        "see the plan and usage against its limits, and what was used in earlier months",
         "owners delete the organisation by typing its name, and restore it while it is pending deletion",
         "owners choose whether operators need approval for support access, and approve, deny or revoke requests; admins see them"
       ],
