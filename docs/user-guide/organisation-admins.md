@@ -449,9 +449,10 @@ These are sign-ins for programs, not people.
 3. Copy the **Client secret** now. It is shown once. **Get a token** has the whole request that gets the agent's token,
    ready to copy; it contains the secret.
 
-**App access** gives roles to people only. A later role, or one for a single workspace, goes
-[through the API](../guide/agents.md#1-create-an-agent). **Rotate** makes a new secret (the old one stops at once) and
-shows the request again. **Deactivate** stops it. More: [agents guide](../guide/agents.md).
+**Change roles** gives it another role in an app, or none, from its next token. Roles for one workspace are shown there
+and stay as they are. If a part cannot be saved, the dialog says which and what was saved. **Rotate** makes a new secret
+(the old one stops at once) and shows the request again. **Deactivate** stops it. More:
+[agents guide](../guide/agents.md).
 
 ## How to read and export the audit log
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The parts of the Agents page's dialogs about apps: the roles a new agent starts with, and the request that gets its
-// token. Not loaded on demand: the secret is shown once, and nothing beside it may depend on a further download.
+// The parts of the Agents page's dialogs about apps: a role per app, and the request that gets an agent's token. Not loaded on demand: the secret is shown once, and nothing beside it may depend on a further download.
 import { useId, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -16,11 +15,14 @@ import { COPY_FAILED } from "../../ui/Copy";
 /** The chosen role by app; "" and absent are "No role". */
 export type RoleChoice = Record<string, string>;
 
+/** The choice that keeps several roles held in one app. No role can have this name. */
+export const AS_HELD = "*";
+
 /** What of the choice can be sent: a role of an app that is enabled here now. */
 export const chosenGrants = (apps: EnabledApp[], choice: RoleChoice) =>
   apps.flatMap((a) => (a.roles.some((r) => r.name === choice[a.slug]) ? [{ app: a.slug, role: choice[a.slug]! }] : []));
 
-export function RolesPart({ tid, apps, pending, error, value, onChange }: { tid: string; apps: EnabledApp[]; pending: boolean; error: Error | null; value: RoleChoice; onChange: (value: RoleChoice) => void }) {
+export function RolesPart({ tid, apps, pending, error, value, onChange, held = {}, notes = {} }: { tid: string; apps: EnabledApp[]; pending: boolean; error: Error | null; value: RoleChoice; onChange: (value: RoleChoice) => void; /** By app: the roles held now. */ held?: Record<string, string[]>; /** By app: a line under its role. */ notes?: Record<string, string> }) {
   return (
     <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="mb-2 text-small font-medium text-fg">Roles</legend>
@@ -29,7 +31,7 @@ export function RolesPart({ tid, apps, pending, error, value, onChange }: { tid:
       ) : apps.length ? (
         <>
           {apps.map((a) => (
-            <RoleRow key={a.slug} app={a} value={value[a.slug] ?? ""} onChange={(role) => onChange({ ...value, [a.slug]: role })} />
+            <RoleRow key={a.slug} app={a} value={value[a.slug] ?? ""} held={held[a.slug] ?? []} note={notes[a.slug]} onChange={(role) => onChange({ ...value, [a.slug]: role })} />
           ))}
           {apps.some((a) => (a.manifest?.tenancy as { workspace_scoped?: boolean } | undefined)?.workspace_scoped) ? (
             <p className="text-small text-fg-muted">A role chosen here applies in the whole organisation. A role in one workspace only is given through the API.</p>
@@ -50,18 +52,21 @@ export function RolesPart({ tid, apps, pending, error, value, onChange }: { tid:
   );
 }
 
-function RoleRow({ app, value, onChange }: { app: EnabledApp; value: string; onChange: (role: string) => void }) {
+function RoleRow({ app, value, held, note, onChange }: { app: EnabledApp; value: string; held: string[]; note?: string; onChange: (role: string) => void }) {
   const hint = useId();
-  const role = app.roles.find((r) => r.name === value);
-  const full = role !== undefined && fullAccess(app, role);
+  const chosen = value === AS_HELD ? held : [value];
+  const full = app.roles.some((r) => chosen.includes(r.name) && fullAccess(app, r));
+  // a role it holds is offered though the app's roles are not read yet, or no longer name it
+  const names = [...new Set([...app.roles.map((r) => r.name), ...held])];
   return (
     <div className="grid grid-cols-[1fr_1.3fr] items-center gap-x-3 gap-y-1">
       <span className="min-w-0 text-body break-words text-fg-muted">{app.name}</span>
       <Select aria-label={`Role in ${app.name}`} aria-describedby={full ? hint : undefined} value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">No role</option>
-        {app.roles.map((r) => (
-          <option key={r.name} value={r.name}>
-            {r.name}
+        {held.length > 1 ? <option value={AS_HELD}>{`${held.slice(0, -1).join(", ")} and ${held.at(-1)}`}</option> : null}
+        {names.map((name) => (
+          <option key={name} value={name}>
+            {name}
           </option>
         ))}
       </Select>
@@ -70,6 +75,7 @@ function RoleRow({ app, value, onChange }: { app: EnabledApp; value: string; onC
           holds every permission
         </p>
       ) : null}
+      {note ? <p className="col-span-2 text-small text-fg-muted">{note}</p> : null}
     </div>
   );
 }
@@ -81,44 +87,32 @@ const form = (v: string) => encodeURIComponent(v).replace(/[!'()*~]/g, (c) => `%
 export function TokenPart({ tid, agent }: { tid: string; agent: AgentWithSecret }) {
   const { ep } = useApp();
   const tenantApps = useQuery(queries.tenantApps(ep, tid));
-  const apps = useQuery(queries.apps(ep));
   if (!agent.token_endpoint) return null;
   const held = (agent.grants ?? []).filter((g) => g.status === "active");
   // no token is issued for an app that is not enabled; when the list cannot be read, any app it has a role in
   const usable = held.filter((g) => !tenantApps.data || tenantApps.data.some((a) => a.app === g.app && a.status === "enabled"));
   // a role for the whole organisation first: one for a workspace counts only there
   const grant = usable.find((g) => !g.workspace_id) ?? usable[0];
-  // maturad finds the app by its client id, which only operators are told. With roles in one app none need be named;
-  // with more, the slug stands in for it, as it does for every app whose manifest names no client id
-  const known = apps.data?.find((a) => a.slug === grant?.app)?.client_id;
-  const named = known || (new Set(held.map((g) => g.app)).size > 1 ? grant?.app : undefined);
   return (
     <section aria-label="Get a token" className="flex min-w-0 flex-col gap-2">
       <h3 className="text-small font-medium text-fg">Get a token</h3>
-      {held.length && (tenantApps.isPending || apps.isPending) ? (
+      {held.length && tenantApps.isPending ? (
         <LoadingRows rows={1} />
       ) : grant ? (
-        <>
-          <Request
-            value={[
-              `curl -s ${agent.token_endpoint}`,
-              "-d grant_type=client_credentials",
-              `-d client_id=${form(agent.client_id)}`,
-              `-d client_secret=${form(agent.client_secret)}`,
-              ...(named ? [`-d matura_app=${form(named)}`] : []),
-            ].join(" \\\n  ")}
-          />
-          {named && !known ? (
-            <p className="text-small text-fg-muted">
-              <code className="font-mono">matura_app</code> names the app the token is for. If the answer is <code className="font-mono">unknown_audience</code>, ask the app's maker for its client ID and use that.
-            </p>
-          ) : null}
-        </>
+        <Request
+          value={[
+            `curl -s ${agent.token_endpoint}`,
+            "-d grant_type=client_credentials",
+            `-d client_id=${form(agent.client_id)}`,
+            `-d client_secret=${form(agent.client_secret)}`,
+            `-d matura_app=${form(grant.app)}`,
+          ].join(" \\\n  ")}
+        />
       ) : (
         <p className="text-small text-fg-muted">
           {held.length
             ? "Its roles are in apps that are not enabled here, so it gets no token. Enable one under App access first."
-            : "It has no role yet, so a token would open nothing. Give it a role through the API, or delete it and create it again with one."}
+            : "It has no role yet, so a token would open nothing. Give it one with Change roles."}
         </p>
       )}
     </section>
