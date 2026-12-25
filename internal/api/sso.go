@@ -573,8 +573,8 @@ func checkIdPURL(field, raw string) (string, error) {
 	return u.String(), nil
 }
 
-// idpServerURLs are the settings of an imported identity provider that Keycloak itself calls, or would with single
-// logout between servers.
+// idpServerURLs are the settings of an imported identity provider that Keycloak itself calls. (With single logout between
+// servers, singleLogoutServiceUrl would be one more.)
 var idpServerURLs = []string{"tokenUrl", "jwksUrl", "userInfoUrl", "logoutUrl", "tokenIntrospectionUrl",
 	"artifactResolutionServiceUrl", "metadataDescriptorUrl"}
 
