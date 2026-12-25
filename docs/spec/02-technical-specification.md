@@ -2308,6 +2308,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_ASSISTANT` | `off` removes the in-product assistant; unset: the operator's page decides (§24) |
 | `MATURA_ASSISTANT_RATE_USER`, `_MAX_TOOL_CALLS`, `_TURN_TIMEOUT`, `_MAX_OUTPUT_TOKENS`, `_MAX_INPUT_TOKENS`, `_MAX_TURNS`, `_TENANT_SHARE`, `_DAILY_TOKEN_BUDGET`, `_RETENTION_DAYS` | the assistant's limits: [values and defaults](../guide/kubernetes.md#the-in-product-assistant) |
 | `MATURA_ASSISTANT_FAKE_SCRIPT` | development only: a file with the replies of the `fake` model |
+| `MATURA_DEV_SEED` | the quick start only: a file with the people, organisation and apps an empty installation starts with. maturad refuses to start with it unless `MATURA_ENV=development`, `MATURA_AUTH=oidc`, and `MATURA_PUBLIC_URL` and `MATURA_ISSUER` are on localhost; it does nothing where maturad or the realm holds anything (§10.1) |
 
 ### 10.1 Migrations
 
@@ -2338,6 +2339,11 @@ Keycloak clients, platform-managed logins on data servers and the permission mir
 **Operators.** `maturad operator add <email>` makes an account an operator, creating it with a one-time password or, with
 `--mail`, a link to set one; `maturad operator remove <email>` takes the role away. Both write to the installation's
 audit log. They need maturad's own settings: no request can make an operator.
+
+**Quick start.** With `MATURA_DEV_SEED` maturad fills an empty installation in the background, once Keycloak answers
+(it waits up to three minutes): accounts with the passwords of the file, one organisation, and its apps, enabled. It
+records `installation.seeded`. Empty means no organisation, person or app in the database and no account in the realm;
+one replica looks and seeds, under an advisory lock.
 
 One migration of a database runs at a time (an advisory lock, asked for every second). Each file runs in a transaction
 with `lock_timeout` set to `MATURA_MIGRATE_LOCK_TIMEOUT`, because every new statement on a table queues behind a

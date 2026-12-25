@@ -34,6 +34,7 @@ describe("a sentence for an audit event", () => {
     ["Ana Ito was refused a request (ip not allowed).", "authz.denied", { data: { reason: "ip-not-allowed" } }],
     ["olu@host.example was made an operator from the command line.", "operator.added", { tenant_id: null, actor: { kind: "system", id: null, email: "" }, target: `users/${BEN}`, data: { email: "olu@host.example", by: "maturad operator" } }],
     ["olu@host.example was removed as an operator from the command line.", "operator.removed", { tenant_id: null, actor: { kind: "system", id: null, email: "" }, target: `users/${BEN}`, data: { email: "olu@host.example", by: "maturad operator" } }],
+    ["Matura set up the quick start: sample people, an organisation and an app.", "installation.seeded", { tenant_id: null, actor: { kind: "system", id: null, email: "" }, target: "installation", data: { apps: ["notes"], operators: ["olga@quickstart.test"], organisation: "acme", people: ["olga@quickstart.test"] } }],
     ["Ana Ito recorded evidence: restore test.", "evidence.restore-test", { data: { kind: "restore-test" } }],
   ])("%s", (want, action, more) => {
     expect(say(action, more)).toBe(want);

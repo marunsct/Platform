@@ -325,6 +325,7 @@
   ],
   "operator.added": "{email} was made an operator from the command line.",
   "operator.removed": "{email} was removed as an operator from the command line.",
+  "installation.seeded": "Matura set up the quick start: sample people, an organisation and an app.",
   "operator_token.created": "{actor} made the operator token {name}.",
   "operator_token.revoked": "{actor} revoked the operator token {name}.",
   "operator_token.used_first": "The operator token {name} was used for the first time.",

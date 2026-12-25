@@ -29,28 +29,38 @@ never phones home: everything is open source and stays on your infrastructure.
 
 ## Try it on your machine
 
-**For development only**: sign-in is simulated and every password and key is public.
-
-**With Docker** (Git and Docker with Compose; the first build takes some minutes). Ports 6001 to 6004 are published on
-this computer only.
+**For development only.** You need Git, `make` and Docker with Compose; the first build takes some minutes.
 
 ```sh
 git clone https://github.com/marunsct/Platform matura && cd matura
-docker compose -f deploy/compose/compose.yaml up --build          # or: make up
+make quickstart
 ```
 
-| Address | Service |
-|---|---|
-| http://localhost:6001 | maturad; the portal is at `/portal/` |
-| http://localhost:6002 | Keycloak (admin / admin, realm `matura`) |
-| http://localhost:6003 | Mailpit: every email Matura sends |
-| http://localhost:6004 | OpenFGA |
+| Open | Sign in as | Password |
+|---|---|---|
+| http://localhost:6001/portal/ the portal, as operator | `olga@quickstart.test` | `quickstart-olga-1` |
+| http://localhost:6001/portal/ the portal, as owner of Acme | `ana@quickstart.test` | `quickstart-ana-1` |
+| http://localhost:6010 the sample app Notes, as a member | `ben@quickstart.test` | `quickstart-ben-1` |
+| http://localhost:6003 every email Matura sends | | |
+
+These passwords are public. The quick start listens on this computer only. Never put it on a network.
+
+**What to try**, each person in a private window: as Ben, sign in to Notes; as Ana, invite someone and read the mail at
+:6003; as Olga, look at the installation. The app's code: [examples/fastapi](examples/fastapi/README.md). Next:
+[more to try, and other ports](docs/user-guide/getting-started.md), then [connect an app](docs/user-guide/developers.md).
+`make quickstart-down` stops it and deletes its data.
+
+### For API tests, without passwords
+
+Here sign-in is simulated: maturad believes the headers that say who you are.
+
+**With Docker**: `make up` starts maturad on port 6001, Keycloak on 6002 (admin / admin, realm `matura`), Mailpit on
+6003 and OpenFGA on 6004, on this computer only; `make down` stops them.
 
 **Without Docker** (Git, the Go version in `go.mod`, PostgreSQL 16): maturad and the portal alone, without Keycloak,
 email and OpenFGA. In bash or zsh:
 
 ```sh
-git clone https://github.com/marunsct/Platform matura && cd matura
 export MATURA_TEST_PGPORT=55432                                    # a PostgreSQL of its own, in /tmp/matura-test-pg
 eval "$(scripts/test-postgres.sh)"
 psql "$MATURA_TEST_DATABASE_URL" -f deploy/compose/init-db.sql     # the first time only: the roles and the database
@@ -64,8 +74,7 @@ export MATURA_KEK=bWF0dXJhLWRldmVsb3BtZW50LW9ubHkta2V5LTAwMDE=     # public: for
 go run ./cmd/maturad                                               # migrates the database, then serves
 ```
 
-**Then, in a second terminal** (bash or zsh), wait until maturad is ready, register an app, create an organisation and
-enable the app for it. The headers say who you are.
+**Then, in a second terminal**, register an app, create an organisation and enable the app for it.
 
 ```sh
 M=http://localhost:6001
@@ -87,17 +96,11 @@ ACME=$(curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme
 curl -sX PUT "$M/v1/tenants/$ACME/apps/notes" "${ME[@]}"
 ```
 
-**Sign in.** Open http://localhost:6001/portal/. The form **Sign in as a test user** is filled in with the person of
-the commands above: user id `0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11`, email `ana@acme.test`. Click **Continue**. You
-should see the overview of Acme, with you as its owner and Notes under **Your apps**. Tick **Installation operator** to see the operator's pages too.
+**Sign in** at http://localhost:6001/portal/: the form **Sign in as a test user** is filled in with the person of the
+commands above. Click **Continue**. You should see the overview of Acme, with you as its owner. Tick **Installation
+operator** to see the operator's pages too.
 
-**Next.** [Sign in for real](docs/user-guide/getting-started.md), with passwords and a second factor through Keycloak
-(`MATURA_COMPOSE_AUTH=oidc`; needs Docker), then [connect an app](docs/user-guide/developers.md). From a script or
-pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app) registers an app
-from a file. A stack started for real sign-in does not start maturad again unless the choice is given.
-
-**Stop it.** `docker compose -f deploy/compose/compose.yaml down`; add `-v` to delete the data. Without Docker: Ctrl-C,
-then `scripts/test-postgres.sh stop`; delete `/tmp/matura-test-pg` to delete the data.
+**Without Docker, stop it** with Ctrl-C and `scripts/test-postgres.sh stop`; its data is in `/tmp/matura-test-pg`.
 
 ## Install it for real
 

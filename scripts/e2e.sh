@@ -5,6 +5,7 @@
 #   scripts/e2e.sh portal [playwright arguments…]   only the portal's browser tests
 #   scripts/e2e.sh scripts               only the onboarding, identity and Python SDK scripts
 #   scripts/e2e.sh jobs                only the sample FastAPI and Celery app on the Valkey profile
+#   scripts/e2e.sh quickstart            only the quick start (make quickstart), as a stack of its own; not in "everything"
 #   scripts/e2e.sh conformance           only matura-conformance against the Python SDK sample app (no stack)
 # Needs Docker with Compose, Node 24, uv, curl; Linux (the conformance checker built in Docker runs on this machine).
 #
@@ -12,7 +13,7 @@
 #                   identity providers +5 (OpenID Connect) and +6 (SAML), the sample app +7 (browser tests) and +8
 #                   (conformance), the conformance issuer +9, the sample FastAPI and Celery app +10, conformance's Valkey
 #                   +11 and the address the checker gives its sample as that instance +12
-#   E2E_PROJECT     Compose project name, default matura-e2e. Its containers and VOLUMES are removed before and after.
+#   E2E_PROJECT     Compose project name, default matura-e2e (quickstart: matura-e2e-quickstart). Its containers and VOLUMES are removed before and after.
 #   E2E_KEEP=1      leave the stack running afterwards (and reuse its data on the next run)
 #   E2E_INSTALL_DEPS=1  also install the browser's system packages (CI; needs root)
 set -euo pipefail
@@ -21,11 +22,13 @@ cd "$root"
 
 what=${1:-all}
 [ $# -eq 0 ] || shift
-case $what in all | portal | scripts | jobs | conformance) ;; *)
-  echo "usage: $0 [all|portal|scripts|jobs|conformance]" >&2; exit 2 ;; esac
+case $what in all | portal | scripts | jobs | conformance | quickstart) ;; *)
+  echo "usage: $0 [all|portal|scripts|jobs|conformance|quickstart]" >&2; exit 2 ;; esac
 
-project=${E2E_PROJECT:-matura-e2e}
+overlay=e2e/compose.yaml project=${E2E_PROJECT:-matura-e2e}
+[ "$what" != quickstart ] || overlay=deploy/compose/quickstart.yaml project=${E2E_PROJECT:-matura-e2e-quickstart}
 [ "$project" != matura ] || { echo "E2E_PROJECT=matura is the development stack; this script deletes its volumes" >&2; exit 2; }
+[ "$project" != matura-quickstart ] || { echo "E2E_PROJECT=matura-quickstart is make quickstart's; this script deletes its volumes" >&2; exit 2; }
 base=${E2E_PORT_BASE:-27000}
 export MATURA_COMPOSE_PORT=$((base + 1)) MATURA_COMPOSE_KEYCLOAK_PORT=$((base + 2))
 export MATURA_COMPOSE_MAILPIT_PORT=$((base + 3)) MATURA_COMPOSE_OPENFGA_PORT=$((base + 4))
@@ -42,9 +45,10 @@ export MATURA_E2E_JOBS=http://localhost:$MATURA_E2E_JOBS_PORT
 export MATURA_E2E_PSQL="docker exec -i $project-postgres-1 psql -U postgres -d matura"
 export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$root/e2e/.browsers}
 
-compose() { docker compose -p "$project" -f deploy/compose/compose.yaml -f e2e/compose.yaml "$@"; }
+compose() { docker compose -p "$project" -f deploy/compose/compose.yaml -f "$overlay" "$@"; }
 # the services of the Compose profiles: Valkey and the sample app that uses it
 profiles=(--profile valkey --profile jobs)
+[ "$what" != quickstart ] || profiles=(--profile valkey)
 remove_stack() { compose "${profiles[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
 step() { printf '\n== %s\n' "$*"; }
 # wait_for <url>: up to three minutes
@@ -127,7 +131,30 @@ if [ "$what" != conformance ]; then
   fi
   step "stack ($project, maturad on $MATURA_E2E_MATURAD)"
   [ -n "${E2E_KEEP:-}" ] || remove_stack
-  if [ "$what" = jobs ]; then start_stack dev; else start_stack oidc; fi
+  case $what in jobs) start_stack dev ;; quickstart) ;; *) start_stack oidc ;; esac
+fi
+
+if [ "$what" = quickstart ]; then
+  # as make quickstart starts it, with other ports: the seed file names the sample app's
+  export MATURA_QUICKSTART_APP_PORT=$((base + 7)) MATURA_QUICKSTART_SEED=$root/e2e/.cache/quickstart-seed.json
+  mkdir -p e2e/.cache
+  sed "s|http://localhost:6010/|http://localhost:$MATURA_QUICKSTART_APP_PORT/|g" deploy/compose/quickstart-seed.json \
+    >"$MATURA_QUICKSTART_SEED"
+  stack=1
+  compose up -d --build --quiet-pull --wait
+  step "the quick start's people sign in"
+  # results of its own: Playwright empties the folder it writes to
+  quickstart_tests() { (cd e2e && MATURA_E2E_QUICKSTART=1 npx playwright test --output test-results/quickstart "$@"); }
+  quickstart_tests
+  step "a restart leaves everything as it is"
+  compose restart maturad
+  for _ in $(seq 60); do
+    ! compose logs --no-color maturad | grep 'not seeding: this installation already has people' >/dev/null || break
+    sleep 1
+  done
+  compose logs --no-color maturad | grep 'not seeding: this installation already has people'
+  wait_for "$MATURA_E2E_MATURAD/healthz/ready"
+  quickstart_tests --grep operator
 fi
 
 if [ "$what" = all ] || [ "$what" = portal ]; then

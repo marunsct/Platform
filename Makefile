@@ -37,6 +37,30 @@ up:
 down:
 	docker compose -f deploy/compose/compose.yaml down
 
+# real sign-in, sample people and a sample app (deploy/compose/quickstart.yaml), beside a development stack and never
+# with its data; --env-file: a development stack's deploy/compose/.env changes nothing here
+QUICKSTART = docker compose --env-file /dev/null -p matura-quickstart -f deploy/compose/compose.yaml \
+	-f deploy/compose/quickstart.yaml
+
+.PHONY: quickstart quickstart-down
+quickstart:
+	@$(QUICKSTART) up --build -d --wait || { echo; \
+		echo "The quick start did not start. Its log: docker compose -p matura-quickstart logs maturad keycloak"; \
+		echo "A port in use? Give the quick start other ports: docs/user-guide/getting-started.md"; \
+		echo "To start afresh: make quickstart-down, then make quickstart"; exit 1; }
+	@portal="http://localhost:$${MATURA_COMPOSE_PORT:-6001}/portal/"; mail="http://localhost:$${MATURA_COMPOSE_MAILPIT_PORT:-6003}"; \
+	app="http://localhost:$${MATURA_QUICKSTART_APP_PORT:-6010}"; row='  %-34s %-34s %-21s %s\n'; echo; \
+	printf "$$row" Open "" "Sign in as" Password; \
+	printf "$$row" "$$portal" "the portal, as operator" olga@quickstart.test quickstart-olga-1; \
+	printf "$$row" "$$portal" "the portal, as owner of Acme" ana@quickstart.test quickstart-ana-1; \
+	printf "$$row" "$$app" "the sample app Notes, as a member" ben@quickstart.test quickstart-ben-1; \
+	printf "$$row" "$$mail" "every email Matura sends" "" ""; echo; \
+	echo "Use a private window for each person. These passwords are public: never put the quick start on a network."; \
+	echo "make quickstart-down stops it and deletes its data."
+
+quickstart-down:
+	$(QUICKSTART) down -v --remove-orphans
+
 # Keycloak extension (token mapper): Java 21 and Maven
 keycloak-ext:
 	cd keycloak/extensions && mvn -q -B package
