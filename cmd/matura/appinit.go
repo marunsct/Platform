@@ -99,7 +99,7 @@ func appInit(args []string, stdout, stderr io.Writer) int {
 	}
 	files := []newFile{{*out, firstManifest(*slug, *name, redirects, *confidential, filepath.Base(*out), !*noSchema)}}
 	if _, err := loadManifest("-", bytes.NewReader(files[0].content)); err != nil { // as maturad reads it
-		return fail(fmt.Errorf("Matura would refuse this manifest: %w", err))
+		return fail(fmt.Errorf("this manifest would be refused: %w", err))
 	}
 	if !*noSchema {
 		schema := newFile{filepath.Join(filepath.Dir(*out), schemaFile), docs.ManifestSchema}
