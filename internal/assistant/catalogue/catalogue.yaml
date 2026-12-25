@@ -55,6 +55,9 @@ operations:
   listMyConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   grantConsent: {class: never, note: "consenting to an agent acting for you is the person's own act on the consent screen"}
   withdrawMyConsent: {class: change, card: "Withdraw your consent for agent {id}", resolve: {id: agent}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  listMyAPIKeys: {class: read, doc: "guide/api-keys.md#make-a-key"}
+  createMyAPIKey: {class: handoff, page: /account, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "a credential of the person's own; shown once in the portal"}
+  revokeMyAPIKey: {class: sensitive, confirm: confirm, card: "Revoke your API key {id}", doc: "guide/api-keys.md#make-a-key"}
   joinBySignupLink: {class: never, note: "the joining person's own act, with the link"}
   listMyTenants: {class: read, doc: "user-guide/members.md#how-to-choose-or-switch-organisation"}
   listMySessions: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
@@ -166,6 +169,10 @@ operations:
     when:
       - {class: change, only: [name, description]}
     doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"
+  listAPIKeys: {class: read, doc: "guide/api-keys.md#what-an-organisation-decides"}
+  getAPIKeyOptions: {class: read, doc: "guide/api-keys.md#make-a-key"}
+  createAgentAPIKey: {class: handoff, page: /agents, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "shown once in the portal"}
+  revokeAPIKey: {class: sensitive, confirm: confirm, card: "Revoke the API key {id}", doc: "guide/api-keys.md#what-an-organisation-decides"}
   listAgentConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   withdrawAgentConsent: {class: change, card: "Withdraw {cid}'s consent for the agent {id}", resolve: {id: agent, cid: member}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   rotateAgentSecret:
@@ -382,6 +389,7 @@ operations:
   recordUsage: {class: never}
   consumeQuota: {class: never}
   getAppEntitlements: {class: never}
+  verifyAPIKey: {class: never}
   recordOversight: {class: never}
   getAppSnapshot: {class: never}
   listAppBindings: {class: never}

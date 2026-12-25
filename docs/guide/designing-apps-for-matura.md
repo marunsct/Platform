@@ -891,8 +891,8 @@ token the page sends it.
 
 - Jobs carry `tenant_id` in their payload and open a tenant session before touching data; a job without a tenant is
   an operator job and must say so.
-- Public APIs of your app accept Matura tokens (users or service accounts); don't issue your own API keys. Service
-  Owners and admins create service accounts in the portal (**Agents**); API keys are not built yet.
+- Public APIs of your app accept Matura tokens (users or service accounts) and Matura's [API keys](api-keys.md); don't
+  issue your own. Owners and admins create service accounts in the portal (**Agents**).
 - AI agents acting for a user get their own identity and scoped, revocable tokens (TS15); design tool calls so the
   agent's token, not the user's, reaches your API.
 

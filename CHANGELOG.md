@@ -23,6 +23,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   export](docs/guide/billing.md#bill-usage-from-before) for earlier usage. **Migrations 0115 and 0116** break nothing;
   with Stripe and event ids over 50 characters read the
   [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
+- **Migration 0117** (API keys: a new table, two columns on `security_policy`) breaks nothing. **API keys are allowed in
+  every organisation** until an owner or admin turns them off ([upgrade guide](docs/guide/upgrade.md#api-keys-migration-0117)).
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
@@ -1040,6 +1042,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **API keys for scripts.** A person makes a key for one app under **My account**, an owner or admin one for a service
+  account under **Agents**: with permissions they choose, never more than its holder has at that moment, for 90 days or up
+  to 365. An organisation may forbid keys or shorten their life. The three SDKs verify them (`ApiKeys`, `apiKeys`,
+  `NewAPIKeys`), and routes of the sign-in kits that take bearer tokens take keys too once `MATURA_URL` and
+  `MATURA_APP_SECRET` are set ([guide](docs/guide/api-keys.md)).
 - **Matura on one small server.** `scripts/matura-compose` runs a production Compose file with TLS and passwords of its own:
   `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner

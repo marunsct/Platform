@@ -299,6 +299,7 @@ operator roles for people later.
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
 | Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight` (§20) |
+| API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
 | Keys | `GET /v1/tenants/{tid}/keys`, `POST …/keys:rotate`, `PUT/DELETE …/keys/provider`; operators: `GET /admin/v1/keys`, `POST /admin/v1/keys:rewrap` (§9) |

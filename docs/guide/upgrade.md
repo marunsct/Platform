@@ -19,7 +19,7 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two replicas each: the two-step path refused none of 180 password grants; one plain `helm upgrade` 22 of 121, `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
-| Migrations 0100 to 0116 | Applied to new databases by every test run. On a large database: **untested** and not timed |
+| Migrations 0100 to 0117 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
 | The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
 | `deploy/test-backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16, and in CI |
@@ -1166,6 +1166,15 @@ beforehand as for [0114](#invitations-by-address-and-whole-installation-reads-mi
 - **Do not change the provider or rewind while an earlier version runs**: it does not mark what it sends.
 - **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start, for less than a
   day: such ids get another form, and versions taking turns could bill an unfinished batch twice.
+
+## API keys: migration 0117
+
+One new table, `api_key`, and two columns with constant defaults on `security_policy` (`api_keys`, `api_key_max_days`).
+The lock is brief. An earlier build of 1.0 keeps working beside them, and rolling back needs no restore; while it serves,
+API keys are not verified (apps answer 503).
+
+**[API keys](api-keys.md) are allowed in every organisation after the upgrade**, for 365 days at most. An owner or admin
+who wants none turns them off under **Settings → Security policy**. Apps take keys only once they are set up for it.
 
 ## From a pre-1.0 build to 1.0
 
