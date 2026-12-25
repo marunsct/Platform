@@ -95,6 +95,7 @@ tail -n 5 "$work/first.log"
 
 step "up"
 "$mc" up
+echo "The proxy's image, to pin: $(docker image inspect -f '{{join .RepoDigests " "}}' caddy:2 2>/dev/null || echo pinned)"
 "$mc" ca | head -n 1
 
 step "the realm, as a production start made it"
