@@ -752,6 +752,8 @@ realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
 check "S11 placeholders use the form Keycloak resolves (\${VAR}, not \${env.VAR})" bash -c "! grep -qF '\${env.' $realm"
 
+check "U2 a realm update that stops anywhere in the operators' condition is finished by the next" \
+  python3 -I deploy/test_realm_swap.py keycloak/update_realm.py
 check "S13 no localhost in the production realm but the redirect of matura login" python3 -I -c "
 import json; r=json.load(open('$realm')); c={x['clientId']:x for x in r['clients']}
 assert c['matura-cli'].pop('redirectUris')==['http://127.0.0.1/*']
