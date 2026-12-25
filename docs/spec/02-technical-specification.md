@@ -3016,7 +3016,8 @@ columns 0064).
   for), owners included, so an admin who could choose the provider could become an owner. The exceptions are the first
   sign-ins refused below; operator accounts have a second factor asked of them (§16.2). maturad has Keycloak import the
   OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
-  an allowed target, §9.5) and
+  an allowed target, §9.5, as must be the endpoints found there that Keycloak may call; or SAML metadata sent as
+  `metadata_xml`, at most 256 kB and without a document type declaration, of which only the hash is kept) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
   SAML, NameID email format) with email and name mappers, first-login flow `matura sso first login` and post-login
   flow `matura sso post login`. The OIDC client secret is sealed with the KEK and never returned. The response
@@ -3027,7 +3028,9 @@ columns 0064).
   `PutIdentityProvider` updates provider `t-<slug>` in place and replaces its mappers, so account links, `sso_only`
   and `jit` stay. An omitted `client_secret` keeps the stored one (unsealed and sent again); an omitted
   `display_name`, `default_tenant_role` or SAML attribute name keeps its value. Audited `sso.updated`. A save that
-  fails after Keycloak was updated is logged and answered as an error; sending it again repairs it.
+  fails after Keycloak was updated is logged and answered as an error; sending it again repairs it. One change runs at
+  a time (409 otherwise). A connection made from `metadata_xml` keeps Keycloak's settings when neither kind of metadata
+  is sent, and its `:refresh` answers 409 `metadata-uploaded`.
   `POST /v1/tenants/{tid}/sso:refresh` (owners and admins) imports the stored `discovery_url` or `metadata_url` again
   with every other setting as it is (`sso.refreshed`), for a certificate rollover.
 - **SAML certificate expiry:** at every import maturad parses Keycloak's `signingCertificate` (base64 DER, several

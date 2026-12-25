@@ -533,8 +533,11 @@ export interface SSOConnection {
   alias: string;
   protocol: SSOProtocol;
   display_name: string;
+  /** For SAML metadata uploaded as a file: metadata_source "file", metadata_sha256 and metadata_uploaded_at. */
   config: Record<string, string>;
   default_tenant_role: TenantRole;
+  /** SAML: when the identity provider's signing certificate stops being valid. */
+  certificate_expires_at?: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -556,6 +559,8 @@ export interface SSOInput {
   client_id?: string;
   client_secret?: string;
   metadata_url?: string;
+  /** The SAML metadata itself, in place of metadata_url. */
+  metadata_xml?: string;
   default_tenant_role?: TenantRole;
 }
 
