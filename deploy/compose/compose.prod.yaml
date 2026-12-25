@@ -1,0 +1,228 @@
+# Matura on one machine, for real use: TLS, passwords and keys of its own, and nothing published but ports 80 and 443.
+# Run it with scripts/matura-compose, which writes the settings (~/matura/prod.env), checks them and starts, backs up,
+# upgrades and rolls back this stack: docs/guide/single-server.md. This file holds no password and no host name.
+# It stands alone: never combine it with compose.yaml, which is for development.
+name: matura-prod
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  labels: &labels { dev.matura.installation: "${MATURA_INSTALLATION_ID:?run scripts/matura-compose init}" }
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+x-once: &once # does one thing and ends
+  <<: *service
+  restart: "no"
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+    # 60 connections: maturad, Keycloak (20) and OpenFGA (10) stay well below
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=60"]
+    environment:
+      POSTGRES_PASSWORD: ${MATURA_DB_SUPERUSER_PASSWORD:?}
+      MATURA_DB_OWNER_PASSWORD: ${MATURA_DB_OWNER_PASSWORD:?}
+      MATURA_DB_APP_PASSWORD: ${MATURA_DB_APP_PASSWORD:?}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?}
+      OPENFGA_DB_PASSWORD: ${OPENFGA_DB_PASSWORD:?}
+    volumes:
+      - ./init-db.prod.sh:/docker-entrypoint-initdb.d/init-db.prod.sh:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # over TCP: while a first start runs init-db.prod.sh, the server answers on its socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 60
+    stop_grace_period: 1m
+    mem_limit: 768m
+
+  keycloak:
+    <<: *service
+    image: ${COMPOSE_PROJECT_NAME}-keycloak:${MATURA_IMAGE_TAG:?}
+    pull_policy: never # built here, never looked for in a registry
+    build: { context: ../.., dockerfile: keycloak/Dockerfile }
+    command: ["start", "--optimized", "--import-realm"]
+    cap_drop: [ALL]
+    environment:
+      KC_HOSTNAME: https://${MATURA_LOGIN_HOST:?}
+      KC_HTTP_ENABLED: "true" # TLS ends at the proxy
+      KC_HTTP_PORT: "6002"
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: &proxy ${MATURA_SUBNET_PREFIX:?}.2
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?}
+      KC_DB_POOL_MAX_SIZE: "20"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?}
+      MATURA_ENV: production
+      MATURA_PUBLIC_URL: &public-url https://${MATURA_HOST:?}
+      MATURA_URL: http://maturad:6007
+      MATURA_INTERNAL_TOKEN: &internal-token ${MATURA_INTERNAL_TOKEN:?}
+      MATURA_KEYCLOAK_CLIENT_SECRET: &kc-client-secret ${MATURA_KEYCLOAK_CLIENT_SECRET:?}
+      <<: &realm-mail
+        MATURA_KEYCLOAK_SMTP_HOST: ${MATURA_SMTP_HOST:-}
+        MATURA_KEYCLOAK_SMTP_PORT: "${MATURA_SMTP_PORT:-}"
+        MATURA_KEYCLOAK_SMTP_FROM: ${MATURA_SMTP_FROM:-}
+        MATURA_KEYCLOAK_SMTP_STARTTLS: "${MATURA_KEYCLOAK_SMTP_STARTTLS:-true}"
+        MATURA_KEYCLOAK_SMTP_SSL: "${MATURA_KEYCLOAK_SMTP_SSL:-false}"
+        MATURA_KEYCLOAK_SMTP_AUTH: "${MATURA_SMTP_USER:+true}"
+        MATURA_KEYCLOAK_SMTP_USER: ${MATURA_SMTP_USER:-}
+        MATURA_KEYCLOAK_SMTP_PASSWORD: ${MATURA_SMTP_PASSWORD:-}
+    volumes:
+      - ../../keycloak/realm:/opt/keycloak/data/import:ro
+    healthcheck: # its management port, with bash alone: the image has no curl
+      test:
+        - CMD
+        - /bin/bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          read -r -t 4 answer <&3 && [[ $$answer == *' 200 '* ]]
+      interval: 5s
+      timeout: 5s
+      start_period: 5m # the first start, and one after an upgrade, prepare the database
+      retries: 12
+    depends_on:
+      postgres: { condition: service_healthy }
+    stop_grace_period: 30s
+    mem_limit: 1200m
+
+  keycloak-realm-update: # brings the realm up to date with this version and with the mail settings, then exits
+    <<: *once
+    image: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        python3 -I -B /keycloak/update_realm.py --url http://keycloak:6002 --apply
+        python3 -I -B /keycloak/realm_mail.py --url http://keycloak:6002
+    environment:
+      KC_ADMIN_USER: admin
+      KC_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?}
+      <<: *realm-mail
+    volumes:
+      - ../../keycloak:/keycloak:ro
+    depends_on:
+      keycloak: { condition: service_healthy }
+    mem_limit: 128m
+
+  migrate: # applies the database's migrations as their owner, then exits: the server never holds that role
+    <<: *once
+    image: &maturad-image ${COMPOSE_PROJECT_NAME}-maturad:${MATURA_IMAGE_TAG:?}
+    pull_policy: never
+    command: ["migrate"]
+    cap_drop: [ALL]
+    environment:
+      MATURA_MIGRATE_DATABASE_URL: postgres://matura_owner:${MATURA_DB_OWNER_PASSWORD:?}@postgres:5432/matura?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 128m
+
+  maturad:
+    <<: *service
+    image: *maturad-image
+    pull_policy: never
+    build: { context: ../.., dockerfile: Dockerfile, args: { COMMIT: "${MATURA_IMAGE_TAG:?}" } }
+    cap_drop: [ALL]
+    read_only: true
+    env_file: # any other setting of maturad; what is set below wins
+      - ${MATURA_HOME:?}/maturad.env
+    environment:
+      MATURA_ENV: production
+      MATURA_AUTH: oidc
+      MATURA_ISSUER: https://${MATURA_LOGIN_HOST:?}/realms/matura
+      MATURA_JWKS_URL: http://keycloak:6002/realms/matura/protocol/openid-connect/certs
+      MATURA_KEYCLOAK_URL: http://keycloak:6002 # its admin API, which the proxy does not publish
+      MATURA_KEYCLOAK_CLIENT_SECRET: *kc-client-secret
+      MATURA_PUBLIC_URL: *public-url
+      MATURA_INTERNAL_ADDR: ":6007" # /internal/v1 on a port the proxy has no route to
+      MATURA_INTERNAL_TOKEN: *internal-token
+      MATURA_INTERNAL_TOKEN_PREVIOUS: ${MATURA_INTERNAL_TOKEN_PREVIOUS:-}
+      MATURA_TRUSTED_PROXIES: *proxy
+      MATURA_DATABASE_URL: postgres://matura_app:${MATURA_DB_APP_PASSWORD:?}@postgres:5432/matura?sslmode=disable
+      MATURA_KEK: ${MATURA_KEK:?}
+      MATURA_KEK_PREVIOUS: ${MATURA_KEK_PREVIOUS:-}
+      MATURA_SMTP_ADDR: ${MATURA_SMTP_ADDR:-}
+      MATURA_SMTP_FROM: ${MATURA_SMTP_FROM:-}
+      MATURA_SMTP_USER: ${MATURA_SMTP_USER:-}
+      MATURA_SMTP_PASSWORD: ${MATURA_SMTP_PASSWORD:-}
+      MATURA_SMTP_SECURITY: ${MATURA_SMTP_SECURITY:-starttls}
+      MATURA_OPENFGA_URL: ${MATURA_OPENFGA_URL:-} # empty: without fine-grained permissions
+      MATURA_OPENFGA_TOKEN: ${MATURA_OPENFGA_KEY:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    stop_grace_period: 40s
+    mem_limit: 256m
+
+  openfga-migrate:
+    <<: *once
+    profiles: [openfga]
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    command: ["migrate"]
+    cap_drop: [ALL]
+    environment: &openfga-db
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_DB_PASSWORD:?}@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 128m
+
+  openfga: # fine-grained permissions
+    <<: *service
+    profiles: [openfga]
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    command: ["run"]
+    cap_drop: [ALL]
+    environment:
+      <<: *openfga-db
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: "10"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${MATURA_OPENFGA_KEY:?}
+      OPENFGA_HTTP_ADDR: 0.0.0.0:6004
+    depends_on:
+      openfga-migrate: { condition: service_completed_successfully }
+    mem_limit: 192m
+
+  caddy: # the only service with published ports
+    <<: *service
+    image: caddy:2
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE] # low ports, and a certificate's key that only you can read
+    labels:
+      <<: *labels
+      dev.matura.proxy-config: "${MATURA_PROXY_CONFIG:-}" # changes with the files below: the proxy is then made again
+    environment:
+      MATURA_HOST: ${MATURA_HOST:?}
+      MATURA_LOGIN_HOST: ${MATURA_LOGIN_HOST:?}
+      MATURA_OPERATOR_ADDRESSES: "${MATURA_OPERATOR_ADDRESSES:-0.0.0.0/0 ::/0}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${MATURA_HOME:?}/tls.caddy:/etc/caddy/tls.caddy:ro
+      - ${MATURA_TLS_CERT:-/dev/null}:/certs/cert.pem:ro
+      - ${MATURA_TLS_KEY:-/dev/null}:/certs/key.pem:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    # IPv4 only: Docker passes IPv6 visitors on under the network gateway's address, and rate limits, the audit log and
+    # the operators' address list would all see that one instead of theirs
+    ports: ["0.0.0.0:80:80", "0.0.0.0:443:443"]
+    networks:
+      default: { ipv4_address: *proxy }
+    mem_limit: 96m
+
+networks:
+  default:
+    labels: *labels
+    ipam:
+      config: # the proxy's address (.2) is outside the range the other containers get theirs from
+        - subnet: ${MATURA_SUBNET_PREFIX:?}.0/24
+          ip_range: ${MATURA_SUBNET_PREFIX:?}.128/25
+          gateway: ${MATURA_SUBNET_PREFIX:?}.1
+
+volumes: # never those of a development stack or the quick start, whatever the project is called
+  pgdata: { name: "${COMPOSE_PROJECT_NAME}_prod_pgdata", labels: *labels }
+  caddy_data: { name: "${COMPOSE_PROJECT_NAME}_prod_caddy_data", labels: *labels }
+  caddy_config: { name: "${COMPOSE_PROJECT_NAME}_prod_caddy_config", labels: *labels }
