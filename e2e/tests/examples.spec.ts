@@ -105,6 +105,7 @@ for (const app of WEB) {
     await expect(list(page)).toHaveText("As an admin");
     problems.expectHttp(403, new RegExp(`^${app.url}/admin$`));
     problems.expectHttp(404, new RegExp(`^${app.url}/favicon.ico$`)); // a refusal's page may name no icon
+    problems.expectConsole(/favicon\.ico/); // which its Content-Security-Policy then refuses
     const admin = await page.goto(`${app.url}/admin`);
     expect(admin!.status()).toBe(403);
     expect(admin!.headers()["matura-error"]).toBe("forbidden");

@@ -96,6 +96,7 @@ export async function tokensOf(page: Page, problems: Problems, app: Example, ema
   page.on("request", listen);
   problems.expectHttp(400, new RegExp(`^${redirect_uri}\\?`));
   problems.expectHttp(404, new RegExp(`^${app.url}/favicon.ico$`)); // a refusal's page may name no icon
+  problems.expectConsole(/favicon\.ico/); // which its Content-Security-Policy then refuses
   await page.goto(`${REALM}/protocol/openid-connect/auth?${new URLSearchParams({
     client_id: app.slug, response_type: "code", redirect_uri, scope: "openid", state: "of-the-test", code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"), ...(email ? {} : { prompt: "none" }),
