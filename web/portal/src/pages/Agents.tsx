@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, KeyRound, Plus, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { accessChanged, useEnabledApps } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { optimisticList } from "../app/optimistic";
@@ -10,15 +11,17 @@ import { keys, queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import type { Agent, AgentWithSecret } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FilterBar, FormDialog, Input, Select, StatusBadge, useToast } from "../ui";
+import { chosenGrants, RolesPart, TokenPart, type RoleChoice } from "./agents/Extras";
 import { usePageSearch } from "./usePageSearch";
 
 /** The credentials, shown once: closing the dialog forgets them. */
-function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClose: () => void }) {
+function SecretDialog({ tid, agent, onClose }: { tid: string; agent: AgentWithSecret | null; onClose: () => void }) {
   return (
     <Dialog
       open={agent !== null}
       onClose={onClose}
       once
+      size="lg"
       title={`Credentials for ${agent?.name ?? ""}`}
       description="Copy the secret now. It is shown once and cannot be retrieved later; rotate it if lost."
       footer={
@@ -31,6 +34,7 @@ function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClo
         <>
           <CopyField label="Client ID" value={agent.client_id} copyLabel="Copy ID" />
           <CopyField label="Client secret" value={agent.client_secret} hint={agent.token_endpoint ? `Token endpoint: ${agent.token_endpoint}` : undefined} copyLabel="Copy secret" />
+          <TokenPart tid={tid} agent={agent} />
         </>
       ) : null}
     </Dialog>
@@ -44,15 +48,23 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const [kind, setKind] = useState<"service" | "agent">("agent");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [roles, setRoles] = useState<RoleChoice>({});
   const [error, setError] = useState("");
+  const apps = useEnabledApps(tid, open);
   const create = useMutation({
-    mutationFn: () => ep.createAgent(tid, { kind, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) }),
-    onSuccess: (a) => {
+    // the answer holds the secret: it goes to the dialog that shows it, and is not kept as the mutation's result
+    mutationFn: async () => {
+      const grants = chosenGrants(apps.list, roles);
+      const made = await ep.createAgent(tid, { kind, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}), ...(grants.length ? { grants } : {}) });
+      onClose();
+      onCreated(made);
+      if (grants.length) accessChanged(qc, tid);
+    },
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.agents(tid) });
       setName("");
       setDescription("");
-      onClose();
-      onCreated(a);
+      setRoles({});
     },
     onError: (e) => {
       void qc.invalidateQueries({ queryKey: keys.agents(tid) }); // it may have been made though the reply was lost
@@ -64,7 +76,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       open={open}
       onClose={onClose}
       title="New service account or agent"
-      description="It becomes a member of this organisation. Give it app roles afterwards under App access."
+      description="It becomes a member of this organisation. Give it the roles it needs now; later ones are given through the API."
       submitLabel="Create"
       loading={create.isPending}
       error={error || undefined}
@@ -89,6 +101,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
             {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}
           </Field>
           <Field label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</Field>
+          <RolesPart tid={tid} apps={apps.list} pending={apps.pending} error={apps.error} value={roles} onChange={setRoles} />
         </>
       )}
     </FormDialog>
@@ -132,12 +145,13 @@ function AgentsContent() {
     onSettled: refresh,
   });
   const rotate = useMutation({
-    mutationFn: (a: Agent) => ep.rotateAgentSecret(tid, a.id),
-    onSuccess: (a) => {
+    // as in CreateDialog: the secret is in the dialog's state alone
+    mutationFn: async (a: Agent) => {
+      const made = await ep.rotateAgentSecret(tid, a.id);
       setRotating(null);
-      void refresh();
-      setSecret(a);
+      setSecret(made);
     },
+    onSuccess: () => void refresh(),
     onError: (e) => {
       setRotating(null);
       void refresh();
@@ -250,7 +264,7 @@ function AgentsContent() {
         }}
       </QueryView>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
-      <SecretDialog agent={secret} onClose={() => setSecret(null)} />
+      <SecretDialog tid={tid} agent={secret} onClose={() => setSecret(null)} />
       <ConfirmDialog
         open={rotating !== null}
         onClose={() => setRotating(null)}
