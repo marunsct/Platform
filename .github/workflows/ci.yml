@@ -421,6 +421,31 @@ jobs:
       - name: The admin client, the realm file, agents and SCIM against it
         run: scripts/ci/test-keycloak.sh matura-keycloak:ci
 
+  # the chart on a real cluster: the Job that updates the realm after an install and after upgrades, and what happens
+  # when it fails. The runner has kind and kubectl; the script prints their versions and the node image's digest, and
+  # ends by itself, with the logs, before the job's own limit
+  chart-cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v3.22.1 }
+      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            keycloak/extensions/pom.xml
+            keycloak/Dockerfile
+            scripts/ci/keycloak-maven-repo.sh
+      - run: scripts/ci/keycloak-maven-repo.sh
+      - name: Install, upgrades and a failed realm update on a kind cluster
+        run: scripts/ci/chart-cluster.sh
+
   # known vulnerabilities in dependencies (the images' are looked for in the images job), the dependencies' licences
   # and static analysis
   vulnerabilities:

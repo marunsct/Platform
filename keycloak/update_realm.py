@@ -53,6 +53,7 @@ from require_operator_second_factor import Keycloak, add_execution, add_subflow,
 NEW_FLOWS = ["matura social first login"]
 OPERATOR_SUBFLOW = "matura sso operator"
 OPERATOR_CONFIG = "matura sso operator role"
+OPERATOR_CONFIG_NEW = OPERATOR_CONFIG + " new"  # its alias until the condition is in place: the last change is its name
 STOCK_CONDITION = "conditional-user-role"
 OPERATOR_CONDITION = "matura-operator-second-factor"
 INCOMPLETE = " incomplete"  # the alias a new top-level flow has until all of it is in place
@@ -263,14 +264,17 @@ def listeners_offered(kc, url):
 
 
 def operator_condition(kc, role):
-    """The state of R2: 'current', 'stock' (with the stock execution), 'other' or 'absent'."""
+    """The state of R2: 'current', 'stock' (with the stock execution and its config), 'half' (a run that stopped after
+    it had removed the stock condition), 'other' or 'absent'."""
     steps = kc.call("GET", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", missing_ok=True)
     if steps is None:
         return "absent", None
     steps = [e for e in steps if e["level"] == 0]
     kinds = [e.get("providerId") for e in steps]
     if OPERATOR_CONDITION in kinds and STOCK_CONDITION not in kinds:
-        return "current", None
+        aliases = [kc.call("GET", f"/authentication/config/{e['authenticationConfig']}").get("alias") for e in steps
+                   if e.get("providerId") == OPERATOR_CONDITION and e.get("authenticationConfig")]
+        return ("half" if OPERATOR_CONFIG_NEW in aliases else "current"), None
     stock = [e for e in steps if e.get("providerId") == STOCK_CONDITION]
     if len(stock) == 1 and stock[0].get("requirement") == "REQUIRED" and stock[0].get("authenticationConfig"):
         config = kc.call("GET", f"/authentication/config/{stock[0]['authenticationConfig']}")
@@ -280,25 +284,51 @@ def operator_condition(kc, role):
     return "other", None
 
 
-def swap_operator_condition(kc, stock, config, role):
+def swap_operator_condition(kc, found, role):
     """R2 in an order that never leaves operators unasked: Matura's condition is added next to the stock one (both
-    must hold, which is the stock rule while maturad says required), then the stock one is removed, then the new
-    condition takes the config's alias (MaturaSsoAuthenticator reads the role by it) and the first place."""
-    added = add_execution(kc, OPERATOR_SUBFLOW, OPERATOR_CONDITION, "DISABLED")
-    kc.call("POST", f"/authentication/executions/{added['id']}/config",
-            {"alias": OPERATOR_CONFIG + " new", "config": {"condUserRole": role}})
-    added["requirement"] = "REQUIRED"
-    kc.call("PUT", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", added)
-    kc.call("DELETE", f"/authentication/executions/{stock['id']}")
-    new = next(e for e in kc.executions(OPERATOR_SUBFLOW) if e.get("providerId") == OPERATOR_CONDITION)
-    cfg = kc.call("GET", f"/authentication/config/{new['authenticationConfig']}")
-    cfg["alias"] = config.get("alias", OPERATOR_CONFIG)
-    kc.call("PUT", f"/authentication/config/{cfg['id']}", cfg)
+    must hold, which is the stock rule while maturad says required) and moved to the first place, then the stock one is
+    removed, then the new condition takes the config's alias (MaturaSsoAuthenticator reads the role by it).
+
+    A run may stop anywhere: the next one goes on with the condition it finds. Until the last change the config has a
+    name of its own, by which operator_condition knows that the work is not done. `found` is the stock execution and
+    its config, or None when they are gone already."""
+    def ours():
+        """Matura's conditions in the sub-flow, one with a config first."""
+        mine = [e for e in kc.executions(OPERATOR_SUBFLOW)
+                if e["level"] == 0 and e.get("providerId") == OPERATOR_CONDITION]
+        return sorted(mine, key=lambda e: not e.get("authenticationConfig"))
+
+    alias = OPERATOR_CONFIG
+    if found:
+        stock, stock_config = found
+        alias = stock_config.get("alias", OPERATOR_CONFIG)
+        if not ours():
+            add_execution(kc, OPERATOR_SUBFLOW, OPERATOR_CONDITION, "DISABLED")
+        new = ours()[0]
+        if not new.get("authenticationConfig"):
+            kc.call("POST", f"/authentication/executions/{new['id']}/config",
+                    {"alias": OPERATOR_CONFIG_NEW, "config": {"condUserRole": role}})
+        else:
+            config = kc.call("GET", f"/authentication/config/{new['authenticationConfig']}")
+            if config.get("alias") != OPERATOR_CONFIG_NEW or config.get("config") != {"condUserRole": role}:
+                config.update({"alias": OPERATOR_CONFIG_NEW, "config": {"condUserRole": role}})
+                kc.call("PUT", f"/authentication/config/{config['id']}", config)
+        new = ours()[0]
+        if new["requirement"] != "REQUIRED":
+            new["requirement"] = "REQUIRED"
+            kc.call("PUT", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", new)
+    new, *more = ours()
+    for extra in more:  # earlier versions of this script added one at each try
+        kc.call("DELETE", f"/authentication/executions/{extra['id']}")
     for _ in range(10):
-        steps = [e for e in kc.executions(OPERATOR_SUBFLOW) if e["level"] == 0]
-        if steps[0]["id"] == new["id"]:
+        if next(e for e in kc.executions(OPERATOR_SUBFLOW) if e["level"] == 0)["id"] == new["id"]:
             break
         kc.call("POST", f"/authentication/executions/{new['id']}/raise-priority")
+    if found:
+        kc.call("DELETE", f"/authentication/executions/{stock['id']}")
+    config = kc.call("GET", f"/authentication/config/{new['authenticationConfig']}")
+    config["alias"] = alias
+    kc.call("PUT", f"/authentication/config/{config['id']}", config)
 
 
 def main():
@@ -321,7 +351,7 @@ def main():
     for alias in missing:
         plan.todo(f'the flow "{alias}" ({len(subflows(alias, flows))} sub-flows), for Google and GitHub sign-in')
     r2, found = operator_condition(kc, args.role)
-    if r2 == "stock":
+    if r2 in ("stock", "half"):
         plan.todo(f'the condition of "{OPERATOR_SUBFLOW}" becomes {OPERATOR_CONDITION} (role {args.role}), so that '
                   f'MATURA_OPERATOR_SECOND_FACTOR=off is obeyed after an organisation\'s identity provider too')
     elif r2 == "other":
@@ -379,7 +409,7 @@ def main():
         print("Nothing was changed. Run again with --apply.")
         return 3
     needed = set().union(*(providers_used(a, flows) for a in missing)) if missing else set()
-    if r2 == "stock":
+    if r2 in ("stock", "half"):
         needed.add(OPERATOR_CONDITION)
     lacking = sorted(needed - available(kc))
     if theme == "stock" and THEME not in themes_offered(kc, args.url):
@@ -392,8 +422,8 @@ def main():
     for alias in missing:
         add_flow(kc, alias, flows, configs)
         print(f'done: the flow "{alias}"', flush=True)
-    if r2 == "stock":
-        swap_operator_condition(kc, *found, args.role)
+    if r2 in ("stock", "half"):
+        swap_operator_condition(kc, found, args.role)
         print(f'done: the condition of "{OPERATOR_SUBFLOW}"', flush=True)
     if theme == "stock":
         kc.call("PUT", "", {"realm": args.realm, "loginTheme": THEME})
