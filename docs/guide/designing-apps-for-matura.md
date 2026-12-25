@@ -133,6 +133,10 @@ You can say which level your app is at with `integration.profile` in the manifes
 first two, that the app is "protected at the door only" unless the isolation level shows more
 ([integration profiles](integration-profiles.md)).
 
+One installation is one region. Matura does not move or copy an organisation's records between regions; for a second
+region, run a second installation. An app's own data is where the app's database is. The
+`region` of a database server that an operator registers is a label: Matura does not choose or refuse a server by it.
+
 Most apps want level 2: any screen that lists people ("assigned to", "created by", a members picker) needs it.
 
 ### What each SDK has

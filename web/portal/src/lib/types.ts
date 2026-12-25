@@ -396,6 +396,10 @@ export interface Agent {
   status: "active" | "deactivated";
   expires_at: string | null;
   secret_rotated_at: string;
+  /** required: a person allows it before it acts for them. */
+  consent?: "implicit" | "required";
+  /** To within five minutes; null: none since maturad records it. */
+  last_token_at?: string | null;
   version: number;
   created_by: string | null;
   created_at: string;
@@ -443,6 +447,8 @@ export interface AuditFilter {
   to: string;
   /** "assistant": only changes made through the in-product assistant. */
   via?: string;
+  /** "refused": only what was refused. */
+  outcome?: "refused";
 }
 
 /** A destination the audit log streams to (spec §13.3). */
@@ -535,6 +541,8 @@ export interface SSOConnection {
   display_name: string;
   /** For SAML metadata uploaded as a file: metadata_source "file", metadata_sha256 and metadata_uploaded_at. */
   config: Record<string, string>;
+  /** From GET, when config has a groups_claim: the groups that arrived at people's last sign-ins. */
+  sign_in_groups?: { people: number; groups: { name: string; people: number }[]; more: boolean };
   default_tenant_role: TenantRole;
   /** SAML: when the identity provider's signing certificate stops being valid. */
   certificate_expires_at?: string | null;
@@ -562,6 +570,8 @@ export interface SSOInput {
   /** The SAML metadata itself, in place of metadata_url. */
   metadata_xml?: string;
   default_tenant_role?: TenantRole;
+  /** The claim or attribute with people's groups; empty for none. */
+  groups_claim?: string;
 }
 
 /** A tenant's security settings (spec §13.4). version 0: none was ever set. */

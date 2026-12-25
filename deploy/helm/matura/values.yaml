@@ -40,6 +40,9 @@ maturad:
   # for the installation's own default (required when new; off after an upgrade until you set it; see
   # docs/guide/kubernetes.md, "An existing realm").
   operatorSecondFactor: ""
+  # Where this installation runs, in your words, such as "Tokyo (ap-northeast-1)", for the trust page and the policy
+  # templates (MATURA_REGION). At most 64 letters, digits, spaces and -_.,()/. A label: nothing is placed by it.
+  region: ""
   # Organisations' owners and admins may make sign-up links (MATURA_SELF_SIGNUP); false turns them off everywhere.
   selfSignup: true
   # People whose only memberships came from sign-up links may create organisations (MATURA_SIGNUP_MEMBERS_CREATE_TENANTS).

@@ -489,6 +489,11 @@ func markRemoved(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, v i
 	if err != nil {
 		return at, mapErr(err)
 	}
+	// so do the groups of their last sign-in: the next one brings them, should they come back (ssogroups.go)
+	if _, err := tx.Exec(ctx, `DELETE FROM sso_group_member WHERE tenant_id = $1 AND user_id = $2`, tenantID,
+		userID); err != nil {
+		return at, err
+	}
 	// the role collections they held here go with the membership (collections.go)
 	return at, leaveCollections(ctx, tx, tenantID, userID)
 }

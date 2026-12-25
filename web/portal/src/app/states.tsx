@@ -12,7 +12,7 @@ export { Avatar, Card, PageHeader } from "../ui";
 
 export function LoadingRows({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-border bg-bg-elevated p-4" aria-busy="true" aria-label="Loading">
+    <div className="flex flex-col gap-3 rounded-md border border-border bg-bg-elevated p-4" role="status" aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="flex items-center gap-3">
           <Skeleton className="size-7 rounded-full" />

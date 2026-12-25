@@ -113,10 +113,15 @@ something is wrong: run it on a timer that tells you. `matura-compose logs matur
 
 ## What this does not give
 
-One machine. When it stops, sign-in stops; an upgrade interrupts sign-in for a minute or two. Backups are on the same disk
-until you copy them away. Nobody has measured how many people it serves. Keycloak needs an update about every three
-months, which is an upgrade of Matura. One machine is one place: this is not a set-up for several regions. What watches it is
-`matura-compose status` and whatever you add.
+One machine. When it stops, sign-in stops; an upgrade interrupts sign-in for a minute or two. A restart takes seconds,
+and people who are signed in stay so: apps with the sign-in kits answer 503 meanwhile and carry on by themselves ([when
+maturad is away](sizing.md#when-maturad-or-its-database-is-away)). Backups are on the same disk until you copy them
+away. Nobody has measured how many people it serves. Keycloak needs an update about every three months, which is an
+upgrade of Matura. What watches it is `matura-compose status` and whatever you add.
+
+One installation is one region. Matura does not move or copy an organisation's records between regions; for a second
+region, run a second installation. An app's own data is where the app's database is.
+`init --region` names the place on the trust page and in the policy templates (`MATURA_REGION` in `prod.env`).
 
 The containers' memory limits are 2.5 GB together. Measured in CI with one person signed in, all of them use about 0.8 GB,
 Keycloak 0.6 GB of it; memory grows with sessions and data.

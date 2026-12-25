@@ -112,6 +112,9 @@ curl -X POST "$MATURA/v1/tenants/$TID/scim/group-mappings" -H "Authorization: Be
      -H 'Content-Type: application/json' -d '{"group": "Finance", "app": "ledger", "role": "approver"}'
 ```
 
+Without SCIM, the same mappings can use the groups your identity provider sends at sign-in
+([how](sso.md#7a-roles-from-groups-at-sign-in)). While you have a live SCIM token only the groups it provisions count.
+
 `app` is the app's slug and `role` one of its roles. `GET` lists mappings and `DELETE …/group-mappings/{id}` removes
 one.
 

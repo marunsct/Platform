@@ -58,7 +58,21 @@ You need an owner account and a verified domain. Admins can see the connection b
 verified domains, your owners included, without asking for a second factor they set up in Matura. Give access to its
 administration only to people you would trust as owners. If an earlier version let an admin create your connection,
 an owner should check that it points where you expect (`sso.created` in the audit log shows who made it). Create an application in your IdP first, using the
-values Matura shows after you connect (you can delete and re-create the connection while you set it up).
+values Matura shows under **Set-up steps** on the portal's **Single sign-on** page, or after you connect.
+
+### What your IT administrator needs
+
+**Set-up steps** lists what to do at the identity provider, by SAML or OpenID Connect, with your organisation's values,
+before anything is connected. **Copy the message** gives the same as text to send to the person who runs it. It holds no
+secret. They send back the SAML metadata file, or for OpenID Connect the issuer URL and client ID by mail and the client
+secret by a way you trust, not by mail. The steps are the same for every provider: names in its console may differ.
+
+`GET /v1/tenants/$TID/sso/setup` (owners and admins) has the values: `redirect_uri`, `entity_id`, `idp_hint`,
+`scim_base_url` and your verified `domains`. `sp_metadata_url` appears once a SAML connection exists; before that,
+enter the entity ID and the assertion consumer service URL (`redirect_uri`) by hand.
+
+To test the connection, open the portal in a private window, add `&kc_idp_hint=t-<slug>` (the `idp_hint`) to the end of
+the sign-in page's address, and press Enter.
 
 ### OIDC (Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak…)
 
@@ -121,6 +135,8 @@ The artifact resolution endpoint it names, which Keycloak may call, must be a pu
   enabled app's default role to everyone who joins, as before
   ([the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade)); change it or turn it
   off. Someone whose membership you deactivated is refused.
+- If the connection takes [groups from sign-in](#7a-roles-from-groups-at-sign-in), those the IdP sent replace the ones of
+  the last sign-in, and the roles they are mapped to follow.
 - To stop people joining at sign-in, owners set `jit_provisioning` to `off`
   (`PATCH /v1/tenants/$TID/sso` with `{"jit_provisioning": "off"}`; `on` is the default). Only people who are already
   active members then get in; everyone else is refused ("your organisation has not given you access: ask its admin to
@@ -254,10 +270,44 @@ IdP's signing certificates expires and sign-ins stop. Matura mails your owners 3
 certificate at the IdP before then, and refresh. Uploaded metadata cannot be read again (409 `metadata-uploaded`):
 upload the new file.
 
+## 7a. Roles from groups at sign-in
+
+Without [SCIM](scim.md), the groups your IdP sends when a person signs in can give them roles.
+
+1. [Require single sign-on](#6-require-single-sign-on). Only then does every sign-in bring the groups.
+2. Have the IdP send each person's groups as a list of names, and only the groups you need here:
+   - **Microsoft Entra ID**: add a groups claim to the application, limited to the groups assigned to it. It sends object
+     ids unless you choose names; map whichever arrives. By OIDC the claim is `groups`, by SAML
+     `http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`. For a person in very many groups (about 200, by
+     SAML 150) Entra sends no list, and that person loses the roles from groups.
+   - **Okta**: by SAML, a group attribute statement; by OIDC, a groups claim that comes with the scopes `openid email
+     profile`, the only ones Matura asks for.
+   - **Google Workspace**: by SAML, group membership in the application's attribute mapping. Google sends no groups by OIDC.
+3. As an owner, open **Single sign-on**, click **Edit** and fill in **Groups claim or attribute**, or send the connection's
+   settings with `PUT …/sso` and `"groups_claim": "groups"` (empty: none; left out: as it is). In an OIDC claim's name a
+   dot leads into a nested claim; write `\.` for a dot in the name itself.
+4. Sign in once. The page, and `sign_in_groups` in `GET …/sso`, shows the groups that arrived.
+5. [Map each group](scim.md#5-map-groups-to-app-roles) to an app role or a role collection.
+
+What holds:
+
+- The groups count in your organisation only, and never make anyone an owner or admin of it.
+- **A change at the IdP arrives at the person's next sign-in.** Until then they keep their roles, and so do their API
+  keys. `session_max_age` in the [security policy](#5-sessions-and-second-factors) limits how long that can be for someone
+  who is signed in. Remove people who leave: someone who never signs in again keeps what they had.
+- While you have a live SCIM token, your directory decides: groups in a sign-in are not used, and a person's earlier ones
+  go at their next sign-in.
+- Single sign-on stays required while the claim is set (409 `groups-claim-set`). Taking the claim out, or deleting the
+  connection, takes away the roles it gave at once. Someone whose address left your domains loses theirs when they sign
+  in another way.
+- At most 200 groups a person, each name at most 255 characters; the rest are left out. Your audit log has each change as
+  `sso.groups_changed`.
+- Apps do not see these groups: they are not SCIM groups, and [fine-grained
+  permissions](../spec/02-technical-specification.md#18-fine-grained-permissions-ts11) do not know them.
+
 ## 8. Not built yet
 
-Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)),
-and a trace of a test sign-in. Owners connect a provider in the portal, under **Single sign-on**
+A trace of a test sign-in. Owners connect a provider in the portal, under **Single sign-on**
 ([portal](portal.md)); it has no steps for a particular provider. OIDC client secrets have no expiry Matura can
 read: note yours, and change it with `PUT` before it runs out.
 
@@ -276,7 +326,8 @@ go run ./cmd/matura-mockidp -issuer http://localhost:9400 \
 
 Then connect it as the tenant's OIDC connection: the discovery URL is
 `http://localhost:9400/.well-known/openid-configuration`, and the client is `matura` with secret `matura-secret`.
-(The mock sends a person's groups in the claim `groups`; Matura does not read them at sign-in.) It keeps everything in memory and has no sign-in security at all: never run it where real
+The mock sends a person's groups in the claim `groups`; `curl -d user=ana@acme.test -d group=admins
+http://localhost:9400/groups` changes them from the next sign-in. It keeps everything in memory and has no sign-in security at all: never run it where real
 people sign in.
 
 The same command is a SAML 2.0 identity provider, with metadata at `/saml/metadata` and single sign-on at

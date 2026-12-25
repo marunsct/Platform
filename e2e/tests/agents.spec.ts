@@ -75,7 +75,25 @@ for (const role of ["owner", "admin"] as Role[]) {
     await row.getByRole("button", { name: "Reactivate" }).click();
     await expect(row.getByText("active", { exact: true })).toBeVisible();
 
-    await row.getByRole("button", { name: "Delete" }).click();
+    // the copied request got it a token, and the drawer says so; what it is refused is on record
+    await expect(row).toContainText(/this minute|minutes? ago/);
+    const refused = await fetch(`${REALM}/protocol/openid-connect/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: second, matura_app: "no-such-app" }),
+    });
+    expect(refused.status, "a token for no app").toBeGreaterThanOrEqual(400);
+    await row.getByRole("button", { name: "Activity" }).click();
+    const activity = page.getByRole("dialog", { name: `Activity of ${name}` });
+    await activity.getByRole("combobox", { name: "Show" }).selectOption({ label: "Refused" });
+    await expect(activity.getByText(`A token for the agent ${name} was refused: unknown audience.`)).toBeVisible();
+    await activity.getByRole("tab", { name: "People's decisions" }).click();
+    await expect(activity.getByText("No app has asked or reported")).toBeVisible();
+    await activity.getByRole("button", { name: "Done" }).click();
+    await expect(activity).toBeHidden();
+
+    await row.getByRole("button", { name: `More actions for ${name}` }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
     await expect(row).toHaveCount(0);
     expect(await clientCredentials(clientId, second), "a deleted agent's secret").toBe(401);

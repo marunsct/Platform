@@ -508,16 +508,22 @@ func (s *Store) GroupCollectionOf(ctx context.Context, sc Scope, tenantID, assig
 	return id, err
 }
 
-// scimGroupMatches is the condition that the mapping mp names the group g: its display name (ignoring case), its
-// externalId (as sent) or its id.
-const scimGroupMatches = `(lower(mp.group_name) = lower(g.display_name) OR mp.group_name = g.external_id
-	OR lower(mp.group_name) = g.id::text)`
+// directoryGroups has a row for each person and group they are in: provisioned by SCIM, or sent at their last sign-in
+// through the organisation's identity provider (ssogroups.go), which has a name only.
+const directoryGroups = `(SELECT gm.tenant_id, gm.user_id, sg.display_name, sg.external_id, sg.id::text AS id
+		FROM scim_group_member gm JOIN scim_group sg ON sg.tenant_id = gm.tenant_id AND sg.id = gm.group_id
+	UNION ALL
+	SELECT sm.tenant_id, sm.user_id, sm.group_name, NULL::text, NULL::text FROM sso_group_member sm)`
 
-// membersOfMappedGroups lists the provisioned users in the groups a mapping's group value names.
+// scimGroupMatches is the condition that the mapping mp names the group g, a row of directoryGroups: its display name
+// (ignoring case), its externalId (as sent) or its id.
+const scimGroupMatches = `(lower(mp.group_name) = lower(g.display_name) OR mp.group_name = g.external_id
+	OR lower(mp.group_name) = g.id)`
+
+// membersOfMappedGroups lists the people in the groups a mapping's group value names.
 func membersOfMappedGroups(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, group string) ([]uuid.UUID, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT m.user_id FROM (SELECT $2::text AS group_name) mp
-		JOIN scim_group g ON g.tenant_id = $1 AND `+scimGroupMatches+`
-		JOIN scim_group_member m ON m.tenant_id = g.tenant_id AND m.group_id = g.id`, tenantID, group)
+	rows, err := tx.Query(ctx, `SELECT DISTINCT g.user_id FROM (SELECT $2::text AS group_name) mp
+		JOIN `+directoryGroups+` g ON g.tenant_id = $1 AND `+scimGroupMatches, tenantID, group)
 	if err != nil {
 		return nil, err
 	}
@@ -643,14 +649,13 @@ func reconcileGroupGrants(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, us
 			continue
 		}
 		done[uid] = true
-		rows, err := tx.Query(ctx, `SELECT DISTINCT a.slug, mp.role FROM scim_group_member gm
-			JOIN scim_group g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
+		rows, err := tx.Query(ctx, `SELECT DISTINCT a.slug, mp.role FROM `+directoryGroups+` g
 			JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND `+scimGroupMatches+`
 			JOIN app a ON a.id = mp.app_id AND a.status = 'active'
 			JOIN tenant_app ta ON ta.tenant_id = mp.tenant_id AND ta.app_id = a.id AND ta.status = 'enabled'
 			JOIN app_role r ON r.app_id = a.id AND r.name = mp.role
-			JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
-			WHERE gm.tenant_id = $1 AND gm.user_id = $2`, tenantID, uid)
+			JOIN membership m ON m.tenant_id = g.tenant_id AND m.user_id = g.user_id AND m.status = 'active'
+			WHERE g.tenant_id = $1 AND g.user_id = $2`, tenantID, uid)
 		if err != nil {
 			return err
 		}
@@ -721,13 +726,13 @@ func reconcileGroupGrants(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, us
 	return reconcileCollections(ctx, tx, tenantID, users)
 }
 
-// reconcileRejoined gives a person who has just joined, or become active again, the roles their SCIM groups are
+// reconcileRejoined gives a person who has just joined, or become active again, the roles their groups are
 // mapped to and those of their role collections (collections.go). It costs one query for anyone in no group, or in a
 // tenant without mappings, besides the collections'.
 func reconcileRejoined(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
 	var grouped bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_mapping WHERE tenant_id = $1)
-		AND EXISTS (SELECT 1 FROM scim_group_member WHERE tenant_id = $1 AND user_id = $2)`, tenantID, userID).
+		AND EXISTS (SELECT 1 FROM `+directoryGroups+` g WHERE g.tenant_id = $1 AND g.user_id = $2)`, tenantID, userID).
 		Scan(&grouped); err != nil {
 		return err
 	}
@@ -740,15 +745,14 @@ func reconcileRejoined(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUI
 // reconcileEnabledApp grants an app's mapped roles to the group members who lack them, once the app is enabled.
 // Only those are reconciled, so enabling an app again costs one query.
 func reconcileEnabledApp(ctx context.Context, tx pgx.Tx, tenantID, appID uuid.UUID) error {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT gm.user_id FROM scim_group_mapping mp
-		JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
-		JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
+	rows, err := tx.Query(ctx, `SELECT DISTINCT g.user_id FROM scim_group_mapping mp
+		JOIN `+directoryGroups+` g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
 		JOIN app_role r ON r.app_id = mp.app_id AND r.name = mp.role
-		JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
+		JOIN membership m ON m.tenant_id = g.tenant_id AND m.user_id = g.user_id AND m.status = 'active'
 		WHERE mp.tenant_id = $1 AND mp.app_id = $2 AND NOT EXISTS (SELECT 1 FROM role_grant x
-			WHERE x.tenant_id = mp.tenant_id AND x.subject_type = 'user' AND x.subject_id = gm.user_id
+			WHERE x.tenant_id = mp.tenant_id AND x.subject_type = 'user' AND x.subject_id = g.user_id
 			AND x.app_id = mp.app_id AND x.role = mp.role AND x.workspace_id IS NULL AND x.status = 'active')
-		ORDER BY gm.user_id`, tenantID, appID)
+		ORDER BY g.user_id`, tenantID, appID)
 	if err != nil {
 		return err
 	}

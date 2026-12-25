@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML),
-SSO-only with break-glass (TS12, TS13), the first sign-in with a social account (access features §2.3) and linking and
-disconnecting one from a signed-in account, against Keycloak 26.8 with the Matura extension and the realm from
+SSO-only with break-glass, roles from the groups in a sign-in (TS12, TS13), the first sign-in with a social account
+(access features §2.3) and linking and disconnecting one from a signed-in account, against Keycloak 26.8 with the Matura extension and the realm from
 keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development, MATURA_KEYCLOAK_CLIENT_SECRET
 set, superuser database URL so the script can seed rows).
 
@@ -16,7 +16,10 @@ MATURA_E2E_PSQL gives the command that runs it, instead of MATURA_E2E_DATABASE, 
 The SAML part runs when MATURA_E2E_SAMLIDP is where this script reaches a mock identity provider started as
 
     go run ./cmd/matura-mockidp -addr :9400 -issuer http://localhost:9400 -choose \
-        -user 'sara@saml-e2e.test:Sara Saml' -user 'mallory@evil.test:Mallory'
+        -user 'sara@saml-e2e.test:Sara Saml' -user 'mallory@evil.test:Mallory' \
+        -user 'nora@saml-e2e.test:Nora New:e2e-eng' -user 'olga@saml-e2e.test:Olga New:e2e-eng'
+
+and with it the part of roles from the groups in a sign-in, by SAML and by OIDC (client matura, secret matura-secret).
 
 MATURA_E2E_SAML_METADATA is the metadata URL maturad and Keycloak fetch (default $MATURA_E2E_SAMLIDP/saml/metadata);
 for addresses that are not public, maturad needs MATURA_OUTBOUND_ALLOW.
@@ -1572,7 +1575,8 @@ else:
     sql(f"DELETE FROM tenant_domain WHERE domain = '{domain}'; "  # left by an earlier run
         f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) "
         f"VALUES ('{tid}', '{domain}', 'c', now(), nextval('matura_version_seq'))")
-    for address in (sara, mallory, "victim@saml-e2e.test"):
+    nora, olga = "nora@saml-e2e.test", "olga@saml-e2e.test"
+    for address in (sara, mallory, nora, olga, "victim@saml-e2e.test"):
         for u in A.get(f"{KC}/admin/realms/matura/users", params={"email": address, "exact": "true"}).json():
             A.delete(f"{KC}/admin/realms/matura/users/{u['id']}")
     sql(f"DELETE FROM security_policy WHERE tenant_id = '{tid}'")  # so the owner can use the password grant
@@ -1619,8 +1623,107 @@ else:
     s, answer = to_idp(sara)
     check(done(from_idp(s, answer)), "SAML sign-in works with SSO-only")
 
-    r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
+    # roles from the groups in the sign-in (docs/guide/sso.md, §7a), by SAML and then by OIDC against the same mock
+    SSO = f"{MD}/v1/tenants/{tid}/sso"
+    r = M.post(f"{MD}/v1/tenants/{tid}/scim/group-mappings", json={"group": "e2e-eng", "app": APP, "role": "editor"})
+    check(r.status_code == 201, f"map a group to a role: {r.status_code} {r.text[:200]}")
+
+    def send_groups(address, *groups):
+        sess().post(f"{SAMLIDP}/groups", data={"user": address, "group": list(groups)}).raise_for_status()
+
+    def by_saml(address):
+        s, answer = to_idp(address)
+        return s, from_idp(s, answer)
+
+    def by_oidc(address):
+        s = sess()
+        return s, submit(s, start(s, {"kc_idp_hint": alias}), {"login_hint": address})  # the mock's pick list
+
+    def groups_and_role(address):
+        """The groups maturad has of the person, and whether they hold the mapped role."""
+        who = f"(SELECT id FROM app_user WHERE email = '{address}' AND status = 'active')"
+        return (sql(f"SELECT coalesce(string_agg(group_name, ',' ORDER BY group_name), '') FROM sso_group_member "
+                    f"WHERE tenant_id = '{tid}' AND user_id IN {who}"),
+                sql(f"SELECT count(*) FROM role_grant g JOIN app a ON a.id = g.app_id WHERE g.tenant_id = '{tid}' "
+                    f"AND g.subject_id IN {who} AND a.slug = '{APP}' AND g.role = 'editor' AND g.status = 'active'") == "1")
+
+    def account_api(s, attributes):
+        """Changes the signed-in person's account through Keycloak's account API, as its account pages do."""
+        verifier, target = secrets.token_urlsafe(48), f"{KC}/realms/matura/account/"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        r = s.get(f"{KC}/realms/matura/protocol/openid-connect/auth?" + requests.compat.urlencode({
+            "client_id": "account-console", "redirect_uri": target, "response_type": "code", "scope": "openid",
+            "code_challenge": challenge, "code_challenge_method": "S256", "state": "x"}), allow_redirects=False)
+        while r.status_code in (302, 303) and not r.headers["Location"].startswith(target):
+            r = s.get(r.headers["Location"], allow_redirects=False)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers.get("Location", "")).query)
+        if "code" not in query:
+            return None, f"no token for the account pages: {r.status_code} {text(r)[:200]} {query}"
+        t = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+            "grant_type": "authorization_code", "client_id": "account-console", "code": query["code"][0],
+            "redirect_uri": target, "code_verifier": verifier}).json()
+        person = sess()
+        person.headers.update({"Authorization": "Bearer " + t.get("access_token", ""), "Accept": "application/json"})
+        account = person.get(target)
+        if account.status_code != 200:
+            return None, f"the account API: {account.status_code} {account.text[:200]}"
+        account = account.json()
+        account["attributes"] = {**(account.get("attributes") or {}), **attributes}
+        r = person.post(target, json=account)
+        return r.status_code, r.text[:200]
+
+    def groups_in_sign_ins(name, sign_in, settings, newcomer):
+        r = M.put(SSO, json={**settings, "groups_claim": "groups"})
+        check(r.status_code == 200, f"{name}: take groups from sign-in: {r.status_code} {r.text[:300]}")
+        r = M.request("PATCH", SSO, json={"sso_only": False})
+        check(r.status_code == 409, f"{name}: single sign-on then stays required: {r.status_code} {r.text[:200]}")
+        for sent, kept, role in ((("e2e-eng", "e2e-all"), "e2e-all,e2e-eng", True), (("e2e-all",), "e2e-all", False),
+                                 (("E2E-Eng",), "E2E-Eng", True), ((), "", False)):
+            send_groups(sara, *sent)
+            s, r = sign_in(sara)
+            got = groups_and_role(sara) if done(r) else text(r)[:300]
+            check(got == (kept, role), f"{name}: a sign-in with the groups {sent}: {got}")
+        s, r = sign_in(newcomer)
+        got = groups_and_role(newcomer) if done(r) else text(r)[:300]
+        check(got == ("e2e-eng", True), f"{name}: a first sign-in with a group: {got}")
+        if done(r):
+            token = claims(s, r)
+            check("matura_sso_groups" not in json.dumps(token) and "e2e-eng" not in json.dumps(token),
+                  f"{name}: no token holds the groups: {sorted(token)}")
+            # the person's own request to be in another group; without the mapper, a sign-in would pass on what it left
+            code, detail = account_api(s, {"matura_sso_groups": ["e2e-forged"]})
+            check(code is not None, f"{name}: the account API answers the person: {code} {detail}")
+            mappers = f"{KC}/admin/realms/matura/identity-provider/instances/{alias}/mappers"
+            for m in A.get(mappers).json():
+                if m["name"] == "matura groups":
+                    A.delete(f"{mappers}/{m['id']}")
+            s, r = sign_in(newcomer)
+            got = groups_and_role(newcomer)[0] if done(r) else text(r)[:300]
+            check(done(r) and "e2e-forged" not in got, f"{name}: a person cannot write their groups: {got}")
+        send_groups(sara, "e2e-eng")
+        M.put(SSO, json=settings).raise_for_status()  # keeps the claim, and makes the mapper again
+        s, r = sign_in(sara)
+        check(done(r) and groups_and_role(sara) == ("e2e-eng", True), f"{name}: the claim stays when left out")
+        r = M.put(SSO, json={**settings, "groups_claim": ""})
+        got = groups_and_role(sara), groups_and_role(newcomer)
+        check(r.status_code == 200 and got == (("", False), ("", False)),
+              f"{name}: without the claim the roles go at once: {r.status_code} {got}")
+
+    groups_in_sign_ins("SAML", by_saml, {"protocol": "saml", "metadata_url": metadata}, nora)
+
+    r = M.delete(SSO)
     check(r.status_code == 204, f"disconnect the SAML IdP: {r.status_code} {r.text[:200]}")
+
+    M.headers["Authorization"] = "Bearer " + console_token(owner_email)
+    oidc = {"protocol": "oidc", "discovery_url": metadata.removesuffix("/saml/metadata"), "client_id": "matura",
+            "client_secret": "matura-secret"}
+    r = M.post(SSO, json=oidc)
+    check(r.status_code == 201, f"connect the mock by OIDC: {r.status_code} {r.text[:300]}")
+    r = M.request("PATCH", SSO, json={"sso_only": True})
+    check(r.status_code == 200, f"require it: {r.status_code} {r.text[:200]}")
+    groups_in_sign_ins("OIDC", by_oidc, oidc, olga)
+    r = M.delete(SSO)
+    check(r.status_code == 204, f"disconnect it: {r.status_code} {r.text[:200]}")
 A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{social}")
 for a in (as_google, as_github):
     A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{a}")

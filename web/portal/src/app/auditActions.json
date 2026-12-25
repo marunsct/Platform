@@ -206,6 +206,7 @@
   "sso.updated": "{actor} changed the single sign-on connection.",
   "sso.refreshed": "{actor} read the identity provider's settings again.",
   "sso.deleted": "{actor} removed the single sign-on connection.",
+  "sso.groups_changed": "{person}'s groups from sign-in changed.",
   "sso.break_glass": "{person} signed in without single sign-on.",
   "sso.certificate_expiring": "The identity provider's certificate is about to expire.",
   "domain.added": "{actor} added the domain {domain}.",
@@ -252,6 +253,10 @@
   ],
   "api_key.revoked": "{actor} revoked the API key {name}.",
   "api_key.used_first": "The API key {name} was used for the first time, in {app}.",
+  "agent.token_refused": [
+    "A token for the agent {agent} to act for {person} was refused: {reason:words}.",
+    "A token for the agent {agent} was refused: {reason:words}."
+  ],
   "agent.consent_granted": "{actor} allowed the agent {agent} to act for them.",
   "agent.consent_withdrawn": "{actor} no longer allows the agent {agent} to act for {person}.",
   "agent.consent_withdrawn|self": "{actor} no longer allows the agent {agent} to act for them.",

@@ -264,3 +264,80 @@ describe("SAML metadata from a file", () => {
     expect(sent[1]).toEqual({ protocol: "saml", display_name: "Acme ADFS", default_tenant_role: "member", metadata_url: "https://idp.acme.test/metadata" });
   });
 });
+
+describe("roles from groups", () => {
+  const connection = {
+    tenant_id: "t1", alias: "t-acme", protocol: "oidc", display_name: "Acme Okta", sso_only: true, jit_provisioning: "on", default_tenant_role: "member", version: 3,
+    config: { discovery_url: "https://acme.okta.com", client_id: "abc" } as Record<string, string>, idp_hint: "t-acme", redirect_uri: "https://kc.test/cb", has_client_secret: true,
+  };
+  const token = { id: "k1", tenant_id: "t1", name: "Okta", prefix: "sc_", created_at: "2026-01-01T00:00:00Z" };
+  const page = async (over: object, tokens: object[] = [], sent: unknown[] = []) => {
+    renderPortal("/t/t1/sso", {
+      ...signedIn("owner"),
+      "GET /v1/tenants/t1/domains": { body: { items: [] } },
+      "GET /v1/tenants/t1/sso": { body: { ...connection, ...over } },
+      "GET /v1/tenants/t1/scim/tokens": { body: { scim_base_url: "https://x/scim", items: tokens } },
+      "PUT /v1/tenants/t1/sso": (body) => {
+        sent.push(body);
+        return { body: { ...connection, version: 4 } };
+      },
+      "PATCH /v1/tenants/t1/sso": { body: { ...connection, ...over, sign_in_groups: undefined, jit_provisioning: "off", version: 4 } },
+    });
+    await screen.findByRole("region", { name: "Roles from groups" });
+  };
+  const edit = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    return within(await screen.findByRole("dialog", { name: "Edit the identity provider" }));
+  };
+  const label = "Groups claim or attribute";
+
+  it("need single sign-on to be required", async () => {
+    await page({ sso_only: false });
+    const dialog = await edit();
+    expect(dialog.getByLabelText(label)).toHaveProperty("disabled", true);
+    dialog.getByText(/^Turn on Require single sign-on first/);
+  });
+
+  it("are not taken while directory sync is on; an expired token is none", async () => {
+    await page({}, [token]);
+    const dialog = await edit();
+    await dialog.findByText("Directory sync is on, so groups come from there.");
+    expect(dialog.getByLabelText(label)).toHaveProperty("disabled", true);
+  });
+
+  it("are set by the claim's name", async () => {
+    const sent: unknown[] = [];
+    await page({}, [{ ...token, expires_at: "2026-01-02T00:00:00Z" }], sent);
+    screen.getByText(/^Not in use/);
+    const dialog = await edit();
+    dialog.getByText(/for example groups/);
+    fireEvent.change(dialog.getByLabelText(label), { target: { value: " groups " } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await screen.findByText("Identity provider saved");
+    expect(sent).toEqual([expect.objectContaining({ groups_claim: "groups" })]);
+  });
+
+  it("show what arrived, also after another setting changed; the claim can be taken out with directory sync on", async () => {
+    const sent: unknown[] = [];
+    const over = {
+      config: { ...connection.config, groups_claim: "groups" },
+      sign_in_groups: { people: 41, groups: [{ name: "Engineering", people: 12 }, { name: "Board", people: 1 }], more: true },
+    };
+    await page(over, [token], sent);
+    const region = within(screen.getByRole("region", { name: "Roles from groups" }));
+    region.getByText(/41 people have groups from their last sign-in/);
+    const list = region.getByRole("list", { name: "Groups that arrived" });
+    expect([...list.children].map((li) => li.textContent)).toEqual(["Engineering · 12 people", "Board · 1 person", "and others"]);
+    expect(region.getByRole("link", { name: "Directory sync" }).getAttribute("href")).toContain("/t/t1/scim");
+    const sw = screen.getByRole("switch", { name: "Create accounts at first sign-in" });
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    region.getByText(/41 people/);
+    const dialog = await edit();
+    await dialog.findByText("Directory sync is on, so groups come from there.");
+    fireEvent.change(dialog.getByLabelText(label), { target: { value: "" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await screen.findByText("Identity provider saved");
+    expect(sent).toEqual([expect.objectContaining({ groups_claim: "" })]);
+  });
+});

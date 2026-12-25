@@ -270,6 +270,39 @@ func TestTrustPage(t *testing.T) {
 	}
 }
 
+// TestTrustPageNamesTheRegion: the page and its JSON say where the installation runs, in the operator's words.
+func TestTrustPageNamesTheRegion(t *testing.T) {
+	in := prodInstall
+	in.Region = "Tokyo (ap-northeast-1)"
+	srv := setupInstall(t, in)
+	res, page := get(t, srv.URL+"/trust")
+	if !strings.Contains(page, "This installation runs in Tokyo (ap-northeast-1).") {
+		t.Errorf("trust page: %s", page)
+	}
+	style := regexp.MustCompile(`(?s)<style>(.*?)</style>`).FindStringSubmatch(page)
+	sum := sha256.Sum256([]byte(style[1]))
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), base64.StdEncoding.EncodeToString(sum[:])) {
+		t.Error("the CSP hash does not match the inline style")
+	}
+	if _, doc := get(t, srv.URL+"/trust.json"); !strings.Contains(doc, `"region": "Tokyo (ap-northeast-1)"`) {
+		t.Errorf("trust.json: %s", doc)
+	}
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	if s := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)["summary"].(map[string]any); s["region"] != in.Region {
+		t.Errorf("the report's summary: %v", s)
+	}
+}
+
+func TestTrustPageWithoutRegion(t *testing.T) {
+	srv := setupInstall(t, prodInstall)
+	if _, page := get(t, srv.URL+"/trust"); strings.Contains(page, "runs in") {
+		t.Errorf("trust page: %s", page)
+	}
+	if _, doc := get(t, srv.URL+"/trust.json"); strings.Contains(doc, `"region"`) {
+		t.Errorf("trust.json: %s", doc)
+	}
+}
+
 // TestControlTenants: the paged list has every active organisation's result for a tenant control, which the report
 // cuts to the first 20 that fail.
 func TestControlTenants(t *testing.T) {

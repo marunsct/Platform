@@ -391,6 +391,7 @@ type AuditQuery struct {
 	Action       string   // prefix, e.g. "membership." or "invitation.created"
 	Actions      []string // prefixes, any of them
 	Via          string   // only events made this way, e.g. ViaAssistant
+	Refused      bool     // only refused requests and tokens, and what an app says it refused
 	From, To     *time.Time
 	Before       int64 // cursor: events with a smaller id
 	Limit        int   // rowLimit
@@ -440,6 +441,10 @@ func (q AuditQuery) where() (string, []any) {
 	}
 	if q.Via != "" {
 		add("via ->> 'kind' = $?", q.Via)
+	}
+	if q.Refused {
+		conds = append(conds, `(action IN ('authz.denied', 'agent.token_refused')
+			OR (action LIKE 'app.event.%' AND data ->> 'outcome' = 'refused'))`)
 	}
 	prefix := func(s string) string {
 		return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"

@@ -41,7 +41,7 @@ var additiveMigrations = []string{
 	"0094_installation_sinks.sql", "0095_webhook_previous_secret.sql", "0096_name_bounds.sql",
 	"0097_schema_compat.sql", "0098_jobs.sql", "0099_erase_directory_records.sql", "0100_data_lifecycle.sql",
 	"0101_data_hold.sql", "0102_launch_choice.sql", "0103_data_delete_by.sql", "0104_export_login.sql", "0104_export_login_validate.sql",
-	"0105_data_erase.sql", "0106_invitation_budget.sql", "0107_audit_evidence_index.sql", "0108_lookup_indexes.sql", "0109_audit_purge_bounded.sql", "0110_consent_per_app.sql", "0111_binding_work_indexes.sql", "0112_access_review_completing.sql", "0112_access_review_completing_validate.sql", "0113_assistant_turn_stop.sql", "0114_invitation_lookup.sql", "0114_invitation_lookup_fill.sql", "0114_invitation_lookup_index.sql", "0114_permission_sweep.sql", "0115_email_lookup.sql", "0115_email_lookup_fill.sql", "0115_email_lookup_index.sql", "0116_usage_billed.sql", "0117_api_key.sql", "0118_approval.sql",
+	"0105_data_erase.sql", "0106_invitation_budget.sql", "0107_audit_evidence_index.sql", "0108_lookup_indexes.sql", "0109_audit_purge_bounded.sql", "0110_consent_per_app.sql", "0111_binding_work_indexes.sql", "0112_access_review_completing.sql", "0112_access_review_completing_validate.sql", "0113_assistant_turn_stop.sql", "0114_invitation_lookup.sql", "0114_invitation_lookup_fill.sql", "0114_invitation_lookup_index.sql", "0114_permission_sweep.sql", "0115_email_lookup.sql", "0115_email_lookup_fill.sql", "0115_email_lookup_index.sql", "0116_usage_billed.sql", "0117_api_key.sql", "0118_approval.sql", "0119_agent_activity.sql", "0121_sso_groups.sql",
 }
 
 // TestEveryMigrationSaysWhetherItBreaksOlderBinaries: nobody adds a migration without deciding, and the marker is

@@ -1054,6 +1054,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Set-up steps for single sign-on.** **Single sign-on** shows what to do at the identity provider, with the
+  organisation's own values before anything is connected, and a message to copy for the IT administrator.
+  `GET /v1/tenants/{tid}/sso/setup` (preview) has the values ([guide](docs/guide/sso.md#what-your-it-administrator-needs)).
 - **SAML metadata from a file.** Where Keycloak cannot fetch the identity provider's metadata, an owner uploads the file under
   **Single sign-on**, or sends it as `metadata_xml` (`POST` and `PUT /v1/tenants/{tid}/sso`). The page shows the upload's date
   and when the signing certificate expires; `…/sso:refresh` answers 409 `metadata-uploaded` for such a connection
@@ -1069,12 +1072,20 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **What an agent did:** **Activity** on the portal's **Agents** page shows what an agent did and for whom, what was refused,
+  who allowed it to act for them and what people decided about it, with a CSV of what is shown; **Last token** says when it
+  last got one. Tokens refused to an agent are audited as `agent.token_refused`. New: `GET …/agents/{id}/oversight`, and
+  `outcome=refused` for the audit log ([agents guide](docs/guide/agents.md#what-an-agent-did)). Migration 0119 adds two
+  columns and an index.
 - **An agent may prepare, and a person approves.** An app asks one person before an agent acts, they answer under **My
   account**, and the app goes on once; the answer is in the organisation's audit log. SDKs: `request_approval` and
   `approved` ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)). Migration 0118 adds a
   table and breaks nothing.
 - **Sign-in kits: a step-up route tells a program what its token lacks**, with the `WWW-Authenticate` challenge of RFC 9470
   beside the same 401 and body.
+- **Where an installation runs**: `MATURA_REGION` (chart: `maturad.region`; `matura-compose init --region`) names the place on
+  the trust page, in `/trust.json` and in the policy templates. One installation is one region; the setting is a label. What
+  works while maturad is away is in the [sizing guide](docs/guide/sizing.md#when-maturad-or-its-database-is-away).
 - **`matura audit verify` and `matura audit head`** check a copy of the audit log without asking the server: exports or what
   an audit sink stored, against heads or an older copy kept elsewhere
   ([operators' guide](docs/user-guide/operators.md#how-to-show-the-audit-log-was-not-rewritten)).
@@ -1451,6 +1462,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   keeping account links, `sso_only` and `jit_provisioning`; `POST …/sso:refresh` (owners and admins) reads the IdP's
   metadata again after a certificate rollover. SAML connections show `certificate_expires_at`; owners are mailed 30
   days before ([SSO guide](docs/guide/sso.md#7-change-the-connection)).
+- **Roles from the groups in a sign-in**, for organisations without SCIM: an owner names the claim or attribute
+  (`groups_claim`) once single sign-on is required, and group mappings use what the identity provider sends at each sign-in;
+  migration 0121, new Keycloak image ([SSO guide](docs/guide/sso.md#7a-roles-from-groups-at-sign-in)).
 - `jit_provisioning` on an SSO connection: `off` lets in only people who are already members.
 - SCIM group mappings by `externalId` or group id, which survive a rename at the identity provider.
 - `MATURA_INSTALLATION_AUDIT_RETENTION` (at least `400d`; default: kept for ever) for the installation's own audit

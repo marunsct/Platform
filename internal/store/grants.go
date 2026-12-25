@@ -329,10 +329,9 @@ func grantSources(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ids []uuid
 	}
 	// a group-made grant, with the groups whose mappings give it (none left: it goes at the next reconciliation)
 	rows, err = tx.Query(ctx, `SELECT mg.grant_id, coalesce((SELECT array_agg(DISTINCT mp.group_name ORDER BY mp.group_name)
-			FROM scim_group_member gm JOIN scim_group g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
-			JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND mp.app_id = rg.app_id AND mp.role = rg.role
+			FROM `+directoryGroups+` g JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND mp.app_id = rg.app_id AND mp.role = rg.role
 				AND `+scimGroupMatches+`
-			WHERE gm.tenant_id = mg.tenant_id AND gm.user_id = mg.user_id), '{}')
+			WHERE g.tenant_id = mg.tenant_id AND g.user_id = mg.user_id), '{}')
 		FROM scim_managed_grant mg
 		JOIN role_grant rg ON rg.tenant_id = mg.tenant_id AND rg.id = mg.grant_id AND rg.status = 'active'
 		WHERE mg.tenant_id = $1 AND ($2::uuid[] IS NULL OR mg.grant_id = ANY($2))`, tenantID, ids)

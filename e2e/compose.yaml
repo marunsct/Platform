@@ -44,6 +44,8 @@ services:
       - -choose
       - -user=sara@saml-e2e.test:Sara Saml
       - -user=mallory@evil.test:Mallory
+      - -user=nora@saml-e2e.test:Nora New:e2e-eng
+      - -user=olga@saml-e2e.test:Olga New:e2e-eng
       - -user=filip@saml-file.test:Filip File
     network_mode: "service:keycloak"
     depends_on:

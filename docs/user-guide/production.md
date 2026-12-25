@@ -31,6 +31,11 @@ keys are public.
 | An ingress controller with TLS | For example Traefik. Do not use ingress-nginx: it was retired in March 2026 |
 | Two host names | Such as `id.example.com` (Matura) and `login.example.com` (sign-in) |
 
+One installation is one region. Matura does not move or copy an organisation's records between regions; for a second
+region, run a second installation. An app's own data is where the app's database is
+([data placement](../guide/designing-apps-for-matura.md#4-pick-your-integration-level)). `maturad.region` names the
+place on the trust page and in the policy templates.
+
 ## How to prepare
 
 1. Build and push the images, from the Matura code folder:

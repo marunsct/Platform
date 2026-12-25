@@ -51,6 +51,8 @@ type Server struct {
 	// signInFailures is how often a failed sign-in Keycloak reports is written to the audit log, per account and, for
 	// unknown accounts, per address and in all (signinevents.go)
 	signInFailures *ratelimit.Limiter
+	// agentRefusals is how often one agent's refused token requests are written to the audit log (agentactivity.go)
+	agentRefusals *ratelimit.Limiter
 	// delegatesLeftOut is how often the log says that a token could not name every agent (warnDelegatesLeftOut)
 	delegatesLeftOut *ratelimit.Limiter
 	requestTimeout   time.Duration // how long an ordinary request may take; 0: requestTimeout
@@ -187,6 +189,7 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 		appAudit:       ratelimit.New(ratelimit.Limit{Rate: appAuditRate, Burst: appAuditBurst}),
 		approvals:      ratelimit.New(ratelimit.Limit{Rate: approvalRate, Burst: approvalBurst}),
 		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst}),
+		agentRefusals:  ratelimit.New(ratelimit.Limit{Rate: agentRefusalRate, Burst: agentRefusalBurst}),
 
 		delegatesLeftOut: ratelimit.New(perHour(1))}
 }
@@ -417,6 +420,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/me/approvals/{id}", personOnly(s.decideApproval)) // {id}:approve, {id}:refuse
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/consents", s.agentConsents)
 	s.handle(api, "DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}", s.withdrawAgentConsent)
+	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/oversight", s.agentDecisions) // agentactivity.go
 	s.handle(api, "GET /v1/me/sessions", personOnly(s.mySessions))
 	s.handle(api, "DELETE /v1/me/sessions", personOnly(s.signOutEverywhere))
 	s.handle(api, "DELETE /v1/me/sessions/{id}", personOnly(s.deleteMySession))
@@ -428,6 +432,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}/sessions", s.memberSessions)
 	s.handle(api, "POST /v1/tenants/{tid}/members/{uid}", s.memberAction) // {uid}:sign-out, {uid}:reset-mfa
 	s.handle(api, "GET /v1/tenants/{tid}/sso", s.getSSO)
+	s.handle(api, "GET /v1/tenants/{tid}/sso/setup", s.getSSOSetup)
 	s.handle(api, "POST /v1/tenants/{tid}/sso", s.createSSO)
 	s.handle(api, "PATCH /v1/tenants/{tid}/sso", s.updateSSO)
 	s.handle(api, "DELETE /v1/tenants/{tid}/sso", s.deleteSSO)

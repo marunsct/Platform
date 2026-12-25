@@ -102,7 +102,7 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 		}
 		if req.App != "" && req.App == req.APIAudience { // maturad's own API: tenant claims, no app roles
 			out.Audience = req.APIAudience
-			return nil
+			return noteAgentToken(ctx, tx, ag)
 		}
 		app, err := agentApp(ctx, tx, ag, req.App)
 		if err != nil {
@@ -163,7 +163,7 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 		if mode != nil {
 			out.PlaceMode = *mode
 		}
-		return nil
+		return noteAgentToken(ctx, tx, ag) // last: the row is locked until the transaction ends
 	})
 	return out, err
 }

@@ -19,3 +19,8 @@ paths = [
   '''^sdk/python/tests/(fake_realm|test_signin)\.py$''',
   '''^sdk/go/maturasignin/signin_test\.go$''',
 ]
+
+[[allowlists]]
+description = "the list of migrations: the name of 0117_api_key.sql beside the next one's"
+targetRules = ["generic-api-key"]
+paths = ['''^internal/store/schemacompat_test\.go$''']

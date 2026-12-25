@@ -149,6 +149,7 @@ services:
       MATURA_SMTP_USER: ${MATURA_SMTP_USER:-}
       MATURA_SMTP_PASSWORD: ${MATURA_SMTP_PASSWORD:-}
       MATURA_SMTP_SECURITY: ${MATURA_SMTP_SECURITY:-starttls}
+      MATURA_REGION: ${MATURA_REGION:-} # where this machine is, for the trust page and the policy templates
       MATURA_OPENFGA_URL: ${MATURA_OPENFGA_URL:-} # empty: without fine-grained permissions
       MATURA_OPENFGA_TOKEN: ${MATURA_OPENFGA_KEY:?}
     depends_on:

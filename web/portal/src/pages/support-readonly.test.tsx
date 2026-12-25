@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
 // An operator with support access reads these pages and is offered no change on them; an admin is.
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { invitationsRoute, renderPortal, signedIn, type Routes } from "../test/harness";
 
@@ -41,7 +41,11 @@ describe.each([
   it("on Agents", async () => {
     renderPortal("/t/t1/agents", routes(operator));
     await screen.findByText("bot");
-    for (const name of ["Change roles", "Rotate", "Deactivate", "Delete"]) offered(name);
+    for (const name of ["Change roles", "Rotate", "Deactivate", "More actions for bot"]) offered(name);
+    expect(screen.getByRole("button", { name: "Activity" })).toBeTruthy(); // reading is for both
+    if (operator) return;
+    fireEvent.click(screen.getByRole("button", { name: "More actions for bot" }));
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
   it("on Invitations", async () => {

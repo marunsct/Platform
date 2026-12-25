@@ -298,7 +298,7 @@ operator roles for people later.
 | Role collections | `GET/POST /v1/tenants/{tid}/role-collections`, `GET/PATCH/DELETE …/{id}`, `GET/POST …/{id}/assignments`, `:bulk`, `DELETE …/assignments/{aid}` (§6.1) |
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
-| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
+| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET …/{id}/oversight`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
 | API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
@@ -537,7 +537,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
 - **What deletion removes.** When a tenant becomes `deleted`, in the same transaction: its keys are destroyed
   (§9.2), its audit destinations disabled (audited) and deleted, and the rows that identify its people or claim a shared name are deleted:
   `tenant_domain` (so another tenant can verify the domain), `scim_token`, `scim_user`, `scim_group`,
-  `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `invitation`, `access_review`,
+  `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `sso_group_member`, `invitation`, `access_review`,
   `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer`, `tenant_export`,
   the `role_collection` tables, `signup_link` (memberships forget which link they came through) and
   `token_revocation`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
@@ -2301,6 +2301,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
 | `MATURA_SECURITY_CONTACT` | optional address the trust page gives for security reports |
+| `MATURA_REGION` | optional: where this installation runs, in your words, such as `Tokyo (ap-northeast-1)`, for the trust page and the policy templates. At most 64 letters, digits, spaces and `-_.,()/`. A label: nothing is placed or refused by it |
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
@@ -2820,7 +2821,7 @@ neither asks the server anything. There are no tenant commands (plan 23, D9).
 `GET /trust` and `GET /trust.json` (no authentication) serve `readiness.Public(report)`: public controls only, each
 `in-place`, `not-in-place`, `not-applicable` or, for a `customer-choice` control, `available` with the percentage of
 organisations that chose it, with its references, plus the product name, totals, optional security
-contact and the notice; never evidence text, tenant names or counts. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
+contact, the region (`MATURA_REGION`, when set) and the notice; never evidence text, tenant names or counts. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
 renders on request and caches both forms for 5 minutes (`Cache-Control: public, max-age=300`); recording evidence
 clears the cache on that replica. A rendering has 20 s; when it fails, the previous page is served (an error when
 there is none) and the next attempt is a minute later. The HTML has no scripts, one inline stylesheet, and
@@ -3081,8 +3082,20 @@ columns 0064).
   outside the domains. Existing sessions continue until they end. Turning it on answers 422 without a verified domain,
   and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
-- **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
-  test-connection trace and the portal wizard.
+- **Groups at sign-in** (migration 0121): `PUT …/sso` with `groups_claim` (kept in `config`) adds the Keycloak mapper
+  `matura groups`, which writes the claim or attribute to the user attribute `matura_sso_groups` at every sign-in
+  (`syncMode` `FORCE`). It needs `sso_only` (409 `sso-not-required`), which then cannot be turned off (409
+  `groups-claim-set`). `sso-login` with a user id answers `groups: true` for such a connection, and the extension sends the
+  attribute's values to `POST /internal/v1/sso-groups`; a failure fails the sign-in, so that no removal is missed, except
+  the 404 of a maturad without the route. They replace the person's rows of `sso_group_member(tenant_id, user_id,
+  group_name)` in the connection's tenant (active members; at most 200, names of 1 to 255 characters without control
+  characters), and group mappings (§19) read those beside `scim_group_member`. While the tenant has a live SCIM token the
+  list counts as empty. A sign-in that changes nothing writes nothing; a change is audited as `sso.groups_changed` with at
+  most 20 names added and removed. Removing the claim or the connection deletes the tenant's rows and reconciles at once;
+  the end of a membership deletes the person's; a sign-in allowed without the tenant's identity provider (the address or
+  its domain left the tenant) deletes them too, an owner's break-glass sign-in does not. Apps and OpenFGA do not get these
+  groups.
+- **Not built yet:** Ory Polis, test-connection trace and the portal wizard.
 - **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
   ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
   `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained
@@ -3503,6 +3516,21 @@ owner), `tenant-agent-oversight` (oversight recorded in the last 90 days) and `t
 
 **Not built yet:** per-tool scopes, Client ID Metadata Documents and dynamic registration for
 outside MCP clients, customer-IdP-issued agent grants, SCIM provisioning of agents, OpenFGA relations, step-up.
+
+### 20.7 What an agent did
+
+`GET /v1/tenants/{tid}/audit?actor=<agent id>` finds what the agent did at maturad, alone or for a person (`on_behalf_of`),
+and the events apps wrote about it (§13.5); `outcome=refused` narrows it to what was refused. Beside it:
+
+- **Refused tokens.** When `token-context` refuses an agent's client, `agent.token_refused` is written to its organisation's
+  chain with the agent as actor and `reason` (the refusal's code), `delegated`, `asked` (what the client asked for, at most
+  200 bytes) and `app` (its slug, when the organisation has that app) as data. The person it was for is `on_behalf_of` and
+  `user_id` only when they are an active member. Each replica records a burst of 5 per agent, reason and person, then one a
+  minute, and per agent 60, then ten a minute. Recording takes a second at most and never changes the answer.
+- **The last token.** `agent.last_token_at` (migration 0119) is written with a token when it is older than five minutes,
+  without a new version, event or audit record. Issued tokens are not recorded one by one.
+- **Decisions.** `GET …/agents/{id}/oversight` lists the agent's rows of `agent_oversight`; `answered_in_matura` tells an
+  answer given at Matura (§20.6) from an app's word.
 
 ## 21. Instant revocation
 

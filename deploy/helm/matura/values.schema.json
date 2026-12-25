@@ -51,6 +51,7 @@
         "operatorRole": {"type": ["string", "null"]},
         "portalClientID": {"type": ["string", "null"]},
         "operatorSecondFactor": {"type": ["string", "null"]},
+        "region": {"type": ["string", "null"], "maxLength": 64},
         "selfSignup": {"type": ["boolean", "null"]},
         "signupMembersCreateTenants": {"type": ["boolean", "null"]},
         "externalPortals": {"type": ["boolean", "null"]},
