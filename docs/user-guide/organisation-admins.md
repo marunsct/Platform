@@ -457,6 +457,11 @@ and stay as they are. If a part cannot be saved, the dialog says which and what 
 (the old one stops at once) and shows the request again. **Deactivate** stops it. More:
 [agents guide](../guide/agents.md).
 
+To see what one did, click its name or **Activity**: what it did and for whom, what was **refused**, who allowed it to act for
+them (click **Withdraw** to end that), and what people approved or stopped. You can download what is shown as a CSV file.
+What it does inside an app is there only when the app reports it. **Last token** says when it last signed in, to within
+five minutes.
+
 ## How to manage API keys
 
 An **API key** lets a script use one app without signing in. People make their own under **My account**; you make keys for

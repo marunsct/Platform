@@ -178,6 +178,7 @@ operations:
   createAgentAPIKey: {class: handoff, page: /t/$tid/agents, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "shown once in the portal"}
   revokeAPIKey: {class: sensitive, confirm: confirm, card: "Revoke the API key {id}", doc: "guide/api-keys.md#what-an-organisation-decides"}
   listAgentConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  listAgentOversight: {class: read, doc: "guide/agents.md#what-an-agent-did"}
   withdrawAgentConsent: {class: change, card: "Withdraw {cid}'s consent for the agent {id}", resolve: {id: agent, cid: member}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   rotateAgentSecret:
     class: sensitive

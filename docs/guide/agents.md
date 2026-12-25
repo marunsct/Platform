@@ -50,6 +50,17 @@ Manage it:
 Deactivation stops new tokens at once. This covers the agent's own tokens and tokens for people it acts for. Tokens
 already issued are revoked at once; an app that does not follow revocations accepts them for up to 5 minutes. Every change is in the tenant's audit log (`agent.*`).
 
+### What an agent did
+
+On the portal's **Agents** page, **Activity** shows what the agent did and for whom, what was refused, who allowed it to act
+for them, and what people decided about it. By API: `GET …/audit?actor=<agent id>` (`&outcome=refused` for refusals), `GET
+…/agents/{id}/consents` and `GET …/agents/{id}/oversight`.
+
+- What it does **inside an app** is there when the app [reports it](#6-human-oversight-and-your-apps-own-actions).
+- A token that Matura refuses is recorded as `agent.token_refused` with the reason. After the first five for one reason
+  and person, one a minute is. What Keycloak refuses itself is not there: a wrong secret, or a deactivated agent.
+- Tokens that are issued are not listed; `last_token_at` says when the last one was, to within five minutes.
+
 ## 2. The agent's own token
 
 Use the client-credentials grant. Name the app with `matura_app`, `audience` or `resource`: by its slug, its client id

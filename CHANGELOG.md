@@ -1064,6 +1064,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **What an agent did:** **Activity** on the portal's **Agents** page shows what an agent did and for whom, what was refused,
+  who allowed it to act for them and what people decided about it, with a CSV of what is shown; **Last token** says when it
+  last got one. Tokens refused to an agent are audited as `agent.token_refused`. New: `GET …/agents/{id}/oversight`, and
+  `outcome=refused` for the audit log ([agents guide](docs/guide/agents.md#what-an-agent-did)). Migration 0119 adds two
+  columns and an index.
 - **An agent may prepare, and a person approves.** An app asks one person before an agent acts, they answer under **My
   account**, and the app goes on once; the answer is in the organisation's audit log. SDKs: `request_approval` and
   `approved` ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)). Migration 0118 adds a

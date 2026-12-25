@@ -262,6 +262,10 @@ func TestApprovalFlow(t *testing.T) {
 		details["permission"] != "note.send" || details["approval_id"] != id || details["request_id"] != "run-42" {
 		t.Errorf("record: %v %v", actor, data)
 	}
+	listed := auditItems(t, e.olga.must(http.StatusOK, "GET", "/v1/tenants/"+e.tid+"/agents/"+e.agent+"/oversight", nil))
+	if len(listed) != 1 || listed[0]["answered_in_matura"] != true || listed[0]["action"] != "Send the weekly report to the board" {
+		t.Errorf("listed with the agent: %v", listed)
+	}
 	if v := e.olga.must(http.StatusOK, "GET", "/v1/tenants/"+e.tid+"/audit:verify?full=true", nil); v["ok"] != true {
 		t.Errorf("chain: %v", v)
 	}
