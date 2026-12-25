@@ -1,0 +1,85 @@
+# The quick start: Matura with real sign-in, three people, an organisation and a sample app (examples/fastapi).
+#   make quickstart        starts it and prints who to sign in as; make quickstart-down deletes it with its data
+#   docker compose -p matura-quickstart -f deploy/compose/compose.yaml -f deploy/compose/quickstart.yaml up --build -d --wait
+# FOR YOUR OWN COMPUTER ONLY: the passwords in quickstart-seed.json are public, one of them an operator's. maturad
+# refuses the seed file unless it runs in development on localhost, and fills an empty installation only.
+# This is a stack of its own beside a development stack (compose.yaml alone, project matura): another project, and
+# volumes of its own whatever the project is called. The two use the same ports, so run one at a time, or give this one
+# others (MATURA_COMPOSE_PORT and the like, as compose.yaml says). The sample app's port 6010 is also in the seed file.
+# Relative paths here resolve against deploy/compose.
+name: matura-quickstart
+services:
+  keycloak:
+    environment: &mailpit # not the mail server of a development stack's .env
+      MATURA_KEYCLOAK_SMTP_HOST: mailpit
+      MATURA_KEYCLOAK_SMTP_PORT: "1025"
+      MATURA_KEYCLOAK_SMTP_FROM: no-reply@matura.local
+      MATURA_KEYCLOAK_SMTP_STARTTLS: ""
+      MATURA_KEYCLOAK_SMTP_AUTH: ""
+      MATURA_KEYCLOAK_SMTP_USER: ""
+      MATURA_KEYCLOAK_SMTP_PASSWORD: ""
+    ports: # the sample app's, which shares this container's network
+      - "127.0.0.1:${MATURA_QUICKSTART_APP_PORT:-6010}:6010"
+      - "[::1]:${MATURA_QUICKSTART_APP_PORT:-6010}:6010"
+
+  keycloak-dev-setup:
+    environment: *mailpit
+
+  sign-in-mode-check:
+    environment:
+      CHOSEN: oidc
+
+  maturad:
+    environment:
+      MATURA_AUTH: oidc
+      MATURA_OPERATOR_SECOND_FACTOR: "off"
+      MATURA_DEV_SEED: /seed/quickstart-seed.json
+      MATURA_SMTP_ADDR: mailpit:1025
+      MATURA_SMTP_FROM: no-reply@matura.local
+      MATURA_SMTP_USER: ""
+      MATURA_SMTP_PASSWORD: ""
+      MATURA_SOCIAL_GOOGLE_CLIENT_ID: ""
+      MATURA_SOCIAL_GOOGLE_CLIENT_SECRET: ""
+      MATURA_SOCIAL_GITHUB_CLIENT_ID: ""
+      MATURA_SOCIAL_GITHUB_CLIENT_SECRET: ""
+    volumes:
+      - ${MATURA_QUICKSTART_SEED:-./quickstart-seed.json}:/seed/quickstart-seed.json:ro
+
+  notes: # the sample app: http://localhost:6010
+    build: { context: ../.., dockerfile: examples/fastapi/Dockerfile }
+    # in Keycloak's network, so that http://localhost:6002, the issuer, is the same address for the app and the browser
+    network_mode: "service:keycloak"
+    environment:
+      MATURA_APP_URL: http://localhost:${MATURA_QUICKSTART_APP_PORT:-6010}
+      MATURA_ISSUER: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
+      MATURA_CLIENT_ID: notes
+      MATURA_URL: http://maturad:6001
+      MATURA_PORTAL_URL: http://localhost:${MATURA_COMPOSE_PORT:-6001}/portal/
+    depends_on: # `up --wait` takes a service that ends for a failure unless another one waits for its success
+      keycloak: { condition: service_started }
+      keycloak-dev-setup: { condition: service_completed_successfully }
+      keycloak-realm-update: { condition: service_completed_successfully }
+      maturad: { condition: service_started }
+    healthcheck: # healthy once people can sign in: Keycloak knows the app when maturad has filled the installation
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, pathlib, urllib.parse, urllib.request
+          urllib.request.urlopen("http://localhost:6010/healthz", timeout=3)
+          known = pathlib.Path("/tmp/known")
+          if not known.exists():
+              asked = urllib.parse.urlencode({"client_id": "notes", "response_type": "code", "scope": "openid",
+                  "redirect_uri": os.environ["MATURA_APP_URL"] + "/auth/callback", "code_challenge_method": "S256",
+                  "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"})
+              urllib.request.urlopen(os.environ["MATURA_ISSUER"] + "/protocol/openid-connect/auth?" + asked, timeout=8)
+              known.touch()
+      interval: 5s
+      timeout: 15s
+      retries: 60
+
+volumes: # never those of a development stack, even under its project name
+  pgdata: { name: "${COMPOSE_PROJECT_NAME}_quickstart_pgdata" }
+  valkeydata: { name: "${COMPOSE_PROJECT_NAME}_quickstart_valkeydata" }
+  signinmode: { name: "${COMPOSE_PROJECT_NAME}_quickstart_signinmode" }
