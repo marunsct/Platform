@@ -73,6 +73,7 @@ export function signedIn(role: Role | null, operator = false): Routes {
   return {
     "GET /v1/me": { body: { user: { id: "u1", email: "ann@acme.test", display_name: "Ann" }, operator } },
     "GET /v1/me/tenants": { body: { items: role ? [{ ...tenant, tenant_role: role }] : [] } },
+    "GET /v1/me/approvals": { body: { items: [] } }, // asked where people land
     "GET /v1/tenants": { body: { items: [tenant] } },
     "GET /v1/tenants/t1": { body: tenant },
   };

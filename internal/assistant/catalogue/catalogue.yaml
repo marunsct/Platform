@@ -387,6 +387,7 @@ operations:
   consumeQuota: {class: never}
   getAppEntitlements: {class: never}
   recordOversight: {class: never}
+  recordAppEvents: {class: never}
   requestApproval: {class: never}
   getApproval: {class: never}
   useApproval: {class: never}
