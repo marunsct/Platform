@@ -48,7 +48,7 @@ exec*" old-postgres "*)
   [ "$(cat "$FAKE/old/postgres")" = running ] || exit 1
   case "$*" in
   *"from pg_database"*) cat "$FAKE/old-databases" 2>/dev/null ;;
-  *"to_regclass('tuple')"*) cat "$FAKE/old-tuples" 2>/dev/null || echo 0 ;;
+  *"from tuple"*) cat "$FAKE/old-tuples" 2>/dev/null || echo 0 ;;
   *redirect_uris*) echo "canvas  http://localhost:7777/callback" ;;
   *webhook_endpoint*) echo "canvas http://172.17.0.1:7777/hooks" ;;
   *"count(*)"*) echo 3 ;;
@@ -482,6 +482,8 @@ is "secrets are sealed again before Keycloak starts" before 'keys rewrap' 'up -d
 is "with the published key, and checked without it" test "$(cat "$FAKE/rewrap-environment")" = "previous $kek
 previous "
 is "the realm is made its own before the proxy starts" before 'adopt_realm.py' 'up -d --no-build$'
+is "  from the image of the realm update" called 'python:[^ ]*@sha256:[0-9a-f]{64} python3 -I -B /keycloak/adopt_realm.py'
+is "operators are asked for a second factor, in a realm that is up to date" before 'keycloak-realm-update$' 'require_operator_second_factor.py .*--apply'
 is "it gets the old and the new password" grep -qx "OLD_ADMIN_PASSWORD=admin" "$FAKE/realm-environment"
 is "the development stack is stopped" old_is exited
 is "its app's container is not" test "$(cat "$FAKE/old/agentcanvas")" = running

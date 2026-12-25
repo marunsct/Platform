@@ -985,7 +985,7 @@ MATURA_OLD_KEYCLOAK_PASSWORD=<the present one> $self adopt"
   if [ -n "$apps_own" ]; then
     note "its PostgreSQL also has databases of your apps: $apps_own. They do not move: that container (and Valkey's) keeps running for them"
   fi
-  n=$(old_sql openfga "select case when to_regclass('tuple') is null then 0 else (select count(*) from tuple) end" 2>/dev/null || echo 0)
+  n=$(old_sql openfga "select count(*) from tuple" 2>/dev/null || echo 0) # it may never have had OpenFGA
   fga_rows=$n
   [ "$n" = 0 ] || note "$n fine-grained permissions in OpenFGA"
   while read -r s; do
@@ -1093,6 +1093,11 @@ new_secrets() {
   fi
   for name in HOST PORT FROM USER PASSWORD; do unset "MATURA_KEYCLOAK_SMTP_$name"; done
   grep -v '^\* ' "$state/adopt-realm.txt" | sed 's/^/       /'
+  # the realm may have been made by an earlier version, and one from before operators had a second factor asks for none
+  compose run --rm --no-deps keycloak-realm-update || trouble "the realm could not be brought up to date" keycloak
+  compose run --rm --no-deps keycloak-realm-update python3 -I -B /keycloak/require_operator_second_factor.py --url http://keycloak:6002 --apply ||
+    note "the realm does not ask operators for a second factor, and Matura lets none in without: see \"A second factor for operators\"
+       in docs/guide/kubernetes.md. MATURA_OPERATOR_SECOND_FACTOR=off in $more, then up, lets them in without one until then"
 }
 
 # for_people <query command>: what the move leaves for people to do. The command answers from the one stack or the other
@@ -1116,9 +1121,13 @@ TEXT
     at=${url#*://} at=${at%%[/?]*} at=${at##*@}
     case "$at" in \[*) at=${at%%]*} at=${at#[} ;; *) at=${at%%:*} ;; esac
     [[ $at = localhost || $at != *.* || $at = *.internal || $at = *.local || $at = *.lan || $at =~ ^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\. ]] || continue
-    echo "  - $app gets its events at $url, an address inside your network, which Matura outside development calls only"
-    echo "    when you allow it: MATURA_OUTBOUND_ALLOW=$at in $more. A changed address must be https."
-  done <<<"$($ask "select a.slug || ' ' || w.url from webhook_endpoint w join app a on a.id = w.app_id where w.status <> 'disabled' order by 1")"
+    if [ "$app" = - ]; then echo "  - An audit stream goes to $url, inside your network: it stops unless you allow that address,"
+    else
+      echo "  - $app gets its events at $url, inside your network. They go on being sent, if the new containers reach it;"
+      echo "    a new address must be https, and a test event reaches this one only when you allow it,"
+    fi
+    echo "    with MATURA_OUTBOUND_ALLOW=$at in $more"
+  done <<<"$($ask "select a.slug || ' ' || w.url from webhook_endpoint w join app a on a.id = w.app_id where w.status <> 'disabled' union all select '- ' || url from audit_sink order by 1")"
   while read -r line; do
     [ -z "$line" ] || echo "  - The registered server $line: check on the page Services that it can be reached from the new set-up."
   done <<<"$($ask "select name || ' (' || host || ')' from service_instance order by name" 2>/dev/null || true)"

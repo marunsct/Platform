@@ -73,8 +73,8 @@ The sign-in address changes, so:
 - Everyone signs in again, with the same password. **Passkeys and security keys are bound to the old address**: they are
   removed from the copy and must be registered again. Operators need a second factor from now on.
 - Every app needs the new issuer, and with `--tls internal` the root certificate. An app on this machine may stay where it is
-  ([below](#apps-on-the-same-machine)). An app that gets events at an address inside your network needs
-  `MATURA_OUTBOUND_ALLOW=<that address>` in `~/matura/maturad.env`.
+  ([below](#apps-on-the-same-machine)). Outside development a new webhook address must be `https`, and audit streams and test
+  events reach an address inside your network only with `MATURA_OUTBOUND_ALLOW=<that address>` in `~/matura/maturad.env`.
 - Google, GitHub and organisations' own identity providers need the new redirect address, which `adopt` prints.
 
 An app's own database in the development stack's PostgreSQL does not move: that container then keeps running for it.
