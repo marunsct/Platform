@@ -289,7 +289,7 @@ operator roles for people later.
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
-| Audit | `GET /v1/tenants/{tid}/audit`, `GET …/audit/export` (NDJSON), `GET …/audit:verify`, `GET/POST …/audit/sinks`, `PATCH/DELETE …/audit/sinks/{id}`; operators: `GET /admin/v1/audit`, `GET /admin/v1/audit:verify` (§13) |
+| Audit | `GET /v1/tenants/{tid}/audit`, `GET …/audit/export` (NDJSON), `GET …/audit:verify`, `GET/POST …/audit/sinks`, `PATCH/DELETE …/audit/sinks/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/audit` (§13.5); operators: `GET /admin/v1/audit`, `GET /admin/v1/audit:verify` (§13) |
 | Security policy | `GET/PUT /v1/tenants/{tid}/security-policy` (§13.4) |
 | Sessions and MFA | `GET /v1/me/sessions`, `DELETE /v1/me/sessions[?keep_current=true]`, `DELETE /v1/me/sessions/{id}`, `GET /v1/me/mfa`; owners and admins: `GET /v1/tenants/{tid}/members/{uid}/sessions`, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa` (§16) |
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
@@ -2550,6 +2550,24 @@ tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Ch
 
 Keycloak enforces `require_mfa` at sign-in through the extension (§16.2); that rule, at every token issue, and the
 session limits are enforced through the token mapper (§6).
+
+### 13.5 Events of apps
+
+An app writes its own actions into the chain of an organisation that has it enabled: `POST
+/v1/apps/{app}/tenants/{tid}/audit {events: [{id, name, summary?, for?, agent?, outcome?, time?, data?}]}`, 1 to 50, all
+in one transaction or none. A refusal because of one event is 422 with its index as `event`. No table holds event ids:
+`Idempotency-Key` makes a repeated request one, for 24 hours.
+
+- **Action** `app.event.<slug>.<name>`. maturad starts no action of its own with `app.event.`
+  (`TestAuditActionsHaveSentences`), so no slug and no name makes an app's event look like one of Matura's. **Target**
+  `tenants/<tid>/apps/<slug>/events/<id>`, the id escaped.
+- **Actor**, on the app's word: the agent or service account in `agent`, on behalf of the person in `for`; else that
+  person; else the app. The person is an active human member with an active account, the agent one of the organisation's
+  that is not deleted. Request id, address and user agent are those of the app's request.
+- **Data** `{app, id, summary, for, agent, outcome, occurred_at, details}`; `details` is the app's `data`, an object of at
+  most 4,096 bytes. Its numbers are written as PostgreSQL gives them back (`1e6` as `1000000`), so that the chain verifies.
+- **Limits.** 12 requests a minute for each app and organisation, 24 at once, on each replica, beside the app's own limit.
+  409 `tenant-suspended` for an organisation that is suspended, waiting for deletion or being deleted.
 
 ## 14. Privacy: export, erasure, retention (TS17)
 

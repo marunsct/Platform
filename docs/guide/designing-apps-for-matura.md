@@ -24,7 +24,7 @@ tenants apart even when your code has a bug.
 | Permission check on each request | | ✓ reads `perms` from the token |
 | Business data (runs, documents, canvases …) | | ✓ with `tenant_id` on every row |
 | Where each tenant's data is stored | decides mode per plan; can create schemas and databases | runs its migrations there |
-| Audit of identity, membership and role changes | ✓ | records its own business actions (writing them to Matura's audit log is not built) |
+| Audit of identity, membership and role changes | ✓ | records its own business actions, and writes those an admin should see to the organisation's log ([agents guide §6](agents.md#6-human-oversight-and-your-apps-own-actions)) |
 | App settings per user | | ✓ in its own table keyed by `user_id` |
 
 If you are about to build a screen for inviting people, changing someone's role or creating an organisation: stop,

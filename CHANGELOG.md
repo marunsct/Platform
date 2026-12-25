@@ -1040,6 +1040,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Apps write their own actions into the organisation's audit log**: `POST /v1/apps/{app}/tenants/{tid}/audit`, and in the
+  SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
+  `app.event.<app>.<name>`, with the agent or person the app names as actor
+  ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
   and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from

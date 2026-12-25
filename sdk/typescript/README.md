@@ -277,6 +277,22 @@ tenant it does not hold waits for maturad; while maturad cannot be reached `get`
 (`lastError` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`maxTenants`). Call
 `forget(tenantId)` on `matura.tenant.updated`.
 
+## The app's own actions in the audit log
+
+```ts
+import { auditQueue } from "@matura/sdk";
+
+const audit = auditQueue(api, "notes");                              // one per process
+audit.add(tenantId, { name: "note.exported", summary: "Exported 3 notes", for: principal.userId });
+await audit.close();                                                 // when the app stops
+```
+
+The queue sends batches beside your requests and tries again while maturad is away; `dropped` counts what was refused or
+had no room. For an agent's action give `agent: principal.actor?.sub` too, or `agent: principal.userId`
+alone when `principal.kind` is not `human`. `await api.recordAudit("notes", tenantId,
+events)` writes at once. Name people with `for`, never in the summary or data. More:
+[agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
+
 ## Encrypted fields (crypto-shredding)
 
 ```ts
