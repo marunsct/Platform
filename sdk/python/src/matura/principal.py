@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 
@@ -27,6 +28,15 @@ class Actor:
         return cls(sub=str(act["sub"]), kind=kind, client_id=act.get("client_id"))
 
 
+@dataclass(frozen=True)
+class APIKey:
+    """The API key a request came with in place of an access token (:class:`matura.ApiKeys`)."""
+
+    id: str
+    name: str
+    expires_at: datetime
+
+
 def _kind(c: dict[str, Any]) -> str:
     if c.get("kind") in KINDS:
         return c["kind"]
@@ -44,6 +54,7 @@ class Principal:
     ``kind`` is what ``user_id`` is: ``human``, ``service`` (a tenant service account) or ``agent`` (an AI agent).
     ``actor`` is set on a delegated token: an agent acting for the person in ``user_id``; its ``permissions`` are
     already only those both have. Record both in your audit log.
+    ``api_key`` is set when the request came with an API key, not a token: ``user_id`` is then its holder.
     """
 
     user_id: str
@@ -66,6 +77,7 @@ class Principal:
     kind: str = "human"
     actor: Actor | None = None
     claims: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    api_key: APIKey | None = None
 
     @classmethod
     def from_claims(cls, c: dict[str, Any]) -> Principal:

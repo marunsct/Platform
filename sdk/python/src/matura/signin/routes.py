@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, urlencode
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
+from ..apikeys import APIKeysUnavailable, is_api_key
 from ..fastapi import _limited_body
 from ..principal import Principal
 from ..tokens import InvalidToken, KeysUnavailable
@@ -292,11 +293,20 @@ class Web:
                     raise Refused(await self._not_expanded())
                 if not principal.has(permission):
                     raise Refused(await self.refuse("forbidden", page, permission=permission))
+            if step_up and principal.api_key is not None:
+                raise Refused(await self.refuse("key_not_allowed", False))
             if step_up and not principal.mfa:
                 if by_token:
                     raise Refused(await self.refuse("step_up_required", False))
                 raise Refused(await self.to_sign_in("step_up_required", page, self.address(request), step_up="1",
                                                     organisation=principal.tenant_id or ""))
+
+            if principal.api_key is not None:
+                async def not_a_person() -> list[dict[str, Any]]:
+                    raise Refused(await self.refuse("key_not_allowed", False))
+
+                # the key itself is not handed on: another service must not get it as if it were a token
+                return Session(principal, "", principal.api_key.expires_at, not_a_person)
 
             async def organisations() -> list[dict[str, Any]]:
                 return await self.list_organisations(request, token, principal)
@@ -308,7 +318,15 @@ class Web:
     async def _bearer(self, request: Request) -> tuple[str, Principal]:
         try:
             token = bearer_token(request.headers.get("authorization"))
+            if self.kit.api_keys is not None and is_api_key(token):
+                by_key = await self.kit.api_keys.verify(token)
+                if by_key is None:
+                    raise InvalidToken("not an API key that works here")
+                return "", by_key
             principal = await self.realm.principal(token)
+        except APIKeysUnavailable as exc:
+            log.warning("matura: %s", exc)
+            raise Refused(await self.refuse("unavailable", False)) from None
         except InvalidToken:
             raise Refused(await self.refuse("invalid_token", False)) from None
         except Unavailable:

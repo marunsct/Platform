@@ -237,10 +237,12 @@ func WithPermission(permission string) RequireOption {
 	return func(n *needs) { n.permissions = append(n.permissions, permission) }
 }
 
-// WithStepUp needs a second factor in this session. A page goes to Matura for it and comes back.
+// WithStepUp needs a second factor in this session. A page goes to Matura for it and comes back. An API key
+// is refused.
 func WithStepUp() RequireOption { return func(n *needs) { n.stepUp = true } }
 
-// WithBearer also accepts Authorization: Bearer with an access token for this app, for agents and scripts. The cookie and
+// WithBearer also accepts Authorization: Bearer with an access token for this app, for agents and scripts,
+// and API keys where Options.APIKeys is set. The cookie and
 // the cross-site rule do not count for such a request.
 func WithBearer() RequireOption { return func(n *needs) { n.bearer = true } }
 
@@ -303,6 +305,10 @@ func (v *visit) admit(n needs) (s *Session, answered bool) {
 			return nil, true
 		}
 	}
+	if n.stepUp && p.APIKey != nil {
+		v.refuse("key_not_allowed", nil)
+		return nil, true
+	}
 	if n.stepUp && !p.MFA {
 		if bearer { // a sign-in does not help a program
 			v.refuse(stepUpRequired, nil)
@@ -318,7 +324,9 @@ func (v *visit) bearer() (*matura.Principal, *Session) {
 	k, ctx := v.k, v.r.Context()
 	token, err := matura.Bearer(v.r.Header.Get("Authorization"))
 	var p *matura.Principal
-	if err == nil {
+	if err == nil && k.o.APIKeys != nil && matura.IsAPIKey(token) {
+		p, err = k.o.APIKeys.Verify(ctx, token)
+	} else if err == nil {
 		var rl *realm
 		if rl, err = k.findRealm(ctx); err == nil {
 			p, err = rl.verifier.Verify(ctx, token)
@@ -333,6 +341,8 @@ func (v *visit) bearer() (*matura.Principal, *Session) {
 		v.refuse(unavailable, nil)
 	case p.TenantID == "":
 		v.refuse("no_organisation", nil)
+	case p.APIKey != nil: // the key is not handed on: another service must not get it as if it were a token
+		return p, &Session{Principal: p, ExpiresAt: p.APIKey.ExpiresAt, kit: k}
 	default:
 		return p, &Session{Principal: p, AccessToken: token, ExpiresAt: time.Unix(p.Claims.ExpiresAt, 0), kit: k}
 	}

@@ -3,6 +3,7 @@
 package maturasignin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,6 +52,9 @@ type Options struct {
 	// Revocations and RolePermissions are handed to the verifier (matura.VerifierOptions).
 	Revocations     *matura.Revocations
 	RolePermissions matura.RolePermissions
+	// APIKeys makes routes with WithBearer take API keys too. From the environment when MATURA_URL and MATURA_APP_SECRET
+	// (the app's own secret) are set; MATURA_APP is the app's slug when that is not its client id.
+	APIKeys *matura.APIKeys
 
 	// HTTPClient makes the calls to the realm and to maturad. Redirects are not followed, and a call to the realm takes
 	// 10 seconds at most, whatever it allows.
@@ -80,6 +84,10 @@ func OptionsFromEnv() (Options, error) {
 	}
 	if o.ClientID == "" {
 		o.ClientID = os.Getenv("MATURA_AUDIENCE")
+	}
+	if own := os.Getenv("MATURA_APP_SECRET"); own != "" && o.MaturaURL != "" && o.ClientID != "" {
+		o.APIKeys = matura.NewAPIKeys(matura.NewClient(o.MaturaURL, o.ClientID, own),
+			cmp.Or(os.Getenv("MATURA_APP"), o.ClientID))
 	}
 	secret := os.Getenv("MATURA_SESSION_SECRET")
 	if secret == "" {
@@ -235,9 +243,10 @@ func (k *Kit) report(r *http.Request, err error) {
 // organisation only.
 type Session struct {
 	Principal *matura.Principal
-	// AccessToken is for calls to services that accept this app's tokens. Do not give it to the browser.
+	// AccessToken is for calls to services that accept this app's tokens. Do not give it to the browser. Empty when
+	// the request came with an API key.
 	AccessToken string    `json:"-"`
-	ExpiresAt   time.Time // of the access token; the kit refreshes it
+	ExpiresAt   time.Time // of the access token, which the kit refreshes, or of the API key
 	kit         *Kit
 }
 
@@ -261,8 +270,14 @@ type Organisation struct {
 // ErrNoMaturaURL: the list of organisations needs Options.MaturaURL.
 var ErrNoMaturaURL = errors.New("maturasignin: set MaturaURL (MATURA_URL) to list organisations")
 
+// ErrKeyNotAllowed: the request came with an API key, which works in one organisation.
+var ErrKeyNotAllowed = errors.New("maturasignin: an API key lists no organisations")
+
 // Organisations lists the person's organisations, from maturad.
 func (s *Session) Organisations(ctx context.Context) ([]Organisation, error) {
+	if s.Principal != nil && s.Principal.APIKey != nil {
+		return nil, ErrKeyNotAllowed
+	}
 	if s.kit == nil || s.kit.matura == nil {
 		return nil, ErrNoMaturaURL
 	}

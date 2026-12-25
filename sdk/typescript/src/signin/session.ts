@@ -23,7 +23,7 @@ export class Session {
   constructor(
     readonly principal: Principal,
     accessToken: string,
-    /** When the access token ends. The kit refreshes it before that; the session itself lasts up to 12 hours. */
+    /** When the access token (or API key) ends. The kit refreshes it before that; the session itself lasts up to 12 hours. */
     readonly expiresAt: Date,
     organisations: (token: string, current: string | null) => Promise<Organisation[]>,
   ) {
@@ -31,7 +31,7 @@ export class Session {
     this.#organisations = organisations;
   }
 
-  /** For calls to other services that accept this app's tokens. Do not send it to the browser. */
+  /** For calls to other services that accept this app's tokens. Do not send it to the browser. Empty when the request came with an API key. */
   get accessToken(): string {
     return this.#token;
   }

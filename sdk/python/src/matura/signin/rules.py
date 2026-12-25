@@ -33,7 +33,7 @@ ERRORS: dict[str, tuple[int, str]] = {
     "unavailable": (503, "Sign-in is not available right now. Try again in a moment."),
 }
 #: Refusals that are JSON whoever asks.
-STATUS = {"signed_out": 401, "step_up_required": 401, "invalid_token": 401, "cross_site": 403,
+STATUS = {"signed_out": 401, "step_up_required": 401, "invalid_token": 401, "cross_site": 403, "key_not_allowed": 403,
           "too_many_permissions": 400, "permissions_not_expanded": 500}
 
 #: Longest value of one cookie, in characters.
