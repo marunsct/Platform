@@ -67,7 +67,7 @@ for (const role of ["owner", "admin"] as Role[]) {
     await held.selectOption({ label: "No role" });
     await roles.getByRole("button", { name: "Save" }).click();
     await expect(roles).toBeHidden();
-    await expect(row.getByText("—").first()).toBeVisible();
+    await expect(row).not.toContainText(/[a-z0-9-]+: [a-z]/); // "app: role"
 
     await row.getByRole("button", { name: "Deactivate" }).click();
     await expect(row.getByText("deactivated")).toBeVisible();
