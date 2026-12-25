@@ -35,6 +35,7 @@ G2 = "0192b7a4-8000-7000-8000-0000000000b2"
 G3 = "0192b7a4-8000-7000-8000-0000000000b3"
 G4 = "0192b7a4-8000-7000-8000-0000000000b4"
 A1 = "0192b7a4-9000-7000-8000-0000000000c1"  # an AI agent (TS15)
+OUTSIDE = {"sub": "2d4d9bb1-6c25-5a11-9a0c-51c5b8a1f0d2", "kind": "client", "client_id": "https://claude.ai/oauth/client.json"}
 
 
 def tokens() -> tuple[dict, list[dict], dict]:
@@ -94,6 +95,11 @@ def tokens() -> tuple[dict, list[dict], dict]:
         {"name": "delegated (an agent acting for a person)", "token": sign(delegated), "valid": True,
          "principal": {**principal, "tenant_roles": [], "permissions": ["note.read"],
                        "actor": {"sub": A1, "kind": "agent", "client_id": "agent-3f9c2a1b7d4e"},
+                       "has": {"note.read": True, "note.write": False, "note.delete": False}}},
+        # an outside MCP client a person connected: no roles at all, and the permissions they ticked
+        {"name": "delegated (an outside program acting for a person)", "valid": True,
+         "token": sign({**delegated, "azp": OUTSIDE["client_id"], "act": OUTSIDE, "roles": []}),
+         "principal": {**principal, "tenant_roles": [], "roles": [], "permissions": ["note.read"], "actor": OUTSIDE,
                        "has": {"note.read": True, "note.write": False, "note.delete": False}}},
         # auth.claims (P5): the same roles and permissions also under the names the app reads; the SDK reads Matura's own
         {"name": "claims also under the app's own names", "valid": True,

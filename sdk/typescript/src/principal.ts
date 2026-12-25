@@ -6,10 +6,14 @@ export type Claims = Record<string, unknown>;
 /** What a principal is: a person, a tenant service account or an AI agent. */
 export type PrincipalKind = "human" | "service" | "agent";
 
-/** The agent acting for the token's subject in a delegated token (the `act` claim, RFC 8693 §4.1). */
+/**
+ * Who acts for the token's subject in a delegated token (the `act` claim, RFC 8693 §4.1): an organisation's agent or
+ * service account, or `client`: an outside program the person connected, whose `clientId` is the https address that
+ * describes it.
+ */
 export interface Actor {
   readonly sub: string;
-  readonly kind: "service" | "agent";
+  readonly kind: "service" | "agent" | "client";
   readonly clientId: string | null;
 }
 
@@ -34,7 +38,7 @@ function actorOf(act: unknown): Actor | null {
   if (!a["sub"]) return null;
   return Object.freeze({
     sub: String(a["sub"]),
-    kind: a["kind"] === "service" ? "service" : "agent",
+    kind: a["kind"] === "service" || a["kind"] === "client" ? a["kind"] : "agent",
     clientId: strOrNull(a["client_id"]),
   });
 }

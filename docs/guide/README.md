@@ -16,6 +16,7 @@ Adding Matura to an app? Start with the file for your stack in [docs/integrate](
 | [Enterprise SSO](sso.md) | tenant admins connecting an OIDC or SAML identity provider (domain verification, setup, sign-in rules) and developers adding home-realm discovery; sessions and MFA reset |
 | [SCIM provisioning](scim.md) | tenant admins letting Okta, Microsoft Entra ID or another SCIM client create, update, deactivate and remove people and groups, and mapping groups to app roles |
 | [Agents and service accounts](agents.md) | tenant admins creating service accounts and AI agents; developers getting agent and delegated (on-behalf-of) tokens, checking them in an app, and exposing an MCP server with Keycloak as its authorisation server |
+| [Outside MCP clients](mcp-clients.md) | operators and owners letting members connect AI assistants to apps; members connecting one |
 | [API keys](api-keys.md) | people and admins making keys for scripts; developers taking them in an app; owners forbidding or shortening them |
 | [Metering, quotas and billing](billing.md) | operators putting meters in plans and sending usage to Stripe, Lago or OpenMeter; developers consuming quota and reporting usage |
 | [Moving from Auth0, Clerk or Keycloak](migrating.md) | operators importing people, organisations and roles with `matura import` |

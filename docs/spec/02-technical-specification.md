@@ -299,6 +299,7 @@ operator roles for people later.
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
 | Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET …/{id}/oversight`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
+| Outside MCP clients | `GET /v1/me/client-consents`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/client-consents`, `DELETE …/{id}`; Keycloak: `POST /internal/v1/outside-client`, `…/outside-consent` |
 | API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
@@ -2280,6 +2281,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_ISOLATION_CHECK_BUDGET` | how long one isolation check may take: `10s` to `30m` (default `2m`); one that runs out is `unproven` (`budget`) |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
+| `MATURA_MCP_CLIENT_HOSTS` | the hosts [outside MCP clients](../guide/mcp-clients.md) may come from, separated by commas (`claude.ai`, `*.example.com`); empty (default): none. The realm is opened for the same hosts by `keycloak/update_realm.py --mcp-hosts` |
 | `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
 | `MATURA_OPERATOR_SERVICE_ACCOUNTS` | `off` (default) refuses operator access to a client's service account that holds the operator role (§4); `on` allows it |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |

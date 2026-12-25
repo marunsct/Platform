@@ -33,6 +33,7 @@ const typed = (p: SecurityPolicy) => ({
   ranges: p.ip_allowlist.join("\n"),
   keys: p.api_keys ?? "on",
   keyDays: p.api_key_max_days ? String(p.api_key_max_days) : "",
+  outside: p.outside_clients ?? "off",
 });
 type Typed = ReturnType<typeof typed>;
 
@@ -59,7 +60,7 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     setForm({ ...now, ...kept });
     if (Object.keys(kept).length) setChanged(true);
   }
-  const { mfa, maxAge, idle, domains, ranges, keys: apiKeys, keyDays } = form;
+  const { mfa, maxAge, idle, domains, ranges, keys: apiKeys, keyDays, outside } = form;
   const [invalid, setInvalid] = useState("");
   // the policy that waits for a yes, and the version it was made from: it turns the second-factor rule off
   const [asking, setAsking] = useState<{ body: SecurityPolicyBody; version: number } | null>(null);
@@ -88,8 +89,8 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     const api_key_max_days = keyDays.trim() ? Number(keyDays) : null;
     if (api_key_max_days !== null && !(Number.isInteger(api_key_max_days) && api_key_max_days >= 1 && api_key_max_days <= 365)) return setInvalid("Give the longest life of a key as 1 to 365 days, or leave it empty.");
     setInvalid("");
-    // a server that does not know API keys refuses their fields
-    const forKeys = p.api_keys ? { api_keys: apiKeys, api_key_max_days } : {};
+    // a server that does not know a field refuses it
+    const forKeys = { ...(p.api_keys ? { api_keys: apiKeys, api_key_max_days } : {}), ...(p.outside_clients ? { outside_clients: outside } : {}) };
     const next = { version: p.version, body: { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges), ...forKeys } };
     if (p.require_mfa && !mfa) return setAsking(next);
     save.mutate(next);
@@ -145,6 +146,19 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
                   {(id) => <Input id={id} inputMode="numeric" value={keyDays} onChange={(e) => set({ keyDays: e.target.value })} />}
                 </Field>
               </>
+            ) : null}
+            {p.outside_clients ? (
+              <Field
+                label="Outside programs"
+                hint={`Such as AI assistants, which a member may let use an app for them: only what the member ticks, for 90 days at most. Every connection is listed under Agents.${p.outside_clients === "off" && !owner ? " Only owners allow them." : ""}`}
+              >
+                {(id) => (
+                  <Select id={id} value={outside} disabled={p.outside_clients === "off" && !owner} onChange={(e) => set({ outside: e.target.value as "on" | "off" })}>
+                    <option value="off">Not allowed</option>
+                    <option value="on">Allowed</option>
+                  </Select>
+                )}
+              </Field>
             ) : null}
           </div>
           {changed ? (

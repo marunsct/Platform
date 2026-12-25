@@ -134,7 +134,7 @@ Nothing changes for permission checks. Check `perms` as for a person. The SDKs a
 ```python
 p = verifier.verify(token)
 p.kind            # "human", "service" or "agent"
-p.actor           # Actor(sub=…, kind="agent", client_id=…) on a delegated token, else None
+p.actor           # Actor(sub=…, kind="agent", client_id=…) on a delegated token, else None; kind "client": an outside program
 p.is_delegated
 ```
 
@@ -196,6 +196,9 @@ The client reads the metadata and then Keycloak's discovery document at
 
 - as the agent itself, with client credentials;
 - for a person, with the authorisation-code flow or the token exchange in §3.
+
+A program that nobody registered, such as an AI assistant a member uses, can connect too once the installation and the
+organisation allow it: [outside MCP clients](mcp-clients.md).
 
 maturad does the same for its own API. `GET /.well-known/oauth-protected-resource` names the realm, and maturad's
 401 answers point to it. An agent asks for `audience=<MATURA_AUDIENCE>` (default `matura-api`) to call maturad. On
@@ -293,7 +296,8 @@ answer is the same. Set `"outcome": "refused"` for what your app refused.
 
 - Per-tool scopes: consent and approvals name permissions, not MCP tools. Give a tool that matters a permission of its own.
 - Approvals answered inside your app's own page.
-- Client ID Metadata Documents and dynamic registration for MCP clients outside the installation.
+- Dynamic registration (RFC 7591) of MCP clients outside the installation; those with a metadata document
+  [can connect](mcp-clients.md).
 - Agent grants issued by a customer's identity provider.
 - SCIM provisioning of agents.
 - OpenFGA relations.

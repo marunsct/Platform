@@ -382,6 +382,7 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
    | **Sign out after idle, in minutes** | Ends sign-ins nobody uses. |
    | **Email domains that may be invited** | One per line. Empty means any address. |
    | **API keys** | Whether scripts may use your apps with [API keys](#how-to-manage-api-keys). Admins can turn them off; only owners allow them again. |
+   | **Outside programs** | Whether members may connect programs such as AI assistants to your apps ([guide](../guide/mcp-clients.md)). Off at first. Only owners turn it on; admins can turn it off. |
    | **Longest life of a key, in days** | For keys made from then on. Empty means 365. |
    | **IP allow-list** | Network addresses members may use Matura from: this portal and Matura's own API. It does not cover your apps. Empty means anywhere. Only owners change it. |
 
