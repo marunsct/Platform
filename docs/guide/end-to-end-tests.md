@@ -16,8 +16,11 @@ built in Docker and runs on the host). The first run downloads Chromium and buil
 | Linked services | `scripts/e2e.sh jobs` | a sample FastAPI and Celery app (`e2e/fixtures/jobs_app.py`; web, worker and beat in containers) on the Compose file's `valkey` profile and Postgres, with Keycloak's tokens, for two organisations: each one's tasks run in its own data, one cannot ask after another's, beat's entry runs for both, a suspended organisation's waiting task is not run, and Valkey refuses the app's user nothing (`e2e_jobs.py`; maturad in development authentication) |
 | Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`), and its level 3 checks against a sample with a cache and Celery tasks (`conformance_jobs_app.py`) on a Valkey container: the honest one passes, the one told to leak fails the right checks; needs no stack |
 | Quick start | `scripts/e2e.sh quickstart` (not part of the whole run) | `make quickstart`'s stack ([quickstart.yaml](../../deploy/compose/quickstart.yaml), project `matura-e2e-quickstart`): its three people sign in with their passwords, the sample app `examples/fastapi` signs Ben in and out, and a restart of maturad seeds nothing again |
+| Examples | `scripts/e2e.sh examples` (not part of the whole run; CI job `e2e-examples`) | the five apps of [`examples/`](../../examples), each in its own image, registered with `matura app apply`, on a stack of their own (project `matura-e2e-examples`). In each web app: sign-in, a cookie no script reads, switching organisation without leaving the app, a second factor for deleting, a role taken away that ends with the next token, and a sign-out that ends Keycloak's session without the browser. Two tabs renew one session across the end of its token, and an old copy of the cookie does not sign the person out. The MCP server's agent, for itself and for a person |
 
-Arguments after `portal` go to Playwright, for example `scripts/e2e.sh portal scim --headed`.
+Arguments after `portal` and `examples` go to Playwright, for example `scripts/e2e.sh portal scim --headed`, or
+`scripts/e2e.sh examples -g Express` for one app. In the examples' stack the four web apps' access tokens live 40 seconds,
+so that the tests see them end.
 
 ## The stack it uses
 
@@ -35,6 +38,7 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 | 27008, 27009 | the conformance stage's sample app and token issuer |
 | 27010 | the sample FastAPI and Celery app of the linked-services stage |
 | 27011, 27012 | the conformance stage's Valkey and the address the checker gives its sample for it |
+| 27020 to 27024 | the examples: FastAPI, Go, MCP, Next.js and Express |
 
 | Variable | Effect |
 |---|---|
@@ -89,7 +93,8 @@ header lists the other settings.
 ## When something fails
 
 Playwright keeps a trace and a screenshot of each failed test in `e2e/test-results/`
-(`npx playwright show-trace <trace.zip>`), and the script saves the stack's logs to `e2e/test-results/compose.log`.
+(`npx playwright show-trace <trace.zip>`), and the script saves the stack's logs to `e2e/test-results/compose.log`. The
+examples' stage also prints the end of each app's log.
 
 The browser tests use the portal that `maturad` embeds (`internal/portal/dist`), which is what ships: after changing
 `web/portal`, run `make portal` before them.
