@@ -69,6 +69,13 @@ class MaturaClientTest {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        server.createContext("/internal/v1/sso-groups", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = groupsAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(groupsStatus, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         server.createContext("/internal/v1/operator-second-factor", ex -> {
             lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             byte[] b = operatorAnswer.getBytes(StandardCharsets.UTF_8);
@@ -118,6 +125,8 @@ class MaturaClientTest {
         assertFalse(lastBody.get().contains("session_id"));
     }
 
+    volatile int groupsStatus = 200;
+    volatile String groupsAnswer = "{}";
     volatile int operatorStatus = 200;
     volatile String operatorAnswer = "{\"operator_second_factor\":\"required\"}";
     volatile int socialStatus = 200;
@@ -321,6 +330,19 @@ class MaturaClientTest {
         assertTrue(a.refused());
         assertEquals("domain_not_verified", a.refusal());
         assertFalse(lastBody.get().contains("user_id"), "no user id before the account exists");
+    }
+
+    @Test
+    void ssoGroupsAreSentAndOnlyAMissingRouteIsNoError() throws Exception {
+        assertTrue(client().ssoGroups("t-acme", "u1", List.of("a", "b")));
+        assertEquals("{\"alias\":\"t-acme\",\"user_id\":\"u1\",\"groups\":[\"a\",\"b\"]}", lastBody.get());
+        groupsStatus = 404;
+        groupsAnswer = "404 page not found";
+        assertFalse(client().ssoGroups("t-acme", "u1", List.of()));
+        assertTrue(lastBody.get().contains("\"groups\":[]"), "none is a list too");
+        groupsStatus = 503;
+        groupsAnswer = "{}";
+        assertThrows(IOException.class, () -> client().ssoGroups("t-acme", "u1", List.of()));
     }
 
     @Test

@@ -31,6 +31,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
@@ -48,16 +49,26 @@ class MaturaSsoAuthenticatorTest {
 
     private HttpServer maturad;
     private int answer = 200;
+    private String allowed = "{\"tenant\":\"acme\"}";
+    private int groupsAnswer = 200;
+    private final List<String> groupsSent = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void start() throws IOException {
         maturad = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         maturad.createContext("/internal/v1/sso-login", ex -> {
             ex.getRequestBody().readAllBytes();
-            byte[] b = (answer == 200 ? "{\"tenant\":\"acme\"}"
+            byte[] b = (answer == 200 ? allowed
                     : "{\"error\":\"access_denied\",\"error_description\":\"domain_not_verified\"}")
                     .getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(answer, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        maturad.createContext("/internal/v1/sso-groups", ex -> {
+            groupsSent.add(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = "{}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(groupsAnswer, b.length);
             ex.getResponseBody().write(b);
             ex.close();
         });
@@ -77,6 +88,7 @@ class MaturaSsoAuthenticatorTest {
         final List<CredentialModel> credentials = new ArrayList<>();
         final List<String> links = new ArrayList<>();
         final List<String> actions = new ArrayList<>();
+        final List<String> groups = new ArrayList<>();
 
         Account verified() {
             verified = true;
@@ -128,6 +140,7 @@ class MaturaSsoAuthenticatorTest {
                 case "getFederationLink" -> federationLink;
                 case "hasRole" -> roles.contains(((RoleModel) a[0]).getName());
                 case "getRequiredActionsStream" -> List.copyOf(actions).stream();
+                case "getAttributeStream" -> "matura_sso_groups".equals(a[0]) ? List.copyOf(groups).stream() : null;
                 default -> null;
             });
         }
@@ -142,6 +155,7 @@ class MaturaSsoAuthenticatorTest {
         Map<String, String> operatorCondition;
         String outcome;
         String error;
+        boolean postLogin; // the account exists and the flow runs with it
 
         SignIn(Account account) {
             this.account = account;
@@ -193,6 +207,7 @@ class MaturaSsoAuthenticatorTest {
             AuthenticationFlowContext context = stub(AuthenticationFlowContext.class, (m, a) -> switch (m) {
                 case "getRealm" -> realm;
                 case "getSession" -> session;
+                case "getUser" -> postLogin ? user : null;
                 case "getAuthenticationSession" -> auth;
                 case "getAuthenticatorConfig" -> config(stepConfig);
                 case "form" -> form[0];
@@ -316,6 +331,33 @@ class MaturaSsoAuthenticatorTest {
     void nothingChangesWhenMaturaRefusesTheAddress() {
         answer = 403;
         new SignIn(new Account().verified()).isRefusedAndKeeps("refused by maturad", "cannot sign in this account");
+    }
+
+    /** The post-login step for an account whose identity provider sent these groups. */
+    private SignIn afterLogin(String... groups) {
+        Account a = new Account().verified();
+        a.groups.addAll(List.of(groups));
+        SignIn s = new SignIn(a);
+        s.postLogin = true;
+        return s;
+    }
+
+    @Test
+    void groupsAreSentOnlyWhenMaturaAsksForThem() {
+        afterLogin("a").signsInAndKeeps("maturad does not ask");
+        allowed = "{\"tenant\":\"acme\",\"groups\":true}";
+        new SignIn(null).signsInAndKeeps("before there is an account");
+        assertEquals(List.of(), groupsSent);
+
+        afterLogin("b", "x".repeat(256), "a").signsInAndKeeps("asked");
+        afterLogin().signsInAndKeeps("no groups");
+        assertEquals(List.of("{\"alias\":\"t-acme\",\"user_id\":\"u1\",\"groups\":[\"a\",\"b\"]}",
+                "{\"alias\":\"t-acme\",\"user_id\":\"u1\",\"groups\":[]}"), groupsSent);
+
+        groupsAnswer = 404;
+        afterLogin("a").signsInAndKeeps("a maturad without the route");
+        groupsAnswer = 500;
+        afterLogin("a").isRefusedAndKeeps("the groups could not be recorded", "unavailable");
     }
 
     /** An interface that answers only what the test needs. */
