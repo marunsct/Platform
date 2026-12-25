@@ -28,17 +28,16 @@ import (
 
 // keysEnv is an organisation, Acme, that uses AgentCanvas and Notes: Ana owns it, Ben is an editor in AgentCanvas.
 type keysEnv struct {
-	t           *testing.T
-	srv         *httptest.Server
-	pool        *pgxpool.Pool
-	logs        *bytes.Buffer
-	op          client
-	ana, ben    client
-	tid, base   string
-	grant       string // Ben's grant
-	canvas      appClient
-	notes       appClient
-	canvasRoles string
+	t         *testing.T
+	srv       *httptest.Server
+	pool      *pgxpool.Pool
+	logs      *bytes.Buffer
+	op        client
+	ana, ben  client
+	tid, base string
+	grant     string // Ben's grant
+	canvas    appClient
+	notes     appClient
 }
 
 var apiKeyShape = regexp.MustCompile(`^mk_[A-Za-z0-9_-]{43}$`)

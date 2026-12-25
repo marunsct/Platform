@@ -392,6 +392,7 @@ operations:
   getAppEntitlements: {class: never}
   verifyAPIKey: {class: never}
   recordOversight: {class: never}
+  recordAppEvents: {class: never}
   getAppSnapshot: {class: never}
   listAppBindings: {class: never}
   getAppBinding: {class: never}
