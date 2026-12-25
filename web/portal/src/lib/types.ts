@@ -396,6 +396,10 @@ export interface Agent {
   status: "active" | "deactivated";
   expires_at: string | null;
   secret_rotated_at: string;
+  /** required: a person allows it before it acts for them. */
+  consent?: "implicit" | "required";
+  /** To within five minutes; null: none since maturad records it. */
+  last_token_at?: string | null;
   version: number;
   created_by: string | null;
   created_at: string;
@@ -443,6 +447,8 @@ export interface AuditFilter {
   to: string;
   /** "assistant": only changes made through the in-product assistant. */
   via?: string;
+  /** "refused": only what was refused. */
+  outcome?: "refused";
 }
 
 /** A destination the audit log streams to (spec §13.3). */

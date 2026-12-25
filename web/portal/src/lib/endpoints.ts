@@ -183,7 +183,7 @@ export function endpoints(api: ApiClient) {
     rotateAgentSecret: (tid: string, id: string) => api.post<AgentWithSecret>(`${t(tid)}/agents/${id}:rotate-secret`),
     deleteAgent: (tid: string, id: string) => api.del(`${t(tid)}/agents/${id}`),
 
-    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", include: "names", ...q })}`),
+    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string; limit?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", include: "names", ...q })}`),
     /** The chain's events of the range as NDJSON, oldest first. */
     exportAudit: (tid: string, range: { from: string; to: string }) => {
       const p = query(range);

@@ -8,7 +8,7 @@ import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
-import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
+import { PageHeader, QueryView, errorText, formatDate, relative } from "../app/states";
 import type { Agent, AgentWithSecret } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FilterBar, FormDialog, Input, Select, StatusBadge, useToast } from "../ui";
 import { chosenGrants, RolesPart, TokenPart, type RoleChoice } from "./agents/Extras";
@@ -17,6 +17,8 @@ import { usePageSearch } from "./usePageSearch";
 const ChangeRoles = lazy(() => import("./agents/ChangeRoles").then((m) => ({ default: m.ChangeRoles })));
 
 const AgentKeys = lazy(() => import("./agents/ApiKeys").then((m) => ({ default: m.AgentKeys })));
+
+const Activity = lazy(() => import("./agents/Activity").then((m) => ({ default: m.Activity })));
 
 /** The credentials, shown once: closing the dialog forgets them. */
 function SecretDialog({ tid, agent, onClose }: { tid: string; agent: AgentWithSecret | null; onClose: () => void }) {
@@ -125,7 +127,7 @@ function AgentsContent() {
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
-  const [search, setSearch] = usePageSearch<{ q?: string }>();
+  const [search, setSearch] = usePageSearch<{ q?: string; agent?: string }>();
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
@@ -221,7 +223,9 @@ function AgentsContent() {
                     cell: (a) => (
                       <div className="min-w-0 py-1">
                         <div className="flex flex-wrap items-center gap-1.5 font-medium break-words text-fg">
-                          {a.name}
+                          <button type="button" title="What it did" onClick={() => setSearch({ agent: a.id })} className="min-w-0 rounded-sm text-left break-words hover:underline">
+                            {a.name}
+                          </button>
                           <Badge>{a.kind === "agent" ? "agent" : "service"}</Badge>
                         </div>
                         <div className="font-mono text-small break-all text-fg-muted">{a.client_id}</div>
@@ -247,13 +251,17 @@ function AgentsContent() {
                     },
                   },
                   { id: "status", header: "Status", cell: (a) => <StatusBadge kind="user" status={a.status} /> },
+                  { id: "token", header: "Last token", className: "text-fg-muted", cell: (a) => (a.last_token_at ? relative(a.last_token_at) : "—") },
                   { id: "expires", header: "Expires", className: "text-fg-muted", cell: (a) => formatDate(a.expires_at) },
                   { id: "rotated", header: "Secret rotated", className: "text-fg-muted", cell: (a) => formatDate(a.secret_rotated_at) },
                 ]}
                 inlineActions={4}
-                actions={!canManage ? undefined : (a) => {
+                actions={(a) => {
+                  const activity = { label: "Activity", onSelect: () => setSearch({ agent: a.id }) };
+                  if (!canManage) return [activity];
                   const toggling = toggle.isPending && toggle.variables?.id === a.id;
                   return [
+                    activity,
                     { label: "Change roles", onSelect: () => setChanging(a.id) },
                     ...(a.kind === "service" ? [{ label: "API keys", onSelect: () => setKeysOf(a.id) }] : []),
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
@@ -274,6 +282,11 @@ function AgentsContent() {
         }}
       </QueryView>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
+      {agents.data && search.agent ? (
+        <Suspense fallback={null}>
+          <Activity key={search.agent} tid={tid} id={search.agent} agent={agents.data.find((a) => a.id === search.agent)} canManage={canManage} onClose={() => setSearch({ agent: undefined })} />
+        </Suspense>
+      ) : null}
       {roled ? (
         <Suspense fallback={null}>
           <ChangeRoles key={roled.id} tid={tid} agent={roled} onClose={() => setChanging(null)} />
