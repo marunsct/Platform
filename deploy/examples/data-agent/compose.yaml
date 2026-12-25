@@ -5,7 +5,7 @@
 # "Run it only when the app has stopped writing" and "The login the agent needs".
 #
 # Needs, next to this file:
-#   agent.env        MATURA_URL, MATURA_APP, MATURA_CLIENT_SECRET (the app's own secret) and DATABASE_URL (the delete
+#   agent.env        MATURA_URL, MATURA_APP, MATURA_APP_SECRET (the app's own secret) and DATABASE_URL (the delete
 #                    login's address). Not committed; mode 0600. Nothing in it is ever printed by the agent.
 services:
   app:
