@@ -32,6 +32,8 @@ describe("a sentence for an audit event", () => {
     ["Ana Ito gave 3 people the role collection Editors.", "role_collection.assigned", { target: `tenants/${ORG}/role-collections/c1`, data: { people: 3, group: "" } }],
     ["Ana Ito invited dan@acme.example as member (through the assistant).", "invitation.created", { actor: { ...ana, via: { kind: "assistant" } }, data: { email: "dan@acme.example", tenant_role: "member" } }],
     ["Ana Ito was refused a request (ip not allowed).", "authz.denied", { data: { reason: "ip-not-allowed" } }],
+    ["olu@host.example was made an operator from the command line.", "operator.added", { tenant_id: null, actor: { kind: "system", id: null, email: "" }, target: `users/${BEN}`, data: { email: "olu@host.example", by: "maturad operator" } }],
+    ["olu@host.example was removed as an operator from the command line.", "operator.removed", { tenant_id: null, actor: { kind: "system", id: null, email: "" }, target: `users/${BEN}`, data: { email: "olu@host.example", by: "maturad operator" } }],
     ["Ana Ito recorded evidence: restore test.", "evidence.restore-test", { data: { kind: "restore-test" } }],
   ])("%s", (want, action, more) => {
     expect(say(action, more)).toBe(want);

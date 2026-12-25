@@ -44,11 +44,11 @@ describe("audit filters", () => {
   it("fetch when typing pauses, not at each keystroke", async () => {
     const { calls } = renderPortal("/t/t1/audit", { ...signedIn("owner"), "GET /v1/tenants/t1/audit": { body: { items: [] } } });
     await screen.findByText("No events match");
-    const box = screen.getByLabelText("Filter by action");
+    const box = screen.getByLabelText("Filter by actor");
     for (const value of ["m", "me", "mem"]) fireEvent.change(box, { target: { value } });
     const audit = () => calls.filter((c) => c.includes("/audit?"));
     expect(audit()).toHaveLength(1);
     await waitFor(() => expect(audit()).toHaveLength(2));
-    expect(audit()[1]).toContain("action=mem");
+    expect(audit()[1]).toContain("actor=mem");
   });
 });
