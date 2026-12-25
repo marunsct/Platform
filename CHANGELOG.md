@@ -1050,6 +1050,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   signs in from the command line, in the browser and with the second factor, through the realm's new public client
   `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;
   `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. Only its owner can read the file that keeps it.
+- **`matura app init`** writes a first manifest and the schema by which an editor checks it; **`matura app schema`** prints
+  that schema, `docs/contract/manifest.schema.json` ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
 - **`matura token create`, `list` and `revoke`** for operator tokens: a new token goes to a file, never to the output.
 - **`matura doctor [--json]`** checks the address, the clocks, the sign-in, the operator role, the second factor and the
   versions, with a fix for each problem. `GET /admin/v1/stats` has a new field `version`.
