@@ -174,7 +174,8 @@ describe("a refused deletion", () => {
     expect((await dialog.findByRole("alert")).textContent).toContain("Robot is used by a sync.");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Robot" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
