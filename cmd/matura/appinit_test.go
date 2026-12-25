@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func TestAppInitWritesAManifestTheServerAccepts(t *testing.T) {
 	m := initialised(t)
 	if m.Slug != "notes" || m.Name != "Notes" || !m.Auth.PublicClient || m.DefaultRole != "reader" || m.OwnerRole != "admin" ||
 		len(m.Auth.RedirectURIs) != 1 || m.Auth.RedirectURIs[0] != "http://localhost:8000/auth/callback" ||
+		!slices.Equal(m.Auth.PostLogoutRedirectURIs, []string{"http://localhost:8000/"}) ||
 		len(m.Roles) != 3 || len(m.Permissions) != 2 || m.Services != nil || m.Data != nil || m.Events != nil {
 		t.Errorf("%+v", m)
 	}
@@ -80,6 +82,24 @@ func TestAppInitWritesAManifestTheServerAccepts(t *testing.T) {
 	t.Setenv("MATURA_DEV_USER", uuid.NewString())
 	if code, out, errs := runApp(t, "", "apply", "matura.yaml"); code != 0 || !strings.Contains(out, "ledger: registered") {
 		t.Errorf("exit %d\n%s%s", code, out, errs)
+	}
+}
+
+// TestAppInitPostLogoutAddresses: the start page of every origin that sign-in returns to, once; an app of a phone has none.
+func TestAppInitPostLogoutAddresses(t *testing.T) {
+	for _, c := range []struct{ redirects, want []string }{
+		{[]string{"https://a.example.com/cb?x=1", "com.example.app:/cb", "https://a.example.com/other/*", "http://localhost:3000/cb"},
+			[]string{"https://a.example.com/", "http://localhost:3000/"}},
+		{[]string{"com.example.app:/cb"}, nil},
+	} {
+		inDirectory(t, "notes")
+		var args []string
+		for _, r := range c.redirects {
+			args = append(args, "--redirect", r)
+		}
+		if got := initialised(t, args...).Auth.PostLogoutRedirectURIs; !slices.Equal(got, c.want) {
+			t.Errorf("%q: %q, want %q", c.redirects, got, c.want)
+		}
 	}
 }
 

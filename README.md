@@ -153,7 +153,7 @@ from a backup.
 | API | [OpenAPI document](api/openapi.yaml) |
 | Design | [Specifications](docs/spec/README.md), [decisions](docs/adr/README.md), [product definition](docs/plan/16-product-definition.md) |
 | Contributors | [CONTRIBUTING.md](CONTRIBUTING.md), then [HANDOVER.md](HANDOVER.md) |
-| Coding agents | [AGENTS.md](AGENTS.md); an index of the guides: [llms.txt](llms.txt) |
+| Coding agents | adding Matura to an app: [docs/integrate](docs/integrate/README.md); working on Matura: [AGENTS.md](AGENTS.md); an index of the guides: [llms.txt](llms.txt) |
 | Security reports | [SECURITY.md](SECURITY.md) |
 
 ## Licence

@@ -3,8 +3,8 @@
 # Fails when something Matura's code depends on has a licence that is not in the list below (ADR 0002: open-source
 # components only). A new licence is added here only after a review that it is an OSI-approved one we accept.
 #
-#   scripts/ci/licences.sh go        both Go modules (needs go)
-#   scripts/ci/licences.sh python    the Python SDK with every extra (needs uv)
+#   scripts/ci/licences.sh go        the Go modules: Matura, its SDK and the example in Go (needs go)
+#   scripts/ci/licences.sh python    the Python SDK with every extra, and the example of an MCP server (needs uv)
 #   scripts/ci/licences.sh npm       what the portal, the TypeScript SDK and the examples use (needs node; run npm ci in the
 #                                    first two)
 set -euo pipefail
@@ -17,7 +17,7 @@ join() { local IFS=$1; shift; echo "$*"; }
 
 case "${1:-}" in
 go)
-    for module in . sdk/go; do
+    for module in . sdk/go examples/go; do
         echo "# $module"
         (cd "$module" && go run github.com/google/go-licenses/v2@v2.0.1 check ./... \
             --ignore github.com/marunsct/Platform --allowed_licenses="$(join , "${spdx[@]}")")
@@ -31,9 +31,11 @@ python)
         "Apache-2.0 OR BSD-2-Clause" "Apache-2.0 OR BSD-3-Clause" "MIT AND PSF-2.0"
         # psycopg, an extra the application installs and loads; Matura ships none of it
         "LGPL-3.0-only" "GNU Lesser General Public License v3 (LGPLv3)")
-    cd sdk/python
-    uv run --locked --all-extras --no-dev --with pip-licenses==5.5.5 \
-        pip-licenses --from=mixed --ignore-packages matura --allow-only="$(join ';' "${python[@]}")"
+    for project in sdk/python examples/mcp; do
+        echo "# $project"
+        (cd "$project" && uv run --locked --all-extras --no-dev --with pip-licenses==5.5.5 \
+            pip-licenses --from=mixed --ignore-packages matura notes-mcp --allow-only="$(join ';' "${python[@]}")")
+    done
     ;;
 npm)
     for package in web/portal sdk/typescript sdk/react examples/express examples/nextjs; do
