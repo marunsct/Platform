@@ -19,6 +19,7 @@ You use apps that sign you in through Matura. This page covers joining, signing 
 - [How to create or leave an organisation](#how-to-create-or-leave-an-organisation)
 - [How to answer a request for approval](#how-to-answer-a-request-for-approval)
 - [How to look after your account](#how-to-look-after-your-account)
+- [How to change the language](#how-to-change-the-language)
 - [How to download your data, or delete your account](#how-to-download-your-data-or-delete-your-account)
 - [What deleting your account erases](#what-deleting-your-account-erases)
 
