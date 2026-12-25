@@ -10886,7 +10886,9 @@ paths:
         Owners. The same body as `POST`, with the connection's protocol unchanged (422 otherwise). Keycloak reads the
         discovery document or metadata again and updates the identity provider in place: account links, `sso_only`
         and `jit_provisioning` stay. An omitted `client_secret` keeps the stored one; an omitted `display_name`,
-        `default_tenant_role` or SAML attribute name keeps its current value. Recorded as `sso.updated`.
+        `default_tenant_role` or SAML attribute name keeps its current value. A connection made from `metadata_xml`
+        keeps the metadata when neither `metadata_xml` nor `metadata_url` is sent. 409 while another change of the
+        connection is under way. Recorded as `sso.updated`.
       tags: [sso]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -10914,6 +10916,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
@@ -11012,7 +11016,7 @@ paths:
       description: |
         Owners and admins. Imports the stored discovery or metadata URL again and updates the identity provider in
         Keycloak, for example after a signing certificate was replaced. Nothing is retyped. Recorded as
-        `sso.refreshed`.
+        `sso.refreshed`. 409 `metadata-uploaded` when the metadata was uploaded as a file: send the new one with `PUT`.
       tags: [sso]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -11029,6 +11033,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '502':
@@ -15313,7 +15319,13 @@ components:
         metadata_url:
           type: string
           format: uri
-          description: SAML IdP metadata.
+          description: SAML IdP metadata. For SAML, send this or `metadata_xml`.
+        metadata_xml:
+          type: string
+          maxLength: 262144
+          description: >-
+            The SAML metadata itself, for an IdP whose metadata Keycloak cannot fetch: UTF-8, without a document type
+            declaration. It is not stored; `config` keeps its hash.
         email_attribute:
           type: string
           description: SAML attribute holding the email (default `email`).
@@ -15342,7 +15354,9 @@ components:
           type: string
         config:
           type: object
-          description: Non-secret settings (discovery or metadata URL, client id, IdP entity id, attribute names).
+          description: >-
+            Non-secret settings (discovery or metadata URL, client id, IdP entity id, attribute names). SAML metadata
+            uploaded as a file has `metadata_source` `file`, `metadata_sha256` and `metadata_uploaded_at` instead of a URL.
           additionalProperties:
             type: string
         default_tenant_role:
@@ -15494,6 +15508,7 @@ components:
         - keys-not-a-ring
         - last-owner
         - last-sign-in-method
+        - metadata-uploaded
         - method-not-allowed
         - no-authorization-model
         - not-batchable

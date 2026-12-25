@@ -34,8 +34,8 @@ go test -count=1 -p 1 -v -run 'AgainstKeycloak|^TestRealmExportImports$' ./inter
 grep -vE '^(=== |\{)' "$log" || true
 # a test that skips itself would make this job pass while it checks nothing
 passed="$(grep -c -- '^--- PASS' "$log" || true)"
-if [ "$status" != 0 ] || grep -q -- '^--- SKIP' "$log" || [ "$passed" -lt 4 ]; then
-    echo "expected the four Keycloak tests to run and pass; $passed passed" >&2
+if [ "$status" != 0 ] || grep -q -- '^--- SKIP' "$log" || [ "$passed" -lt 5 ]; then
+    echo "expected the five Keycloak tests to run and pass; $passed passed" >&2
     docker logs "$name" 2>&1 | grep -E 'ERROR|WARN' | tail -n 20 >&2 || true
     exit 1
 fi

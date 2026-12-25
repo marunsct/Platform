@@ -212,6 +212,88 @@ func TestAgainstKeycloak(t *testing.T) {
 	}
 }
 
+// TestImportMetadataFileAgainstKeycloak: Keycloak takes SAML metadata as a file, reads from it what it reads at an
+// address, and keeps the settings through a read and a write back, as a change without a new file does.
+func TestImportMetadataFileAgainstKeycloak(t *testing.T) {
+	base := strings.TrimRight(os.Getenv("MATURA_TEST_KEYCLOAK_URL"), "/")
+	if base == "" {
+		t.Skip("MATURA_TEST_KEYCLOAK_URL is not set")
+	}
+	ctx := context.Background()
+	adm := masterAdmin(t, base)
+	realm, secret := "matura-it-"+randomHex(4), "integration-test-secret-0123456789"
+	export := realmExport(t)
+	var clients []any
+	for _, c := range export["clients"].([]any) {
+		if m := c.(map[string]any); m["clientId"] == "matura-admin" {
+			m["secret"] = secret
+			clients = append(clients, m)
+		}
+	}
+	adm.call(t, "POST", "/admin/realms", map[string]any{"realm": realm, "enabled": true, "attributes": export["attributes"],
+		"clients": clients, "users": export["users"]}, nil, http.StatusCreated)
+	t.Cleanup(func() { adm.call(t, "DELETE", "/admin/realms/"+realm, nil, nil, http.StatusNoContent) })
+	c, err := keycloak.New(keycloak.Config{BaseURL: base, Realm: realm, ClientID: "matura-admin", ClientSecret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	address := base + "/realms/" + realm + "/protocol/saml/descriptor"
+	res, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("the realm's metadata: %d %v", res.StatusCode, err)
+	}
+	byAddress, err := c.ImportConfig(ctx, "saml", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byFile, err := c.ImportConfigFile(ctx, "saml", file)
+	if err != nil {
+		t.Fatalf("import of a file: %v", err)
+	}
+	for _, k := range []string{"idpEntityId", "singleSignOnServiceUrl", "singleLogoutServiceUrl", "signingCertificate"} {
+		if byFile[k] == "" || byFile[k] != byAddress[k] {
+			t.Errorf("%s: %q from the file, %q from the address", k, byFile[k], byAddress[k])
+		}
+	}
+	// what internal/api answers as metadata Keycloak could not read
+	var kerr *keycloak.Error
+	if cfg, err := c.ImportConfigFile(ctx, "saml", []byte("<EntityDescriptor")); err == nil {
+		if cfg["singleSignOnServiceUrl"] != "" {
+			t.Errorf("a broken file: %v", cfg)
+		}
+	} else if !errors.As(err, &kerr) || (kerr.Status != http.StatusBadRequest && kerr.Status != http.StatusInternalServerError) {
+		t.Errorf("a broken file: %v", err)
+	}
+
+	idp := keycloak.IdentityProvider{Alias: "t-file", DisplayName: "File", ProviderID: "saml", Enabled: true, Config: byFile}
+	if err := c.PutIdentityProvider(ctx, idp, nil); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.IdentityProvider(ctx, "t-file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.DisplayName, idp.Config = "File, renamed", held.Config
+	if err := c.PutIdentityProvider(ctx, idp, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.IdentityProvider(ctx, "t-file")
+	if err != nil || after.DisplayName != "File, renamed" {
+		t.Fatalf("after the change: %+v %v", after, err)
+	}
+	for _, k := range []string{"idpEntityId", "singleSignOnServiceUrl", "signingCertificate"} {
+		if after.Config[k] != byFile[k] {
+			t.Errorf("%s after the change: %q, was %q", k, after.Config[k], byFile[k])
+		}
+	}
+}
+
 // TestRealmExportImports loads keycloak/realm/matura-realm.json into a throwaway realm, when the Keycloak under test
 // has Matura's extension (its authenticators are named in the flows).
 func TestRealmExportImports(t *testing.T) {

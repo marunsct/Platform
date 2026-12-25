@@ -176,3 +176,91 @@ describe("a connection", () => {
     expect(screen.queryByRole("switch", { name: "Create accounts at first sign-in" })).toBeNull();
   });
 });
+
+describe("SAML metadata from a file", () => {
+  const xml = '<EntityDescriptor entityID="https://idp.acme.test"/>';
+  const connection = {
+    tenant_id: "t1", alias: "t-acme", protocol: "saml", display_name: "Acme ADFS", sso_only: false, jit_provisioning: "on", default_tenant_role: "member", version: 3,
+    config: { metadata_source: "file", metadata_sha256: "ab", metadata_uploaded_at: "2026-12-12T09:00:00Z" }, certificate_expires_at: "2028-03-04T12:00:00Z",
+    idp_hint: "t-acme", redirect_uri: "https://kc.test/cb", metadata_url: "https://kc.test/cb/descriptor", has_client_secret: false,
+  };
+  const choose = (field: HTMLElement, content: string) => fireEvent.change(field, { target: { files: [new File([content], "metadata.xml", { type: "text/xml" })] } });
+  const routes = (sent: unknown[], over: Routes = {}): Routes => ({
+    ...signedIn("owner"),
+    "GET /v1/tenants/t1/domains": { body: { items: [] } },
+    "GET /v1/tenants/t1/sso": { body: connection },
+    "PUT /v1/tenants/t1/sso": (body) => {
+      sent.push(body);
+      return { body: { ...connection, version: 4 } };
+    },
+    ...over,
+  });
+
+  it("connects a provider; a file too large is not sent", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes(sent, {
+      "GET /v1/tenants/t1/sso": problem(404, "not-found", "not found"),
+      "POST /v1/tenants/t1/sso": (body) => {
+        sent.push(body);
+        return { status: 201, body: connection };
+      },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect an identity provider" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Connect an identity provider" }));
+    fireEvent.change(dialog.getByLabelText("Protocol"), { target: { value: "saml" } });
+    fireEvent.change(dialog.getByLabelText("Name shown on the sign-in page"), { target: { value: "Acme ADFS" } });
+    expect(dialog.getByRole("radio", { name: "Address" })).toHaveProperty("checked", true);
+    fireEvent.click(dialog.getByRole("radio", { name: "File" }));
+    expect(dialog.queryByLabelText("Identity provider metadata URL")).toBeNull();
+    const connect = dialog.getByRole("button", { name: "Connect" });
+    fireEvent.click(connect);
+    expect((await dialog.findByRole("alert")).textContent).toContain("Choose the identity provider's metadata file");
+    choose(dialog.getByLabelText("Metadata file"), xml + " ".repeat(256 * 1024));
+    fireEvent.click(connect);
+    expect((await dialog.findByRole("alert")).textContent).toContain("larger than 256 kB");
+    // a file chosen before the address was picked instead is not kept unseen
+    fireEvent.click(dialog.getByRole("radio", { name: "Address" }));
+    fireEvent.click(dialog.getByRole("radio", { name: "File" }));
+    fireEvent.click(connect);
+    expect((await dialog.findByRole("alert")).textContent).toContain("Choose the identity provider's metadata file");
+    choose(dialog.getByLabelText("Metadata file"), xml);
+    fireEvent.click(connect);
+    await screen.findByText("Identity provider connected");
+    expect(sent).toEqual([{ protocol: "saml", display_name: "Acme ADFS", default_tenant_role: "member", metadata_xml: xml }]);
+  });
+
+  it("shows when it was uploaded and when the certificate expires; an edit without a new file sends none", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes(sent));
+    await screen.findByText(/^Metadata: uploaded on .*2026\. It is not read again by itself/);
+    await screen.findByText(/signing certificate expires on .*2028/);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Edit the identity provider" }));
+    dialog.getByLabelText("Upload a new file");
+    fireEvent.change(dialog.getByLabelText("Name shown on the sign-in page"), { target: { value: "Acme people" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await screen.findByText("Identity provider saved");
+    expect(sent).toEqual([{ protocol: "saml", display_name: "Acme people", default_tenant_role: "member" }]);
+  });
+
+  it("is replaced by a new file, or by an address", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes(sent));
+    const edit = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      return within(await screen.findByRole("dialog", { name: "Edit the identity provider" }));
+    };
+    let dialog = await edit();
+    choose(dialog.getByLabelText("Upload a new file"), xml);
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    dialog = await edit();
+    fireEvent.click(dialog.getByRole("radio", { name: "Address" }));
+    fireEvent.change(dialog.getByLabelText("Identity provider metadata URL"), { target: { value: "https://idp.acme.test/metadata" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[0]).toMatchObject({ metadata_xml: xml });
+    expect(sent[1]).toEqual({ protocol: "saml", display_name: "Acme ADFS", default_tenant_role: "member", metadata_url: "https://idp.acme.test/metadata" });
+  });
+});

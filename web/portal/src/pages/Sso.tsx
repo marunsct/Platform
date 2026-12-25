@@ -13,7 +13,7 @@ import { Card, PageHeader, QueryView, errorText, formatDate, formatDateTime } fr
 import { ApiError } from "../lib/api";
 import { cleared, prefill } from "../lib/prefill";
 import { TENANT_ROLES, type SSOConnection, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
-import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, Section, Select, Switch, useToast } from "../ui";
+import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, RadioCards, Section, Select, Switch, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 function DomainsSection() {
@@ -203,6 +203,10 @@ function SetupSteps() {
 }
 
 const blank: SSOInput = { protocol: "oidc", display_name: "", discovery_url: "", client_id: "", client_secret: "", metadata_url: "", default_tenant_role: "member" };
+/** The most maturad takes as metadata_xml. */
+const METADATA_LIMIT = 256 * 1024;
+type MetadataSource = "address" | "file";
+const uploaded = (c: SSOConnection | null) => c?.config.metadata_source === "file";
 
 function ConnectionSection() {
   const { ep } = useApp();
@@ -212,13 +216,23 @@ function ConnectionSection() {
   const [form, setForm] = useState<SSOInput | null>(null);
   // the connection as it was when its form was opened; null: a new one is connected
   const [editing, setEditing] = useState<SSOConnection | null>(null);
+  // SAML: where the identity provider's metadata comes from
+  const [source, setSource] = useState<MetadataSource>("address");
+  const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
   const conn = useConnection(tid);
   const path = `/v1/tenants/${encodeURIComponent(tid)}/sso`;
   const read = () => qc.invalidateQueries({ queryKey: keys.sso(tid) });
   const save = useMutation({
-    mutationFn: (body: SSOInput) => (editing ? ep.client.request<SSOConnection>("PUT", path, { body, version: editing.version }) : ep.createSSO(tid, body)),
+    mutationFn: async ({ metadata, ...body }: SSOInput & { metadata?: File }) => {
+      if (metadata) {
+        body.metadata_xml = await metadata.text().catch(() => {
+          throw new Error("Couldn't read the file. Choose it again.");
+        });
+      }
+      return editing ? ep.client.request<SSOConnection>("PUT", path, { body, version: editing.version }) : ep.createSSO(tid, body);
+    },
     onSuccess: () => {
       setForm(null);
       void read();
@@ -249,15 +263,16 @@ function ConnectionSection() {
     onError: (e) => void (!removing && toast.error("Couldn't disconnect", errorText(e))),
   });
   const set = (k: keyof SSOInput, v: string) => setForm((f) => (f ? { ...f, [k]: v } : f));
-  const startConnecting = () => {
-    setError("");
-    setEditing(null);
-    setForm({ ...blank });
-  };
-  const startEditing = (c: SSOConnection) => {
+  const openForm = (c: SSOConnection | null, values: SSOInput) => {
     setError("");
     setEditing(c);
-    setForm({
+    setSource(uploaded(c) ? "file" : "address");
+    setFile(null);
+    setForm(values);
+  };
+  const startConnecting = () => openForm(null, { ...blank });
+  const startEditing = (c: SSOConnection) => {
+    openForm(c, {
       protocol: c.protocol,
       display_name: c.display_name,
       discovery_url: c.config.discovery_url ?? "",
@@ -274,9 +289,7 @@ function ConnectionSection() {
   useEffect(() => {
     if (!search.connect || !known) return;
     if (isOwner && unconnected) {
-      setError("");
-      setEditing(null);
-      setForm({ ...blank, ...(prefill("sso", search).values as Partial<SSOInput>) });
+      openForm(null, { ...blank, ...(prefill("sso", search).values as Partial<SSOInput>) });
     }
     setSearch({ connect: false, ...cleared("sso") });
   }, [search.connect, known, unconnected, isOwner]);
@@ -290,6 +303,10 @@ function ConnectionSection() {
       if (!form.discovery_url?.trim() || !form.client_id?.trim()) return setError("Issuer URL and client ID are required.");
       if (!secret && !editing) return setError("The client secret is required.");
       Object.assign(body, { discovery_url: form.discovery_url.trim(), client_id: form.client_id.trim(), ...(secret ? { client_secret: secret } : {}) });
+    } else if (source === "file") {
+      if (!file && !uploaded(editing)) return setError("Choose the identity provider's metadata file.");
+      if (file && file.size > METADATA_LIMIT) return setError("That file is larger than 256 kB. SAML metadata is usually under 50 kB.");
+      if (file) return save.mutate({ ...body, metadata: file });
     } else {
       if (!form.metadata_url?.trim()) return setError("The identity provider's metadata URL is required.");
       body.metadata_url = form.metadata_url.trim();
@@ -366,6 +383,14 @@ function ConnectionSection() {
                     ) : null,
                   )}
                 </dl>
+                {uploaded(c) ? (
+                  <p className="text-body text-fg-muted">
+                    Metadata: uploaded on {formatDate(c.config.metadata_uploaded_at)}. It is not read again by itself: upload the new file when your identity provider's certificate changes.
+                  </p>
+                ) : null}
+                {c.certificate_expires_at ? (
+                  <p className="text-body text-fg-muted">Your identity provider's signing certificate expires on {formatDate(c.certificate_expires_at)}.</p>
+                ) : null}
                 {isOwner ? (
                   <Switch
                     className="border-t border-border pt-3"
@@ -399,7 +424,10 @@ function ConnectionSection() {
         {editing ? null : (
           <Field label="Protocol">
             {(id) => (
-              <Select id={id} value={form?.protocol ?? "oidc"} onChange={(e) => set("protocol", e.target.value as SSOProtocol)}>
+              <Select id={id} value={form?.protocol ?? "oidc"} onChange={(e) => {
+                  set("protocol", e.target.value as SSOProtocol);
+                  setFile(null);
+                }}>
                 <option value="oidc">OpenID Connect</option>
                 <option value="saml">SAML 2.0</option>
               </Select>
@@ -408,9 +436,32 @@ function ConnectionSection() {
         )}
         <Field label="Name shown on the sign-in page">{(id) => <Input id={id} autoFocus placeholder="Acme Okta" value={form?.display_name ?? ""} onChange={(e) => set("display_name", e.target.value)} />}</Field>
         {form?.protocol === "saml" ? (
-          <Field label="Identity provider metadata URL" hint="Okta: Sign On tab → Metadata URL. Entra: App Federation Metadata Url.">
-            {(id) => <Input id={id} placeholder="https://…/metadata" value={form.metadata_url ?? ""} onChange={(e) => set("metadata_url", e.target.value)} />}
-          </Field>
+          <>
+            <RadioCards
+              label="Identity provider metadata"
+              options={[
+                { value: "address", label: "Address", description: "Read from your identity provider." },
+                { value: "file", label: "File", description: "For metadata that is not on the internet." },
+              ]}
+              value={source}
+              onChange={(v) => {
+                setSource(v);
+                setFile(null); // the file field comes back empty
+              }}
+            />
+            {source === "address" ? (
+              <Field label="Identity provider metadata URL" hint="Okta: Sign On tab → Metadata URL. Entra: App Federation Metadata Url.">
+                {(id) => <Input id={id} placeholder="https://…/metadata" value={form.metadata_url ?? ""} onChange={(e) => set("metadata_url", e.target.value)} />}
+              </Field>
+            ) : (
+              <Field
+                label={uploaded(editing) ? "Upload a new file" : "Metadata file"}
+                hint={uploaded(editing) ? "Without a file, the metadata you uploaded stays." : "Download the metadata file (XML) from your identity provider."}
+              >
+                {(id) => <Input id={id} type="file" accept=".xml,application/xml,text/xml" className="h-auto py-1.5 file:mr-3 file:rounded-sm file:border file:border-border-strong file:bg-bg-muted file:px-2 file:text-fg pointer-coarse:h-auto" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />}
+              </Field>
+            )}
+          </>
         ) : (
           <>
             <Field label="Issuer URL" hint="Or its /.well-known/openid-configuration address.">

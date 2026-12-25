@@ -199,6 +199,30 @@ func TestPutIdentityProviderReplaces(t *testing.T) {
 	}
 }
 
+// TestImportConfigFileIsMultipart: the file goes as a form with the parts Keycloak's import takes, and a refused token
+// is renewed once as in any call.
+func TestImportConfigFileIsMultipart(t *testing.T) {
+	f := keycloaktest.New(t)
+	c := newClient(t, f)
+	ctx := context.Background()
+	const file = "<EntityDescriptor>\r\nä</EntityDescriptor>"
+	f.FileImports[file] = map[string]string{"idpEntityId": "https://idp.acme.test"}
+	for range 2 {
+		cfg, err := c.ImportConfigFile(ctx, "saml", []byte(file))
+		if err != nil || cfg["idpEntityId"] != "https://idp.acme.test" {
+			t.Fatalf("got %v %v", cfg, err)
+		}
+		f.ExpireTokens()
+	}
+	want := keycloaktest.ImportedFile{ProviderID: "saml", Name: "metadata.xml", ContentType: "application/xml", Content: file}
+	if len(f.ImportedFiles) != 2 || f.ImportedFiles[0] != want || f.ImportedFiles[1] != want {
+		t.Fatalf("sent %+v", f.ImportedFiles)
+	}
+	if f.TokenCalls != 2 {
+		t.Fatalf("signed in %d times, want 2", f.TokenCalls)
+	}
+}
+
 func TestDeleteUser(t *testing.T) {
 	f := keycloaktest.New(t)
 	c := newClient(t, f)
