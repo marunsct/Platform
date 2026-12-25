@@ -274,7 +274,9 @@ func TestSignInGroupsLimits(t *testing.T) {
 	ana := w.members[0]
 	alias := w.takesGroups(t, w.t.ID, "acme")
 	w.signsIn(t, alias, ana, strings.Repeat("é", 300), "two\nlines", "\x00", "  ", strings.Repeat("é", 255), "ok")
-	if names, _ := w.signInGroups(t, ana); !slices.Equal(names, []string{"ok", strings.Repeat("é", 255)}) {
+	names, _ := w.signInGroups(t, ana)
+	slices.Sort(names) // the database's own order depends on its locale
+	if !slices.Equal(names, []string{"ok", strings.Repeat("é", 255)}) {
 		t.Fatalf("kept: %v", names)
 	}
 	var many []string
@@ -282,7 +284,7 @@ func TestSignInGroupsLimits(t *testing.T) {
 		many = append(many, fmt.Sprintf("g%03d", i))
 	}
 	w.signsIn(t, alias, ana, many...)
-	names, _ := w.signInGroups(t, ana)
+	names, _ = w.signInGroups(t, ana)
 	n, data := w.lastChange(t)
 	if len(names) != 200 || names[199] != "g199" || n != 2 || !strings.Contains(data, `"truncated": true`) ||
 		!strings.Contains(data, `"added_count": 200`) || !strings.Contains(data, `"g019"`) || strings.Contains(data, `"g020"`) {
