@@ -201,7 +201,7 @@ type portalApp struct {
 	Roles  []string `json:"roles"`
 	State  string   `json:"state"`
 	// Isolation is how the app keeps organisations apart, as the isolation level says it, in a line short enough for a
-	// tile (docs/guide/isolation-levels.md). Left out when it cannot be read.
+	// tile (docs/guide/isolation-levels.md). Left out when the app declared nothing, or when it cannot be read.
 	Isolation *portalIsolation `json:"isolation,omitempty"`
 }
 
@@ -245,7 +245,7 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 		if a.State != "ready" {
 			a.URL, a.AppURL = "", ""
 		}
-		if lv, ok := levels[it.App]; ok {
+		if lv, ok := levels[it.App]; ok && lv.Level != store.LevelNotDeclared {
 			a.Isolation = &portalIsolation{Level: lv.Level, Label: lv.Label, Short: lv.Short}
 		}
 		out = append(out, a)

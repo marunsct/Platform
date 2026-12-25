@@ -190,7 +190,7 @@ export function AppData({ app, tid }: { app: App; tid: string }) {
           ))}
         </ul>
       ) : (
-        <p>This app has not declared what it holds. Matura cannot delete or check its data.</p>
+        <p>This app has not told Matura what it stores, so Matura does not count, export or delete its data. The app's maker can say how that is done.</p>
       )}
       {d.outside.length ? (
         <ul aria-label="Not deleted by us" className="flex list-disc flex-col gap-0.5 pl-5">

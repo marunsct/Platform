@@ -19,7 +19,7 @@ That statement is shown beside the level and never raises it: the level rests on
 
 | Level | What the customer is told | Needs |
 |---|---|---|
-| **Not declared** | "We do not know how this app separates organisations." | Nothing declared: no data map, no `conformance` section, no kit run |
+| **Not declared** | Admins: "This app has not told Matura how it keeps organisations apart. Ask its maker if you need to know." Members are told nothing | Nothing declared: no data map, no `conformance` section, no kit run |
 | **Door only** | "Matura controls who gets in. Separation inside the app is the app maker's statement. Do not put several organisations' confidential data in it." | The app declares a data map or a `conformance` section, or a kit run was recorded, and no evidence below counts |
 | **Verified by probes (reported)** | "The operator of this service reported a test from outside with Matura's test kit on *date*: in *n* kinds of record, one organisation could not list another's records or read them by id, and could not change or delete them where the app declared that to the test. Matura did not run this test itself." | A current kit run, see the rule below |
 | **Database-enforced** | "The database itself refuses another organisation's rows to the database login the app says it uses, for signed-in requests. Checked regularly; last on *date*." When the map leaves some tables to the app's code, the line says "in *n* of the *m* tables of its data map". | A current, passing database check on every database service that may be shared, with at least one table the database protects |
@@ -160,8 +160,8 @@ so such a table is seen by neither the deletion check nor the isolation check).
 | Where | What |
 |---|---|
 | Operator: an app's page, **Separation between organisations** | The level, each kind of evidence with its date, state and reason, kit version and the build named, what fell back, what is not covered, Matura's hash of the manifest |
-| Organisation admins: **App access**, under an app's services | The level, its line, what did not count, what is not covered |
-| Members: the app's tile in the organisation's portal, and the Portal API (`GET /v1/portal/{org}/apps`, field `isolation`) | The short form: `Separation between organisations: Database-enforced, checked 2 Dec 2026`, or `… Verified by probes (reported), 2 Dec 2026` |
+| Organisation admins: **App access**, under an app's services | The level, its line, what did not count, what is not covered (no such list for *Not declared*) |
+| Members: the app's tile in the organisation's portal, and the Portal API (`GET /v1/portal/{org}/apps`, field `isolation`) | The short form: `Separation between organisations: Database-enforced, checked 2 Dec 2026`, or `… Verified by probes (reported), 2 Dec 2026`. Every declared level is shown; for *Not declared* the line and the field are left out |
 | API | `GET /admin/v1/apps/{slug}/isolation` (operators; field `level`), `GET /v1/tenants/{tid}/apps/{app}/data` (organisation admins; field `isolation`) |
 
 An organisation is never shown the build, the kit's version, a hash or a host.

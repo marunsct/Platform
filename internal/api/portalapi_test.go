@@ -443,6 +443,37 @@ func toStrings(v any) []string {
 	return out
 }
 
+// TestPortalAppsOmitUndeclaredIsolation: a tile says in a line how its app keeps organisations apart, whatever the
+// level, and says nothing of an app that declared nothing; its admins still read that.
+func TestPortalAppsOmitUndeclaredIsolation(t *testing.T) {
+	e := newPortalEnv(t)
+	op := client{t: t, srv: e.dev, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", launchable("notes", "https://notes.example.com/login"))
+	declared := launchable("wiki", "https://wiki.example.com/login")
+	declared["conformance"] = map[string]any{"resources": []any{map[string]any{"name": "pages"}}}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/wiki", declared)
+	owner := client{t: t, srv: e.dev, user: ids.New()}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	for _, app := range []string{"notes", "wiki"} {
+		owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+app, nil)
+	}
+	apps := owner.must(http.StatusOK, "GET", "/v1/portal/acme/apps", nil)["items"].([]any)
+	if len(apps) != 2 {
+		t.Fatalf("apps: %v", apps)
+	}
+	if notes := apps[0].(map[string]any); notes["app"] != "notes" || notes["isolation"] != nil {
+		t.Errorf("an app that declared nothing: %v", notes)
+	}
+	iso, _ := apps[1].(map[string]any)["isolation"].(map[string]any)
+	if len(iso) != 3 || iso["level"] != "door_only" || iso["label"] != "Door only" || iso["short"] != "Door only" {
+		t.Errorf("the tile's isolation line: %v", apps[1])
+	}
+	data := owner.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/apps/notes/data", nil)
+	if iso, _ := data["isolation"].(map[string]any); iso["level"] != "not_declared" || iso["label"] != "Not declared" {
+		t.Errorf("what admins read: %v", data)
+	}
+}
+
 // TestPortalAPI: the Portal API with the console's token and with a portal client's token, the refusals of each, CORS
 // and the short address (§1.3, §1.6).
 func TestPortalAPI(t *testing.T) {
@@ -502,11 +533,6 @@ func TestPortalAPI(t *testing.T) {
 	if len(apps) != 1 || apps[0].(map[string]any)["app"] != "notes" ||
 		strings.Join(toStrings(apps[0].(map[string]any)["roles"]), ",") != "viewer" {
 		t.Errorf("member's apps: %v", apps)
-	}
-	// each tile says in a line how the app keeps organisations apart: this app declares nothing, so it is not claimed
-	if iso, _ := apps[0].(map[string]any)["isolation"].(map[string]any); len(iso) != 3 || iso["level"] == nil || iso["label"] == nil ||
-		iso["short"] == nil {
-		t.Errorf("the tile's isolation line: %v", apps[0])
 	}
 	// an app being set up has no address yet; a ready one has the launcher's
 	launcher := launcherItems(member, tid)["notes"]
