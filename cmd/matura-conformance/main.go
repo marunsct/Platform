@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command matura-conformance checks a running app against the Matura app integration contract (contract §10.4).
-// See docs/guide/conformance.md.
+// "matura-conformance signin" checks its sign-in (contract §13). See docs/guide/conformance.md.
 package main
 
 import (
@@ -21,6 +21,9 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "signin" {
+		return runSignIn(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("matura-conformance", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	app := fs.String("app", "", "base URL of the running app, e.g. http://localhost:8000 (required)")

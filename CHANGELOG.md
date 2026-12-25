@@ -1039,6 +1039,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from
   `compose.yaml`. The setting behind it, `MATURA_DEV_SEED`, works in development on localhost and on an empty
   installation only.
+- **`matura-conformance signin`** proves an app's sign-in from the outside, with twenty checks and a fix for each that fails
+  ([guide](docs/guide/conformance.md#the-sign-in-kit)). The behaviour it checks is written down in
+  [contract §13](docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), with test vectors for any language in
+  `docs/contract/signin-vectors.json`.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
