@@ -385,6 +385,19 @@ func (a *refApp) verify(token string, audience bool) (*refClaims, error) {
 	return &c, err
 }
 
+// verifyAs is verify with the mistakes an app can make about an aud that is a list, at the step named: "text" refuses
+// every list, "list" takes any.
+func (a *refApp) verifyAs(step, token string, audience bool) (*refClaims, error) {
+	var said refClaims
+	if _, _, err := jwt.NewParser().ParseUnverified(token, &said); err == nil && len(said.Audience) > 1 {
+		if a.broken == step+" text" {
+			return nil, errors.New("aud is not a string")
+		}
+		audience = audience && a.broken != step+" list"
+	}
+	return a.verify(token, audience)
+}
+
 // sessionFrom reads a token answer into the session s (its id, start and end stay).
 func (a *refApp) sessionFrom(raw []byte, s session, audience bool) (*session, *refClaims, bool) {
 	var t struct {
@@ -395,7 +408,7 @@ func (a *refApp) sessionFrom(raw []byte, s session, audience bool) (*session, *r
 	if json.Unmarshal(raw, &t) != nil || t.Refresh == "" {
 		return nil, nil, false
 	}
-	c, err := a.verify(t.Access, audience)
+	c, err := a.verifyAs("S7", t.Access, audience)
 	if err != nil {
 		return nil, nil, false
 	}
@@ -743,7 +756,7 @@ func (a *refApp) require(n needs, h func(http.ResponseWriter, *http.Request, *re
 		var c *refClaims
 		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && n.bearer && a.broken != "S19" {
 			var err error
-			if c, err = a.verify(token, true); err != nil {
+			if c, err = a.verifyAs("S19", token, true); err != nil {
 				a.refuse(w, r, "invalid_token", nil)
 				return
 			}

@@ -69,7 +69,7 @@ func TestSignInReferenceAppWithAStore(t *testing.T) {
 
 // TestSignInBrokenApps: an app that does one thing wrong fails the check of it and no other.
 func TestSignInBrokenApps(t *testing.T) {
-	broken := []string{"S4 used", "S6 none", "S15 null"}
+	broken := []string{"S4 used", "S6 none", "S7 text", "S7 list", "S15 null", "S19 text", "S19 list"}
 	for i := 1; i <= 20; i++ {
 		broken = append(broken, fmt.Sprintf("S%d", i))
 	}
