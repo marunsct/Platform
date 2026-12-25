@@ -132,7 +132,7 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("ana's sign-in: %d %v", code, user)
 	}
-	// each refresh token is used once: a second use may end the session
+	// each refresh token is used once: a second use ends the client's part of the session
 	refresh := func(from map[string]any) map[string]any {
 		t.Helper()
 		code, out := postForm(t, tokenURL, url.Values{"grant_type": {"refresh_token"}, "client_id": {"itcanvas"},

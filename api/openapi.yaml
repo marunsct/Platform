@@ -18474,6 +18474,17 @@ components:
         aud:
           type: string
           description: Agent tokens only; the client id of the app the token is for, added to the token's audience.
+        aud_also:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+          description: >-
+            A person's token for an app whose manifest sets `auth.delegation`: the client ids of the agents that may
+            exchange it, added to the token's audience.
+        aud_left_out:
+          type: boolean
+          description: More than 20 agents hold a role in the app; `aud_also` names the oldest.
         x:
           type: object
           additionalProperties: true

@@ -53,8 +53,8 @@ const EffectErasure = "erasure"
 const (
 	EffectIntegration = "integration"
 	EffectWebhook     = "webhook"
-	// EffectClaims: the claims an app's tokens carry change (auth.claims, auth.delegation); EffectLogout: the back-channel logout address of the app's
-	// client changes (P5).
+	// EffectClaims: the claims an app's tokens carry change (auth.claims, auth.delegation); EffectLogout: the
+	// back-channel logout address of the app's client changes (P5).
 	EffectClaims = "claims"
 	EffectLogout = "logout"
 )
