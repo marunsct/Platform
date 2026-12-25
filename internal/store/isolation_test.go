@@ -91,6 +91,8 @@ var tenantTables = []tenantTable{
 		role, version) VALUES (gen_random_uuid(), '{t}', 'G', '{app}', 'viewer', 1)`},
 	{name: "scim_managed_grant", column: "tenant_id", seed: `INSERT INTO scim_managed_grant (tenant_id, grant_id, user_id)
 		VALUES ('{t}', gen_random_uuid(), '{u}')`},
+	{name: "sso_group_member", column: "tenant_id", seed: `INSERT INTO sso_group_member (tenant_id, user_id, group_name)
+		VALUES ('{t}', '{u}', 'G')`},
 	{name: "agent", column: "tenant_id", seed: `WITH a AS (INSERT INTO app_user (id, kind, status, version)
 		VALUES (gen_random_uuid(), 'agent', 'active', 1) RETURNING id)
 		INSERT INTO agent (id, tenant_id, kind, name, client_id, client_uuid, status, version)

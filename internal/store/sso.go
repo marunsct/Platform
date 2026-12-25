@@ -325,8 +325,14 @@ func (s *Store) GetSSO(ctx context.Context, sc Scope, tenantID uuid.UUID) (SSOCo
 
 func (s *Store) DeleteSSO(ctx context.Context, sc Scope, tenantID uuid.UUID) error {
 	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before any row
+			return err
+		}
 		c, err := scanSSO(tx.QueryRow(ctx, `DELETE FROM tenant_sso WHERE tenant_id = $1 RETURNING `+ssoCols, tenantID))
 		if err != nil {
+			return err
+		}
+		if err := dropSignInGroups(ctx, tx, tenantID); err != nil {
 			return err
 		}
 		return audit(ctx, tx, tenantID, "sso.deleted", ssoTarget(tenantID), c)
@@ -374,6 +380,9 @@ func (s *Store) SetSSOSwitches(ctx context.Context, sc Scope, tenantID uuid.UUID
 			out = cur
 			return nil
 		}
+		if !only && cur.SSOOnly && cur.Config[GroupsClaim] != "" {
+			return ErrGroupsClaimSet
+		}
 		if only && !cur.SSOOnly {
 			var verified bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_domain WHERE tenant_id = $1
@@ -409,7 +418,8 @@ type SSOUpdate struct {
 
 // UpdateSSO stores new identity-provider settings for the tenant's connection, recorded as action (sso.updated or
 // sso.refreshed). ifVersion, when not 0, must be the connection's version. A new certificate expiry lets the owners
-// be told again before it.
+// be told again before it. Settings with a groups claim need single sign-on to be required (ErrSSONotRequired); without
+// one, the groups people signed in with go, and the roles those gave.
 func (s *Store) UpdateSSO(ctx context.Context, sc Scope, tenantID uuid.UUID, in SSOUpdate, ifVersion int64,
 	action string) (SSOConnection, error) {
 	if in.DefaultTenantRole != "" {
@@ -423,6 +433,9 @@ func (s *Store) UpdateSSO(ctx context.Context, sc Scope, tenantID uuid.UUID, in 
 	}
 	var out SSOConnection
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before any row
+			return err
+		}
 		cur, err := scanSSO(tx.QueryRow(ctx, `SELECT `+ssoCols+` FROM tenant_sso WHERE tenant_id = $1
 			AND remove_idp_at IS NULL FOR UPDATE`, tenantID))
 		if err != nil {
@@ -431,9 +444,17 @@ func (s *Store) UpdateSSO(ctx context.Context, sc Scope, tenantID uuid.UUID, in 
 		if ifVersion != 0 && cur.Version != ifVersion {
 			return ErrVersion
 		}
+		if in.Config[GroupsClaim] != "" && !cur.SSOOnly {
+			return ErrSSONotRequired
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if in.Config[GroupsClaim] == "" {
+			if err := dropSignInGroups(ctx, tx, tenantID); err != nil {
+				return err
+			}
 		}
 		if out, err = scanSSO(tx.QueryRow(ctx, `UPDATE tenant_sso SET display_name = $2, config = $3,
 				client_secret = coalesce($4, client_secret), default_tenant_role = coalesce(nullif($5, ''), default_tenant_role),
@@ -544,7 +565,8 @@ type SignInPolicy struct {
 // with SSO-only has verified the address's domain, it is refused (*TokenRefusal sso_required), except for that
 // tenant's active owners: they are its break-glass accounts, in the browser (password, passkey or forgotten
 // password) and with a second factor. A second factor is required of them, and of members of a tenant whose policy
-// requires one. Each break-glass use is audited in the tenant's log. It reads across tenants (operator scope); only
+// requires one. Each break-glass use is audited in the tenant's log. Groups another tenant's identity provider sent for
+// the person count no longer (endOtherSignInGroups). It reads across tenants (operator scope); only
 // the internal API calls it. userID is zero at registration.
 func (s *Store) SignInPolicy(ctx context.Context, userID uuid.UUID, email, method string) (SignInPolicy, error) {
 	var out SignInPolicy
@@ -585,6 +607,9 @@ func (s *Store) SignInPolicy(ctx context.Context, userID uuid.UUID, email, metho
 	}
 	if userID == uuid.Nil {
 		return out, nil
+	}
+	if err := s.endOtherSignInGroups(ctx, userID, tenantID); err != nil {
+		return out, err
 	}
 	if !out.MFARequired {
 		tenants, err := s.TenantsRequiringMFA(ctx, userID)
@@ -629,6 +654,8 @@ type SSOLoginResult struct {
 	TenantID   uuid.UUID `json:"tid"`
 	TenantSlug string    `json:"tenant"`
 	Joined     bool      `json:"joined"` // a membership was created just now (just-in-time)
+	// Groups asks for the groups the identity provider sent (SetSignInGroups); only for a sign-in with a user id
+	Groups bool `json:"groups,omitempty"`
 }
 
 // SSOLogin checks a sign-in through the identity provider with this alias: the asserted email must be in a domain
@@ -724,9 +751,7 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 			return errNotJoinedAtSignIn
 		case err == nil && cur.Status == "removed":
 			var provisioned bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_token WHERE tenant_id = $1
-				AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))`, conn.TenantID).
-				Scan(&provisioned); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT `+liveSCIMToken, conn.TenantID).Scan(&provisioned); err != nil {
 				return err
 			}
 			if provisioned {
@@ -744,7 +769,11 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 		// the collections given to everyone who joins and the directory groups' roles; nobody chose roles here
 		return grantOnJoin(ctx, tx, conn.TenantID, u.ID, Join{Source: "directory"})
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	out.Groups = conn.Config[GroupsClaim] != ""
+	return out, s.endOtherSignInGroups(ctx, u.ID, conn.TenantID)
 }
 
 // errNotJoinedAtSignIn refuses someone who is not an active member when the connection does not make people
