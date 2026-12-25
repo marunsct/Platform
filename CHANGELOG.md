@@ -825,6 +825,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **An audit log with a number spelled `1000000.0` or `1e6` in its data verifies**: the labels of a database server could hold
+  one, and the check then reported the event as changed. Events recorded before keep their hash and are still reported.
 - **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
   maturad failed, and Matura's Keycloak image remembers host names for one second instead of 30, so that a new maturad
   container is found at once. Take the new Keycloak image for it.
@@ -1053,6 +1055,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **`matura audit verify` and `matura audit head`** check a copy of the audit log without asking the server: exports or what
+  an audit sink stored, against heads or an older copy kept elsewhere
+  ([operators' guide](docs/user-guide/operators.md#how-to-show-the-audit-log-was-not-rewritten)).
 - **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
   app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
 - **Delegation from the manifest**: with `"auth": {"delegation": "organisation_agents"}` an organisation's AI agents that
