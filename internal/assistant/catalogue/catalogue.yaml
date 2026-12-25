@@ -55,6 +55,9 @@ operations:
   listMyConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   grantConsent: {class: never, note: "consenting to an agent acting for you is the person's own act on the consent screen"}
   withdrawMyConsent: {class: change, card: "Withdraw your consent for agent {id}", resolve: {id: agent}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  listMyApprovals: {class: never, note: "what an app wrote to persuade a person is for that person to read, not for the assistant"}
+  approveRequest: {class: never, note: "approving what an agent wants to do is the person's own act, on their account page"}
+  refuseRequest: {class: never, note: "answering a request for approval is the person's own act, on their account page"}
   joinBySignupLink: {class: never, note: "the joining person's own act, with the link"}
   listMyTenants: {class: read, doc: "user-guide/members.md#how-to-choose-or-switch-organisation"}
   listMySessions: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
@@ -384,6 +387,9 @@ operations:
   consumeQuota: {class: never}
   getAppEntitlements: {class: never}
   recordOversight: {class: never}
+  requestApproval: {class: never}
+  getApproval: {class: never}
+  useApproval: {class: never}
   getAppSnapshot: {class: never}
   listAppBindings: {class: never}
   getAppBinding: {class: never}
