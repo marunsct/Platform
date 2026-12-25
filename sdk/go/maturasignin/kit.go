@@ -45,7 +45,8 @@ type Options struct {
 
 	// Store keeps the sessions on the server. Default: the whole session, sealed, in the browser's cookie.
 	Store Store
-	// ErrorPage writes the error page in place of the kit's plain one. It must answer p.Status.
+	// ErrorPage writes the error page in place of the kit's plain one. Where it answers 200, the kit
+	// answers p.Status.
 	ErrorPage func(w http.ResponseWriter, r *http.Request, p ErrorPage)
 	// Revocations and RolePermissions are handed to the verifier (matura.VerifierOptions).
 	Revocations     *matura.Revocations

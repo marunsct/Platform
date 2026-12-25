@@ -1043,6 +1043,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([guide](docs/guide/conformance.md#the-sign-in-kit)). The behaviour it checks is written down in
   [contract §13](docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), with test vectors for any language in
   `docs/contract/signin-vectors.json`.
+- **Go SDK: sign-in for net/http.** The package `…/sdk/go/maturasignin` mounts sign-in, sign-out and switching organisation,
+  and protects your routes; no token reaches the browser ([README](sdk/go/README.md#sign-people-in-nethttp)).
+  `Verifier.VerifyLogoutToken` checks back-channel logout tokens.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).

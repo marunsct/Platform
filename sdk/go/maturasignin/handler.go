@@ -84,7 +84,9 @@ func (v *visit) errorPage(code string, e errorText) {
 	h.Set("Referrer-Policy", "no-referrer") // the address of a callback holds a code
 	if k.o.ErrorPage != nil {
 		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
-		k.o.ErrorPage(v.w, v.r, p)
+		w := &errorWriter{ResponseWriter: v.w, status: p.Status}
+		k.o.ErrorPage(w, v.r, p)
+		w.WriteHeader(p.Status) // when it wrote nothing
 		return
 	}
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
@@ -345,6 +347,34 @@ func (v *visit) bearer() (*matura.Principal, *Session) {
 	return nil, nil
 }
 
+// errorWriter gives an app's own error page the status of its code, where it says 200 or nothing.
+type errorWriter struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (e *errorWriter) WriteHeader(status int) {
+	if e.wrote {
+		return
+	}
+	if status == http.StatusOK {
+		status = e.status
+	}
+	e.wrote = status >= 200
+	e.ResponseWriter.WriteHeader(status)
+}
+
+func (e *errorWriter) Write(b []byte) (int, error) {
+	e.WriteHeader(e.status)
+	return e.ResponseWriter.Write(b)
+}
+
+func (e *errorWriter) Flush() {
+	e.WriteHeader(e.status)
+	_ = http.NewResponseController(e.ResponseWriter).Flush()
+}
+
 // uncached keeps an answer that carries the session's cookies out of every cache, whatever the handler says.
 type uncached struct{ http.ResponseWriter }
 
@@ -409,6 +439,15 @@ func (k *Kit) Handler() http.Handler {
 			at.serve(v)
 		}
 	})
+}
+
+// field is a field of a form sent as application/x-www-form-urlencoded; other bodies have none.
+func (v *visit) field(name string) string {
+	kind, _, _ := strings.Cut(v.r.Header.Get("Content-Type"), ";")
+	if !strings.EqualFold(strings.TrimSpace(kind), "application/x-www-form-urlencoded") {
+		return ""
+	}
+	return v.r.PostFormValue(name)
 }
 
 func (v *visit) signIn() {
@@ -555,7 +594,7 @@ func (v *visit) switchTo() {
 		return
 	}
 	k, ctx := v.k, v.r.Context()
-	org, to := v.r.PostFormValue("organisation"), v.r.PostFormValue("return_to")
+	org, to := v.field("organisation"), v.field("return_to")
 	if !returnToOK(to) {
 		to = k.o.AfterSignIn
 	}
@@ -771,7 +810,7 @@ func (v *visit) backchannelLogout() {
 	rl, err := k.findRealm(ctx)
 	if err == nil {
 		var sid string
-		if sid, err = rl.verifier.VerifyLogoutToken(ctx, v.r.PostFormValue("logout_token")); err == nil {
+		if sid, err = rl.verifier.VerifyLogoutToken(ctx, v.field("logout_token")); err == nil {
 			err = k.o.Store.DeleteBySID(ctx, sid)
 		}
 	}
@@ -780,9 +819,11 @@ func (v *visit) backchannelLogout() {
 		v.noStore()
 		v.w.WriteHeader(http.StatusOK)
 	case errors.Is(err, matura.ErrInvalidToken):
-		v.refuse("invalid_logout_token", nil)
+		k.report(v.r, err)
+		v.w.Header().Set("Matura-Error", "invalid_token")
+		v.json(http.StatusBadRequest, map[string]string{"error": "invalid_token"})
 	default:
 		k.report(v.r, err)
-		v.refuse("logout_failed", nil)
+		v.refuse(unavailable, nil)
 	}
 }

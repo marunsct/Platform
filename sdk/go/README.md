@@ -8,6 +8,9 @@ What it does in your PostgreSQL database is the optional package `…/sdk/go/mat
 contract tables (`Contract`, `Sync`, `TenantSync`, the webhook receivers) and transactions scoped and routed to a
 tenant (`WithTenant`, `TenantPool`). An app that does not import it does not build pgx.
 
+Signing people in to a web app is the package `…/sdk/go/maturasignin`, without further dependencies
+([below](#sign-people-in-nethttp)).
+
 It needs Go 1.26 or later. [What each SDK has](../../docs/guide/designing-apps-for-matura.md#what-each-sdk-has).
 
 ```go
@@ -95,6 +98,115 @@ auth := matura.Middleware(verifier, matura.OnPrincipal(func(r *http.Request, p *
 	return contract.ApplyPrincipal(r.Context(), ownerPool, p)
 }))
 ```
+
+## Sign people in (net/http)
+
+`maturasignin` is the sign-in kit of [contract §13](../../docs/spec/03-app-integration-contract.md#13-the-sign-in-kit):
+your backend holds the tokens and refreshes them, the browser holds a cookie it cannot read.
+
+```go
+kit, err := maturasignin.FromEnv()               // or maturasignin.New(maturasignin.Options{…})
+
+mux.Handle(kit.Prefix()+"/", kit.Handler())      // /auth/sign-in, callback, sign-out, switch, me, organisations
+mux.Handle("GET /notes", kit.Require(http.HandlerFunc(notes)))
+mux.Handle("POST /notes", kit.Require(http.HandlerFunc(add),
+	maturasignin.WithPermission("note.write"), maturasignin.WithStepUp()))
+mux.Handle("GET /api/notes", kit.Require(http.HandlerFunc(api), maturasignin.WithBearer()))
+
+func notes(w http.ResponseWriter, r *http.Request) {
+	s := maturasignin.SessionFrom(r.Context())   // s.Principal, s.AccessToken, s.ExpiresAt, s.Organisations(ctx)
+	…
+}
+```
+
+```sh
+MATURA_ISSUER=http://localhost:6002/realms/matura
+MATURA_CLIENT_ID=notes
+MATURA_CLIENT_SECRET=…
+MATURA_APP_URL=http://localhost:8000             # the app's own origin, as the browser sees it
+MATURA_SESSION_SECRET=…                          # openssl rand -base64 32
+MATURA_URL=http://localhost:6001                 # for the list of organisations and the link to the portal
+# MATURA_ISSUER_INTERNAL, MATURA_PORTAL_URL      # when the backend reaches Matura at another address
+```
+
+In the manifest, `auth.redirect_uris` has `<app>/auth/callback` and `auth.post_logout_redirect_uris` has `<app>/`.
+
+- **Without a session** a page is sent to sign-in and comes back; any other request gets 401 with JSON. A missing permission
+  is 403. `WithStepUp` sends a page to Matura for the second factor.
+- **Changes need no CSRF token**: every method but `GET`, `HEAD` and `OPTIONS` is refused when another site's page may have
+  sent it. So keep changes out of `GET`. `WithBearer` also takes `Authorization: Bearer`, from agents and scripts.
+- **Forms** for your pages: `POST /auth/sign-out`; `POST /auth/switch` with `organisation` (a name, an id, or `@choose` for
+  Matura's own page) and `return_to`. From a script both answer JSON; send `application/x-www-form-urlencoded`. `GET /auth/me?permission=note.write` tells a page
+  who is signed in and what to show.
+- **Mount it whole**, without `http.StripPrefix`. `http.ServeMux` refuses `GET /` beside `/auth/`: write `/` or `GET /{$}`.
+- **Options** without a variable: `Prefix`, `AfterSignIn`, `AfterSignOut`, `SignOut` (`SignOutApp` leaves the portal and other
+  apps signed in), `ErrorPage` (your own page for a refusal), `RolePermissions` and `Revocations` (as for the verifier
+  above), `HTTPClient`, and `OnError`: log it, it says why a sign-in did not work, and never holds a token. For these
+  start from `maturasignin.OptionsFromEnv()` and call `New`.
+- **To change the secret**, put the new one first (`new,old`), and drop the old one 12 hours later.
+
+`matura-conformance signin` ([guide](../../docs/guide/conformance.md#the-sign-in-kit)) proves that sign-in works in your app.
+
+### Sessions on the server
+
+By default the whole session is in the cookie. That fits one process, or several behind sticky sessions: two processes
+that refresh the same session at once would sign the person out. Set `Options.Store` when you have more processes, when a
+sign-in is too large for a cookie (`session_too_large`), when a handler takes over the connection (a WebSocket cannot set a
+refreshed cookie), or when a sign-out must end copies of a cookie at once. With a store, set the manifest's
+`auth.backchannel_logout_uri` to `<app>/auth/backchannel-logout`: a session ended in Matura then ends in the app too.
+`NewMemoryStore()` is for tests and a single process. Over PostgreSQL, with pgx:
+
+```sql
+create table if not exists app_session (
+  id text primary key, sid text not null, contents bytea not null, expires_at timestamptz not null);
+create index if not exists app_session_sid on app_session (sid);
+create index if not exists app_session_expires on app_session (expires_at)
+```
+
+```go
+// sessionStore implements maturasignin.Store. locks is a pool of its own: whoever holds a lock needs db as well.
+type sessionStore struct{ db, locks *pgxpool.Pool }
+
+func (s sessionStore) Get(ctx context.Context, id string) (contents []byte, err error) {
+	err = s.db.QueryRow(ctx, `select contents from app_session where id = $1 and expires_at > now()`, id).Scan(&contents)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return contents, err
+}
+
+func (s sessionStore) Set(ctx context.Context, id, sid string, contents []byte, ttl time.Duration) error {
+	_, err := s.db.Exec(ctx, `insert into app_session values ($1, $2, $3, $4)
+		on conflict (id) do update set sid = excluded.sid, contents = excluded.contents, expires_at = excluded.expires_at`,
+		id, sid, contents, time.Now().Add(ttl))
+	return err
+}
+
+func (s sessionStore) Delete(ctx context.Context, id string) error {
+	_, err := s.db.Exec(ctx, `delete from app_session where id = $1 or expires_at < now()`, id)
+	return err
+}
+
+func (s sessionStore) DeleteBySID(ctx context.Context, sid string) error {
+	_, err := s.db.Exec(ctx, `delete from app_session where sid = $1`, sid)
+	return err
+}
+
+func (s sessionStore) Lock(ctx context.Context, id string) (func(), error) {
+	tx, err := s.locks.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unlock := func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, id); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+```
+
+The contents are sealed with the session secret. The kit's tests run this store with two processes' worth of requests.
 
 ## The user's organisations
 
@@ -375,5 +487,7 @@ go vet ./... && go test -race ./...
 ```
 
 The tests run `docs/contract/test-vectors.json` (signatures, tokens, field encryption, quotas, errors, bindings, and
-the apply sequence against PostgreSQL).
+the apply sequence against PostgreSQL) and `docs/contract/signin-vectors.json`. With `matura-conformance` built
+(`go build -o bin/ ./cmd/matura-conformance` in the repository, or `MATURA_CONFORMANCE_BIN`), they also run its sign-in checks
+against the kit.
 Each database test creates and drops its own database; without the variable those tests are skipped.

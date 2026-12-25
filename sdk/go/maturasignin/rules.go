@@ -445,6 +445,5 @@ var errorTexts = map[string]errorText{
 // jsonStatus are the codes that are only ever answered as JSON.
 var jsonStatus = map[string]int{
 	signedOut: 401, stepUpRequired: 401, "invalid_token": 401, "cross_site": 403, "too_many_permissions": 400,
-	"permissions_not_expanded": 500, "not_found": 404, "method_not_allowed": 405, "invalid_logout_token": 400,
-	"logout_failed": 400,
+	"permissions_not_expanded": 500, "not_found": 404, "method_not_allowed": 405,
 }

@@ -430,6 +430,9 @@ func TestSwitch(t *testing.T) {
 		}
 		b.get("/notes").wantBody(t, "ada@example.test in globex")
 
+		b.do("POST", "/auth/switch", nil, "Origin", a.URL, "Content-Type", "application/json").want(t, 403, "not_a_member")
+		b.do("POST", "/auth/switch", url.Values{"organisation": {"acme"}}, "Origin", a.URL, "Content-Type", "text/plain").want(t, 403, "not_a_member")
+
 		const choose = "/auth/sign-in?organisation=%40choose&return_to=%2Fnotes"
 		b.post("/auth/switch", url.Values{"organisation": {"@choose"}, "return_to": {"/notes"}}, page).wantTo(t, choose)
 		got := b.post("/auth/switch", url.Values{"organisation": {"@choose"}, "return_to": {"/notes"}}, data)
@@ -524,6 +527,17 @@ func TestSignOut(t *testing.T) {
 			t.Error("the cookie stayed")
 		}
 	})
+}
+
+// A token found spent cannot end the person's session from here, so the browser goes to the realm for it.
+func TestSignOutWithASpentToken(t *testing.T) {
+	a := newApp(t, nil)
+	b := a.signedIn(plan{life: ending})
+	a.realm.next(plan{status: 400, body: `{"error":"invalid_grant"}`, noLogout: true})
+	b.json("/notes").want(t, 401, "signed_out")
+	if to := b.post("/auth/sign-out", nil, page).to(); !strings.HasPrefix(to, a.realm.issuer+"/logout?client_id=notes&") {
+		t.Errorf("sign-out goes to %s", to)
+	}
 }
 
 func TestSignOutOfTheAppOnly(t *testing.T) {
@@ -760,13 +774,22 @@ func TestBackchannelLogout(t *testing.T) {
 	b := a.signedIn(plan{claims: map[string]any{"sid": "one"}})
 	other := a.signedIn(plan{claims: map[string]any{"sid": "two"}})
 	send := func(form url.Values) answer { return a.browser().do("POST", "/auth/backchannel-logout", form) }
-	send(url.Values{}).want(t, 400, "invalid_logout_token")
-	send(logoutToken(t, a, "one", map[string]any{"aud": "billing"})).want(t, 400, "invalid_logout_token")
-	send(logoutToken(t, a, "", nil)).want(t, 400, "invalid_logout_token")
+	send(url.Values{}).want(t, 400, "invalid_token")
+	send(logoutToken(t, a, "one", map[string]any{"aud": "billing"})).want(t, 400, "invalid_token")
+	send(logoutToken(t, a, "", nil)).want(t, 400, "invalid_token")
 	b.get("/notes").wantBody(t, inAcme)
 	send(logoutToken(t, a, "one", nil)).want(t, 200, "")
 	b.json("/notes").want(t, 401, "signed_out")
 	other.get("/notes").wantBody(t, inAcme)
+
+	form := logoutToken(t, a, "two", nil)
+	a.browser().do("POST", "/auth/backchannel-logout", form, "Content-Type", "text/plain").want(t, 400, "invalid_token")
+	away := newApp(t, func(o *Options) { withStore(o); o.InternalIssuer = "http://127.0.0.1:1" })
+	got := away.browser().do("POST", "/auth/backchannel-logout", form)
+	got.want(t, 503, "unavailable")
+	if got.Header.Get("Retry-After") != "5" {
+		t.Error("no Retry-After")
+	}
 
 	// a refresh that is under way does not bring the session back
 	b = a.signedIn(plan{life: ending, claims: map[string]any{"sid": "three"}})
@@ -937,6 +960,42 @@ func TestErrorPage(t *testing.T) {
 	got.want(t, 400, "state")
 	if got.body != "ours: state" {
 		t.Errorf("%s", got)
+	}
+}
+
+func TestAnErrorPageKeepsItsStatus(t *testing.T) {
+	for name, write := range map[string]func(http.ResponseWriter){
+		"none":    func(w http.ResponseWriter) { fmt.Fprint(w, "ours") },
+		"200":     func(w http.ResponseWriter) { w.WriteHeader(200); fmt.Fprint(w, "ours") },
+		"no body": func(http.ResponseWriter) {},
+		"flushed": func(w http.ResponseWriter) { w.(http.Flusher).Flush(); fmt.Fprint(w, "ours") },
+		"its own": func(w http.ResponseWriter) { w.WriteHeader(418) },
+	} {
+		a := newApp(t, func(o *Options) {
+			o.ErrorPage = func(w http.ResponseWriter, _ *http.Request, _ ErrorPage) { write(w) }
+		})
+		want := 400
+		if name == "its own" {
+			want = 418
+		}
+		got := a.browser().get("/auth/callback")
+		got.want(t, want, "state")
+		if got.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s may be cached", name)
+		}
+	}
+}
+
+func TestDefaultPorts(t *testing.T) {
+	for given, sent := range map[string]string{"https://Notes.example.com:443": "https://notes.example.com",
+		"http://localhost:80": "http://localhost", "https://notes.example.com:80": "https://notes.example.com:80"} {
+		k, err := New(Options{Issuer: "https://id.example.com/r", ClientID: "notes", AppURL: given, SessionSecrets: [][]byte{testSecret}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameSite(k.browserOrigin, http.Header{"Origin": {sent}}) {
+			t.Errorf("%s does not accept %s", given, sent)
+		}
 	}
 }
 
