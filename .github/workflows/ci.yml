@@ -591,3 +591,29 @@ jobs:
         run: scripts/ci/check-action-pins.sh
       - name: Release scripts
         run: scripts/release/test.sh
+
+  # Matura on one machine (docs/guide/single-server.md) for real: scripts/matura-compose starts the production Compose
+  # file, an operator signs in through the proxy, then backups, an upgrade and both ways back
+  single-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            keycloak/extensions/pom.xml
+            keycloak/Dockerfile
+            scripts/ci/keycloak-maven-repo.sh
+      - run: scripts/ci/keycloak-maven-repo.sh
+      - name: Two names for this machine, and room for four versions of the images
+        run: |
+          echo "127.0.0.1 id.matura.test login.matura.test" | sudo tee -a /etc/hosts
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+          df -h /
+      - run: scripts/ci/single-server.sh

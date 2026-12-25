@@ -5,6 +5,7 @@ Adding Matura to an app? Start with the file for your stack in [docs/integrate](
 | Guide | For |
 |---|---|
 | [Designing an app for Matura](designing-apps-for-matura.md) | developers building a new app on Matura or moving an existing one: what lives where, permissions, tenant-safe data models, storage modes, sync, UI, testing and a ship checklist |
+| [One small server](single-server.md) | operators running Matura on one machine with Docker Compose: certificates, backups, upgrades and going back |
 | [Kubernetes](kubernetes.md) | operators installing Matura with the Helm chart, including drop-in mode with an existing Keycloak |
 | [Releases](releasing.md) | maintainers publishing a release; operators checking the signatures of what they deploy |
 | [Upgrading and rolling back](upgrade.md) | operators changing versions |
