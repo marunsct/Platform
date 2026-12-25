@@ -89,10 +89,18 @@ curl -s "$TOKEN_ENDPOINT" -d grant_type=urn:ietf:params:oauth:grant-type:token-e
   start runs, the token allows reading workflows only. An owner's `*` gives the agent's own permissions. The token
   has the tenant role only when both share it, so it has none for an owner. Delegated tokens never manage the tenant.
 - **Ana must be an active member of the agent's tenant.** Her organisation's session limits still apply.
-- **Keycloak lets the agent exchange a token only if the agent is in that token's audience.** There are two ways:
+- **Keycloak lets the agent exchange a token only if the agent is in that token's audience.** There are three ways:
+  - **The app's manifest says so:** `"auth": {"delegation": "organisation_agents"}`. A person's token for the app then
+    names the AI agents of their organisation that are active and hold a role in the app, from the next sign-in or
+    refresh on. Service accounts and other organisations' agents are never named. A token names 20 agents at most, the
+    oldest; with more, the newest cannot exchange tokens and maturad's log says so. `aud` is then an array
+    (`["agentcanvas", "agent-3f9c2a1b7d4e"]`), which the SDKs accept.
   - The person signs in to the agent's client.
-  - The app's client adds the agent as an audience: an `oidc-audience-mapper` with
-    `included.client.audience` set to the agent's client id.
+  - The app's client in Keycloak adds one agent as an audience: an `oidc-audience-mapper` with
+    `included.client.audience` set to the agent's client id. With the manifest setting it is not needed.
+- **An app that turns delegation on** gives an agent a person's token only for that person's own request, and only the
+  access token: a refresh token used a second time ends the person's sign-in to the app. Set `"consent": "required"`
+  on the agents of such an app, so that each person decides.
 
 - **Consent.** Create the agent with `"consent": "required"` (or `PATCH` it later) and it gets a delegated token
   for Ana only after she approves it. Until then token requests fail with `consent_required`, whose description
