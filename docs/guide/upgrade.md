@@ -20,8 +20,6 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
 | The Job that updates the realm after an install and an upgrade | Run on a small cluster in every CI run |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
-| Migrations 0100 to 0119 | Applied to new databases by every test run. On a large database: **untested** and not timed |
-
 | Migrations 0100 to 0121 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
 | The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
