@@ -160,7 +160,7 @@ operations:
   createAgent:
     class: change
     once: true
-    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
+    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, last_token_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
     card: "Create the {kind} {name}"
     doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"
   getAgent: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"}
@@ -178,12 +178,13 @@ operations:
   createAgentAPIKey: {class: handoff, page: /t/$tid/agents, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "shown once in the portal"}
   revokeAPIKey: {class: sensitive, confirm: confirm, card: "Revoke the API key {id}", doc: "guide/api-keys.md#what-an-organisation-decides"}
   listAgentConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  listAgentOversight: {class: read, doc: "guide/agents.md#what-an-agent-did"}
   withdrawAgentConsent: {class: change, card: "Withdraw {cid}'s consent for the agent {id}", resolve: {id: agent, cid: member}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   rotateAgentSecret:
     class: sensitive
     confirm: confirm
     once: true
-    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
+    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, last_token_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
     card: "Rotate the client secret of {id} (the old one stops at once)"
     resolve: {id: agent}
     doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"

@@ -31,6 +31,7 @@ type Agent struct {
 	Consent         string     `json:"consent"` // implicit, or required: people approve it before it acts for them
 	ExpiresAt       *time.Time `json:"expires_at"`
 	SecretRotatedAt time.Time  `json:"secret_rotated_at"`
+	LastTokenAt     *time.Time `json:"last_token_at"` // to within five minutes; nil: none since this was first recorded
 	Version         int64      `json:"version"`
 	CreatedBy       *uuid.UUID `json:"created_by"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -39,12 +40,13 @@ type Agent struct {
 }
 
 const agentCols = `id, tenant_id, kind, name, description, owner_id, client_id, client_uuid, status, consent, expires_at,
-	secret_rotated_at, version, created_by, created_at, updated_at`
+	secret_rotated_at, last_token_at, version, created_by, created_at, updated_at`
 
 func scanAgent(row pgx.Row) (Agent, error) {
 	var a Agent
 	err := row.Scan(&a.ID, &a.TenantID, &a.Kind, &a.Name, &a.Description, &a.OwnerID, &a.ClientID, &a.ClientUUID,
-		&a.Status, &a.Consent, &a.ExpiresAt, &a.SecretRotatedAt, &a.Version, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
+		&a.Status, &a.Consent, &a.ExpiresAt, &a.SecretRotatedAt, &a.LastTokenAt, &a.Version, &a.CreatedBy, &a.CreatedAt,
+		&a.UpdatedAt)
 	a.Grants = []Grant{}
 	return a, mapErr(err)
 }

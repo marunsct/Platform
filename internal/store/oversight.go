@@ -86,9 +86,9 @@ func (s *Store) RecordOversight(ctx context.Context, app App, tenantID uuid.UUID
 // set.
 func recordOversight(ctx context.Context, tx pgx.Tx, app App, tenantID uuid.UUID, agentName string, atMatura bool,
 	e OversightEvent) (bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO agent_oversight (tenant_id, app_id, event_id, kind, agent_id, person_id, action, occurred_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`, tenantID, app.ID, e.ID, e.Kind, e.AgentID,
-		e.PersonID, e.Action, e.Time)
+	tag, err := tx.Exec(ctx, `INSERT INTO agent_oversight (tenant_id, app_id, event_id, kind, agent_id, person_id, action, occurred_at, at_matura)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`, tenantID, app.ID, e.ID, e.Kind, e.AgentID,
+		e.PersonID, e.Action, e.Time, atMatura)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}

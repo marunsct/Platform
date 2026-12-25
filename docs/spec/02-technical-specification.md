@@ -298,7 +298,7 @@ operator roles for people later.
 | Role collections | `GET/POST /v1/tenants/{tid}/role-collections`, `GET/PATCH/DELETE …/{id}`, `GET/POST …/{id}/assignments`, `:bulk`, `DELETE …/assignments/{aid}` (§6.1) |
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
-| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
+| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET …/{id}/oversight`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
 | API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
@@ -3503,6 +3503,21 @@ owner), `tenant-agent-oversight` (oversight recorded in the last 90 days) and `t
 
 **Not built yet:** per-tool scopes, Client ID Metadata Documents and dynamic registration for
 outside MCP clients, customer-IdP-issued agent grants, SCIM provisioning of agents, OpenFGA relations, step-up.
+
+### 20.7 What an agent did
+
+`GET /v1/tenants/{tid}/audit?actor=<agent id>` finds what the agent did at maturad, alone or for a person (`on_behalf_of`),
+and the events apps wrote about it (§13.5); `outcome=refused` narrows it to what was refused. Beside it:
+
+- **Refused tokens.** When `token-context` refuses an agent's client, `agent.token_refused` is written to its organisation's
+  chain with the agent as actor and `reason` (the refusal's code), `delegated`, `asked` (what the client asked for, at most
+  200 bytes) and `app` (its slug, when the organisation has that app) as data. The person it was for is `on_behalf_of` and
+  `user_id` only when they are an active member. Each replica records a burst of 5 per agent, reason and person, then one a
+  minute, and per agent 60, then ten a minute. Recording takes a second at most and never changes the answer.
+- **The last token.** `agent.last_token_at` (migration 0119) is written with a token when it is older than five minutes,
+  without a new version, event or audit record. Issued tokens are not recorded one by one.
+- **Decisions.** `GET …/agents/{id}/oversight` lists the agent's rows of `agent_oversight`; `answered_in_matura` tells an
+  answer given at Matura (§20.6) from an app's word.
 
 ## 21. Instant revocation
 

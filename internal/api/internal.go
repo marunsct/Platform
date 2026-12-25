@@ -123,6 +123,7 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		App: in.Audience, APIAudience: s.apiAudience, ACRLevel: in.ACRLevel, IDPAlias: in.IDPAlias})
 	if refusal(w, err) {
 		stats.TokenContext("refused")
+		s.noteAgentRefused(r, in.ClientID, in.UserID, in.Audience, err) // agentactivity.go
 		return
 	}
 	if err != nil {

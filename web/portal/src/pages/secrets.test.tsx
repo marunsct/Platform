@@ -167,13 +167,15 @@ describe("a refused deletion", () => {
       "GET /v1/tenants/t1/agents": { body: { items: [agent] } },
       "DELETE /v1/tenants/t1/agents/a1": problem(409, "conflict", "Robot is used by a sync."),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More actions for Robot" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     const dialog = within(screen.getByText("Delete Robot?").closest("dialog")!);
     fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     expect((await dialog.findByRole("alert")).textContent).toContain("Robot is used by a sync.");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Robot" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

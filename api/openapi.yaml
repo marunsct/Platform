@@ -2512,6 +2512,76 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/agents/{id}/oversight:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: listAgentOversight
+      x-stability: preview
+      summary: What people decided about an agent
+      description: |
+        Owners and admins. Approvals, rejections, overrides, interventions and stops, newest first (§20.6); of an agent
+        that was deleted too. What the agent did itself is in the audit log (`actor=<agent id>`).
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/auditInclude'
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: The decisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, kind, person_id, app, action, answered_in_matura, occurred_at]
+                      properties:
+                        id:
+                          type: string
+                          description: The app's id for it; Matura's for an answer given at Matura.
+                        kind:
+                          type: string
+                          enum: [approval, rejection, override, intervention, stop]
+                        person_id:
+                          type: string
+                          format: uuid
+                        app:
+                          type: string
+                          description: The app's slug.
+                        action:
+                          type: string
+                          description: What the agent did or proposed, in the app's words.
+                        answered_in_matura:
+                          type: boolean
+                          description: The person answered at Matura, signed in; otherwise it is the app's word.
+                        occurred_at:
+                          type: string
+                          format: date-time
+                  names:
+                    type: object
+                    description: With `include=names`, names by id as in `AuditPage`.
+                    additionalProperties:
+                      type: object
+                      additionalProperties: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}/consents/{cid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2910,6 +2980,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/auditActor'
         - $ref: '#/components/parameters/auditVia'
+        - $ref: '#/components/parameters/auditOutcome'
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
@@ -5956,6 +6027,7 @@ paths:
         - $ref: '#/components/parameters/auditTenant'
         - $ref: '#/components/parameters/auditActor'
         - $ref: '#/components/parameters/auditVia'
+        - $ref: '#/components/parameters/auditOutcome'
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
@@ -14068,6 +14140,15 @@ components:
       schema:
         type: string
         enum: [assistant]
+    auditOutcome:
+      name: outcome
+      in: query
+      description: |
+        `refused`: only refused requests (`authz.denied`), refused tokens of agents (`agent.token_refused`) and events
+        apps wrote about what they refused.
+      schema:
+        type: string
+        enum: [refused]
     auditAction:
       name: action
       in: query
@@ -18013,7 +18094,7 @@ components:
     Agent:
       type: object
       required: [id, tenant_id, kind, name, description, owner_id, client_id, status, consent, expires_at, secret_rotated_at,
-                 version, created_by, created_at, updated_at, grants]
+                 last_token_at, version, created_by, created_at, updated_at, grants]
       properties:
         id:
           type: string
@@ -18050,6 +18131,12 @@ components:
         secret_rotated_at:
           type: string
           format: date-time
+        last_token_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            When it last got a token, its own or one for a person, to within five minutes; null when it got none since
+            maturad records this. It changes without a new `version`.
         version:
           type: integer
           format: int64

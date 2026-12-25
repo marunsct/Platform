@@ -22,7 +22,7 @@ import (
 const maxAuditActions = 10
 
 // auditQuery reads ?actor, ?action (prefixes, any of which matches: given again, or separated by commas), ?via
-// (assistant: only changes made through the assistant), ?from and ?to (RFC 3339).
+// (assistant: only changes made through the assistant), ?outcome (refused: only what was refused), ?from and ?to (RFC 3339).
 func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool) {
 	q := r.URL.Query()
 	out := store.AuditQuery{Actor: q.Get("actor"), Via: q.Get("via")}
@@ -37,6 +37,14 @@ func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool)
 	}
 	if out.Via != "" && out.Via != store.ViaAssistant {
 		problem(w, http.StatusBadRequest, "bad-request", "via must be "+store.ViaAssistant)
+		return out, false
+	}
+	switch q.Get("outcome") {
+	case "":
+	case "refused":
+		out.Refused = true
+	default:
+		problem(w, http.StatusBadRequest, "bad-request", "outcome must be refused")
 		return out, false
 	}
 	for name, dst := range map[string]**time.Time{"from": &out.From, "to": &out.To} {
@@ -57,9 +65,8 @@ func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool)
 // people's names.
 func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store.Scope, q store.AuditQuery,
 	page store.Page) {
-	include := r.URL.Query().Get("include")
-	if include != "" && include != "names" {
-		problem(w, http.StatusBadRequest, "bad-request", "include must be names")
+	include, ok := includeNames(w, r)
+	if !ok {
 		return
 	}
 	q.Limit = page.Size() + 1
@@ -73,7 +80,7 @@ func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store
 	if next == "" {
 		out["next_cursor"] = nil
 	}
-	if include != "" {
+	if include {
 		people := principalFrom(r.Context()).OperatorTokenID == uuid.Nil
 		if out["names"], err = s.store.AuditNames(r.Context(), sc, items, people); err != nil {
 			s.fail(w, r, err)
@@ -81,6 +88,18 @@ func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// includeNames reads ?include=names.
+func includeNames(w http.ResponseWriter, r *http.Request) (include, ok bool) {
+	switch r.URL.Query().Get("include") {
+	case "":
+		return false, true
+	case "names":
+		return true, true
+	}
+	problem(w, http.StatusBadRequest, "bad-request", "include must be names")
+	return false, false
 }
 
 func auditCursor(e store.AuditEvent) string { return strconv.FormatInt(e.ID, 10) }
