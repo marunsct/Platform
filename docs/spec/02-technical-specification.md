@@ -2778,8 +2778,9 @@ and the filled templates.
 standard input; one document, with `slug`), all read and checked for a distinct slug before the first is sent to
 `PUT /admin/v1/apps/{slug}` (§6.1) with the same credentials. It prints each app's outcome and changes, follows no
 redirect, and refuses to report a dry run that the server did not confirm (`dry_run: true`). Exit 0: applied or
-unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. There are
-no tenant commands (plan 23, D9).
+unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. `app init`
+writes a first manifest and `app schema` prints the manifest's JSON Schema (`docs/contract/manifest.schema.json`);
+neither asks the server anything. There are no tenant commands (plan 23, D9).
 
 ### 15.4 Trust page
 
