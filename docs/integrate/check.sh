@@ -10,7 +10,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-export MATURA_SRC="$(cd "$here/../.." && pwd)"
+MATURA_SRC="$(cd "$here/../.." && pwd)"
+export MATURA_SRC
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
