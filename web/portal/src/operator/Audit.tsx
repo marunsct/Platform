@@ -15,14 +15,14 @@ export function InstallationAuditPage() {
     <>
       <PageHeader
         title="Audit log"
-        description="The installation's own tamper-evident chain: apps, plans, users, and what operators did to organisations (actions starting operator.). Organisations' logs are not shown here."
+        description="The installation's own tamper-evident chain: apps, plans, users, and what operators did to organisations. Organisations' logs are not shown here."
         actions={
           <Button icon={<BadgeCheck className="size-3.5" />} loading={verify.isPending} onClick={() => verify.mutate()}>
             Verify chain
           </Button>
         }
       />
-      <AuditLog filter={filter} queryKey={operatorKeys.audit} load={api.audit} />
+      <AuditLog filter={filter} queryKey={operatorKeys.audit} load={api.audit} installation />
     </>
   );
 }

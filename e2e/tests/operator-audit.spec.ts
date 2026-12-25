@@ -15,10 +15,13 @@ test("operator: sees their actions in the installation's log and verifies the ch
 
   await visit(page, "/operator", "Dashboard");
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Audit log" }).click();
-  await page.getByLabel("Filter by action").fill("operator.tenant.");
-  const rows = page.getByRole("row", { name: new RegExp(`tenants/${tenant.id}`) });
+  await page.getByLabel("What").selectOption({ label: "Operators" });
+  await expect(page.getByRole("row", { name: new RegExp(`created Audited ${run}`) })).toHaveCount(1);
+  await visit(page, "/operator/audit?action=operator.tenant.", "Audit log"); // a link by the start of a code
+  const rows = page.getByRole("row", { name: new RegExp(`Audited ${run}`) });
   await expect(rows).toHaveCount(3);
-  await rows.nth(1).getByRole("button", { name: /operator\.tenant\.status\.changed/ }).click();
+  await rows.nth(1).getByRole("button", { name: `(operator) changed the status of Audited ${run} to suspended.` }).click();
+  await expect(rows.nth(1)).toContainText("operator.tenant.status.changed");
   await expect(page.locator("main pre")).toContainText(`audit ${run}`);
   await page.getByRole("button", { name: "Verify chain" }).click();
   await expect(page.getByText("Audit chain verified")).toBeVisible();

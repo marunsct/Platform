@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,11 +18,23 @@ import (
 // Audit log (TS9, technical specification §13): tenant owners and admins read, export and verify their tenant's
 // chain; operators read every chain.
 
-// auditQuery reads ?actor, ?action (prefix), ?via (assistant: only changes made through the assistant), ?from and ?to
-// (RFC 3339).
+// maxAuditActions is how many action prefixes one request may give.
+const maxAuditActions = 10
+
+// auditQuery reads ?actor, ?action (prefixes, any of which matches: given again, or separated by commas), ?via
+// (assistant: only changes made through the assistant), ?from and ?to (RFC 3339).
 func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool) {
 	q := r.URL.Query()
-	out := store.AuditQuery{Actor: q.Get("actor"), Action: q.Get("action"), Via: q.Get("via")}
+	out := store.AuditQuery{Actor: q.Get("actor"), Via: q.Get("via")}
+	for _, a := range strings.Split(strings.Join(q["action"], ","), ",") {
+		if a != "" {
+			out.Actions = append(out.Actions, a)
+		}
+	}
+	if len(out.Actions) > maxAuditActions {
+		problem(w, http.StatusBadRequest, "bad-request", "action can be given at most "+strconv.Itoa(maxAuditActions)+" times")
+		return out, false
+	}
 	if out.Via != "" && out.Via != store.ViaAssistant {
 		problem(w, http.StatusBadRequest, "bad-request", "via must be "+store.ViaAssistant)
 		return out, false
@@ -39,9 +52,16 @@ func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool)
 	return out, true
 }
 
-// writeAuditPage answers a page of the log. Its next_cursor is always there: null on the last page.
+// writeAuditPage answers a page of the log. Its next_cursor is always there: null on the last page. ?include=names
+// adds what the ids in it are called, as far as sc sees them; an operator token, which reads no accounts, gets no
+// people's names.
 func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store.Scope, q store.AuditQuery,
 	page store.Page) {
+	include := r.URL.Query().Get("include")
+	if include != "" && include != "names" {
+		problem(w, http.StatusBadRequest, "bad-request", "include must be names")
+		return
+	}
 	q.Limit = page.Size() + 1
 	items, err := s.store.ListAudit(r.Context(), sc, q)
 	if err != nil {
@@ -52,6 +72,13 @@ func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store
 	out := listPage(items, next)
 	if next == "" {
 		out["next_cursor"] = nil
+	}
+	if include != "" {
+		people := principalFrom(r.Context()).OperatorTokenID == uuid.Nil
+		if out["names"], err = s.store.AuditNames(r.Context(), sc, items, people); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

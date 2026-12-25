@@ -134,7 +134,7 @@ describe("the loaders ahead of an operator's page", () => {
   it.each([
     ["/operator/tenants", { q: "acme", status: "suspended" }, "/admin/v1/tenants?q=acme&status=suspended"],
     ["/operator/users", { q: "ann" }, "/admin/v1/users?q=ann&limit="],
-    ["/operator/audit", { action: "tenant.", from: "2026-03-01" }, "/admin/v1/audit?tenant=installation&limit=50&action=tenant.&from="],
+    ["/operator/audit", { action: "tenant.", from: "2026-03-01" }, "/admin/v1/audit?tenant=installation&limit=50&include=names&action=tenant.&from="],
   ])("ask for the filtered list ahead of a filtered link to %s, and only that", async (to, search, asked) => {
     const view = renderPortal("/account", operator, {}, { prefetch: true });
     await screen.findByRole("heading", { level: 1, name: "My account" });

@@ -418,14 +418,19 @@ export interface AuditEvent {
   redacted?: boolean;
 }
 
+/** What the ids in a page of events are called now, by id (an app's by its slug). An id that has no name is left out. */
+export type AuditNames = Partial<Record<"users" | "agents" | "apps" | "workspaces" | "collections" | "tenants", Record<string, string>>>;
+
 export interface AuditPage {
   items: AuditEvent[];
+  names?: AuditNames;
   next_cursor: string | null;
 }
 
 /** What narrows a list of audit events; empty strings narrow nothing. from and to are RFC 3339, to exclusive. */
 export interface AuditFilter {
   actor: string;
+  /** Starts of actions, separated by commas; an event matches any of them. */
   action: string;
   from: string;
   to: string;

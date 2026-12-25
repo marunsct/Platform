@@ -1032,6 +1032,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **The audit log reads as sentences:** "Ana Ito gave Ben Okoro the role editor in Notes." The code (`grant.added`), the
+  target and the data are in the opened event, and the filter offers kinds of events instead of a code to type. In the
+  API, `include=names` adds the names of a page's ids, and `action` takes up to ten starts of actions. Exports, streaming
+  and the hash chain are as they were.
 - **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`

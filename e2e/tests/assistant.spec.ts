@@ -94,7 +94,7 @@ test("owner: asks for a change, confirms the card, and the audit log says it cam
   expect(after.items.map((w) => w.name)).toContain("Launch planning");
 
   await visit(page, `/t/${tenant.id}/audit`, "Audit log");
-  const row = page.getByRole("row").filter({ hasText: "workspace.created" }).filter({ hasText: "via assistant" });
+  const row = page.getByRole("row").filter({ hasText: "created the workspace Launch planning (through the assistant)." });
   await expect(row.first()).toBeVisible();
   const events = await owner<{ items: { action: string; actor: { via?: { kind: string; conversation?: string } } }[] }>(
     "GET", `/v1/tenants/${tenant.id}/audit?action=workspace.created`);

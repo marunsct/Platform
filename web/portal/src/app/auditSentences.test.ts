@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from "vitest";
+import type { AuditEvent, AuditNames } from "../lib/types";
+import actions from "./auditActions.json";
+import { INSTALLATION_GROUPS, mergeNames, sentence, TENANT_GROUPS } from "./auditSentences";
+
+const ANA = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d01";
+const BEN = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d02";
+const BOT = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d03";
+const ORG = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d04";
+const names: AuditNames = { users: { [ANA]: "Ana Ito", [BEN]: "Ben Okoro" }, agents: { [BOT]: "Report bot" }, apps: { notes: "Notes" }, workspaces: { w1: "Legal" }, collections: { c1: "Editors" } };
+const ana = { kind: "user", id: ANA, email: "ana@acme.example" };
+
+const event = (action: string, more: Partial<AuditEvent> = {}): AuditEvent => ({
+  id: 1, tenant_id: ORG, seq: 1, time: "2026-01-01T00:00:00Z", actor: ana, action, target: `tenants/${ORG}`, request_id: "", ip: "", user_agent: "", data: {}, prev_hash: "", hash: "", ...more,
+});
+const say = (action: string, more?: Partial<AuditEvent>, n: AuditNames | undefined = names) => sentence(event(action, more), n);
+
+describe("a sentence for an audit event", () => {
+  it.each<[string, string, Partial<AuditEvent>]>([
+    ["Ana Ito added Ben Okoro as member.", "membership.added", { data: { user_id: BEN, tenant_role: "member" } }],
+    ["Ana Ito joined as owner.", "membership.added", { data: { user_id: ANA, tenant_role: "owner" } }],
+    ["Ana Ito gave Ben Okoro the role editor in Notes.", "grant.added", { data: { subject_id: BEN, app: "notes", role: "editor", workspace_id: null } }],
+    ["Ana Ito gave Ben Okoro the role editor in Notes, workspace Legal.", "grant.added", { data: { subject_id: BEN, app: "notes", role: "editor", workspace_id: "w1" } }],
+    ["olga@host.example (operator) suspended this organisation.", "tenant.suspended", { actor: { kind: "operator", id: "x", email: "olga@host.example" } }],
+    ["Ben Okoro signed in.", "user.signed_in", { actor: { kind: "user", id: BEN, email: "ben@acme.example" } }],
+    ["A sign-in for ben@acme.example failed.", "user.sign_in_failed", { actor: { kind: "user", id: null, email: "ben@acme.example" }, target: "users/unknown" }],
+    ["A sign-in failed.", "user.sign_in_failed", { actor: { kind: "user", id: null, email: "" }, target: "users/unknown" }],
+    ["Ana Ito enabled Notes.", "tenant_app.enabled", { data: { app: "notes" } }],
+    ["Directory sync removed Mia Chen.", "membership.removed", { actor: { kind: "directory", id: null, email: "scim" }, data: { user_id: "gone", display_name: "Mia Chen" } }],
+    ["Report bot (agent) for Ana Ito created the workspace Legal.", "workspace.created", { actor: { kind: "agent", id: BOT, email: "", on_behalf_of: ANA }, target: `tenants/${ORG}/workspaces/w1` }],
+    ["Ana Ito gave 3 people the role collection Editors.", "role_collection.assigned", { target: `tenants/${ORG}/role-collections/c1`, data: { people: 3, group: "" } }],
+    ["Ana Ito invited dan@acme.example as member (through the assistant).", "invitation.created", { actor: { ...ana, via: { kind: "assistant" } }, data: { email: "dan@acme.example", tenant_role: "member" } }],
+    ["Ana Ito was refused a request (ip not allowed).", "authz.denied", { data: { reason: "ip-not-allowed" } }],
+    ["Ana Ito recorded evidence: restore test.", "evidence.restore-test", { data: { kind: "restore-test" } }],
+  ])("%s", (want, action, more) => {
+    expect(say(action, more)).toBe(want);
+  });
+
+  it("falls back to short ids, never to an empty place, when there are no names", () => {
+    const n = {};
+    expect(say("grant.added", { actor: { kind: "user", id: ANA, email: "" }, data: { subject_id: BEN, app: "notes", role: "editor" } }, n)).toBe("0192b7a4 gave 0192b7a4 the role editor in notes.");
+  });
+
+  it("puts an action it does not know in words, and never shows its data", () => {
+    expect(say("tenant.shiny_thing.updated", { data: { secret: { a: 1 } } })).toBe("Ana Ito: tenant shiny thing updated.");
+    // a known action whose event lacks what its sentence needs
+    expect(say("domain.added")).toBe("Ana Ito: domain added.");
+  });
+
+  it("says which organisation in the installation's log only", () => {
+    const target = `tenants/${ORG}`;
+    const operator = { kind: "operator", id: ANA, email: "" };
+    expect(say("operator.tenant.status.changed", { tenant_id: null, actor: operator, target, data: { status: "suspended" } }, { ...names, tenants: { [ORG]: "Acme" } })).toBe(
+      "Ana Ito (operator) changed the status of Acme to suspended.",
+    );
+    expect(say("binding.data_held", { target: `${target}/apps/notes/bindings/main` }, { ...names, tenants: { [ORG]: "Acme" } })).toContain("this organisation's data in Notes");
+  });
+
+  it("shows an app's own event with what the app says of it", () => {
+    const app = { kind: "app", id: null, email: "" };
+    expect(say("app.notes.page_published", { actor: app, data: { summary: "Published the page Plans." } })).toBe("Notes: Published the page Plans.");
+    expect(say("app.notes.page_published", { actor: app, data: { for: BEN } })).toBe("Notes: page published for Ben Okoro.");
+    expect(say("app.notes.page_published", { actor: app, data: { summary: "x".repeat(201) } })).toBe("Notes: page published.");
+    expect(say("app.other.page_published", { actor: app, data: { summary: { a: 1 } } })).toBe("other: page published.");
+  });
+
+  it("takes line breaks and marks that turn text around out of names and data", () => {
+    expect(say("tenant_app.enabled", { data: { app: "notes" } }, { ...names, apps: { notes: "No\u202etes\n!" } })).toBe("Ana Ito enabled No tes !.");
+  });
+
+  it("merges the names of several pages", () => {
+    expect(mergeNames([{ names: { users: { a: "A" } } }, {}, { names: { users: { b: "B" }, apps: { n: "N" } } }])).toEqual({ users: { a: "A", b: "B" }, apps: { n: "N" } });
+  });
+});
+
+describe("the templates", () => {
+  const all = Object.entries(actions).flatMap(([a, t]) => [t].flat().map((s) => [a, s] as const));
+  it("are sentences without codes", () => {
+    for (const [action, t] of all) {
+      expect(t, action).toMatch(/^[A-Z{].*\.$/);
+      expect(t.replace(/\{[\w:]+\}/g, ""), action).not.toMatch(/[_{}]|\w\.\w/);
+    }
+  });
+  it("are each within a choice of a filter, and each choice asks for ten starts at most", () => {
+    const starts = [...TENANT_GROUPS, ...INSTALLATION_GROUPS].flatMap((g) => g.value.split(","));
+    for (const [action] of all) expect(starts.some((s) => action.startsWith(s)), action).toBe(true);
+    for (const g of [...TENANT_GROUPS, ...INSTALLATION_GROUPS]) expect(g.value.split(",").length, g.label).toBeLessThanOrEqual(10);
+  });
+});

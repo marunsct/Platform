@@ -458,8 +458,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   active member the organisation governs (§16.3), list their sessions, sign them out and reset their second factors,
   each after a confirmation; the last two are offered only once the sessions could be read. Nothing is offered on
   oneself, nor to an admin for an owner.
-- **Audit log in the organisation:** the list narrows by action prefix, actor and a range of days (the viewer's own
-  time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
+- **Audit log in the organisation:** each event is a sentence with the names of today (`include=names`: those the
+  reader's scope shows), its code and data are in the opened event. The list narrows by kind of action, actor and a
+  range of days (the viewer's own time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
   export does not take) through the API client, as `audit-<slug>….ndjson`. **Streaming destinations** are added
   (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
   last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
