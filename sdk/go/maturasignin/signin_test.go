@@ -263,7 +263,7 @@ func TestTwoRequestsRefreshOnce(t *testing.T) {
 		if n := a.realm.count(&a.realm.refreshes); n != 1 {
 			t.Errorf("%d refreshes, want 1", n)
 		}
-		if a.kit.locks.held != nil && len(a.kit.locks.held) != 0 {
+		if len(a.kit.locks.held) != 0 {
 			t.Error("a lock was left behind")
 		}
 	})

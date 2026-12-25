@@ -172,6 +172,7 @@ describe("Verifier", () => {
       await flood(ver);
       await ver.verify(a.token({ now }));
       assert.equal(fetches, 2);
+      await new Promise((r) => setTimeout(r, 600)); // that attempt has timed out: a new token cannot join it
       now += 11;
       await flood(ver);
       await flood(ver);
