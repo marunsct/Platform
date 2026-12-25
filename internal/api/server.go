@@ -44,6 +44,8 @@ type Server struct {
 	jobsWake jobsWake
 
 	denied *ratelimit.Limiter // how often a refusal is written to the audit log (auditDenied)
+	// appAudit is how often one app may write into one organisation's audit log (appaudit.go)
+	appAudit *ratelimit.Limiter
 	// signInFailures is how often a failed sign-in Keycloak reports is written to the audit log, per account and, for
 	// unknown accounts, per address and in all (signinevents.go)
 	signInFailures *ratelimit.Limiter
@@ -176,6 +178,7 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"},
 		denied:         ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst}),
+		appAudit:       ratelimit.New(ratelimit.Limit{Rate: appAuditRate, Burst: appAuditBurst}),
 		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst})}
 }
 
@@ -517,6 +520,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/data-keys", s.newDataKey)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/usage", s.recordUsage)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/oversight", s.recordOversight)
+	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/audit", s.recordAppEvents)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/quota:consume", s.consumeQuota)
 	s.handle(appAPI, "GET /v1/apps/{app}/tenants/{tid}/entitlements", s.appEntitlements)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/data-keys:unwrap", s.unwrapDataKey)

@@ -72,7 +72,7 @@ func auditIDsOf(events []AuditEvent) auditIDs {
 				a.note(&a.apps, "app", id)
 			}
 		}
-		if slug, ok := strings.CutPrefix(e.Action, "app."); ok { // an app's own event: app.<slug>.<name>
+		if slug, ok := strings.CutPrefix(e.Action, AppActionPrefix); ok { // app.event.<slug>.<name>
 			slug, _, _ = strings.Cut(slug, ".")
 			a.note(&a.apps, "app", slug)
 		}

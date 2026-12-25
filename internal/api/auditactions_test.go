@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/marunsct/Platform/internal/store"
 )
 
 const auditSentences = "../../web/portal/src/app/auditActions.json"
@@ -49,12 +51,26 @@ func TestAuditActionsHaveSentences(t *testing.T) {
 			t.Errorf("the walk did not find %s", a)
 		}
 	}
+	// what apps write is told apart by the start of its action alone: nothing else may have it, and its sentence is
+	// not in the file, where a family would be used before auditSentences.ts reads what the app says
+	if found["app.event.*.*"] == "" {
+		t.Error("the walk did not find what apps write (app.event.<slug>.<name>)")
+	}
 	missing := []string{}
 	for a, where := range found {
-		if strings.HasPrefix(a, "*") {
+		if strings.HasPrefix(a, store.AppActionPrefix) {
+			if !strings.Contains(where, "store/appaudit.go:") {
+				t.Errorf("%s records %s: only what an app writes starts with %s", where, a, store.AppActionPrefix)
+			}
+		} else if strings.HasPrefix(a, "*") {
 			t.Errorf("%s: cannot tell which action is recorded: name it in auditElsewhere", where)
 		} else if !hasSentence(sentences, a) {
 			missing = append(missing, fmt.Sprintf("add a sentence for %s to web/portal/src/app/auditActions.json (%s)", a, where))
+		}
+	}
+	for a := range sentences {
+		if strings.HasPrefix(a, store.AppActionPrefix) {
+			t.Errorf("auditActions.json has %s: appEvent in auditSentences.ts makes the sentences of what apps write", a)
 		}
 	}
 	slices.Sort(missing)

@@ -8515,6 +8515,75 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/tenants/{tid}/audit:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: recordAppEvents
+      x-stability: preview
+      summary: Write the app's own actions into the organisation's audit log
+      description: |
+        Technical specification §13.5. All events are recorded or none. Each becomes `app.event.<app>.<name>`; its
+        actor is the agent it names (on behalf of the person in `for`), else that person, else the app. Send an
+        `Idempotency-Key`: a repeat with the same key and body records nothing more for 24 hours. At most 12 requests a
+        minute for each app and organisation, 24 at once (429). 409 `tenant-suspended` while the organisation is
+        suspended or being deleted. Name people with `for`, never in `id`, `summary` or `data`: an erased person is
+        hidden only where a value is their name or address.
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/AppEvent'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: Recorded, all of them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded]
+                properties:
+                  recorded:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: |
+            An event is wrong and nothing was recorded. `detail` names the field (`events[2].name …`) and `event` is the
+            event's place in the list, from 0.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - type: object
+                    properties:
+                      event:
+                        type: integer
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/snapshot:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -19765,6 +19834,46 @@ components:
         outcome:
           type: [string, 'null']
           enum: [kept, revoked, already_gone, owner_kept, last_owner_kept, collection_kept, null]
+    AppEvent:
+      type: object
+      description: One action of an app, as the app reports it.
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The app's own id for what happened.
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_]{0,39}){0,3}$'
+          examples: [workflow.exported]
+        summary:
+          type: string
+          maxLength: 200
+          description: What happened, in a sentence on one line.
+        for:
+          type: string
+          format: uuid
+          description: The person who did it or, with `agent`, for whom; an active member of the organisation.
+        agent:
+          type: string
+          format: uuid
+          description: The agent or service account of the organisation that did it.
+        outcome:
+          type: string
+          enum: [ok, refused]
+          default: ok
+          description: "`refused`: the app refused what was asked."
+        time:
+          type: string
+          format: date-time
+          description: When it happened, within the last 30 days; now without it.
+        data:
+          type: object
+          additionalProperties: true
+          description: Anything else, at most 4,096 bytes; kept under `details`.
     OversightRecorded:
       type: object
       required: [id, recorded]
