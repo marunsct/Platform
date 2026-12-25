@@ -36,7 +36,7 @@ describe("exporting the audit log", () => {
     await waitFor(() => expect(saved).toEqual(["audit-acme-from-2026-03-01-to-2026-03-31.ndjson"]));
     const range = new URLSearchParams({ from: new Date(2026, 2, 1).toISOString(), to: new Date(2026, 3, 1).toISOString() }).toString();
     expect(calls).toContain(`GET /v1/tenants/t1/audit/export?${range}`);
-    await waitFor(() => expect(calls).toContain(`GET /v1/tenants/t1/audit?limit=50&${range}`));
+    await waitFor(() => expect(calls).toContain(`GET /v1/tenants/t1/audit?limit=50&include=names&${range}`));
   });
 
   it("has no range without dates", () => {

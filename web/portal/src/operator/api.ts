@@ -334,7 +334,7 @@ function operatorEndpoints(api: ApiClient) {
     deleteUser: (uid: string) => api.del(`/admin/v1/users/${encodeURIComponent(uid)}`),
     revokeUserTokens: (uid: string) => api.post<void>(`/admin/v1/users/${encodeURIComponent(uid)}:revoke-tokens`),
     // the installation's own chain only: no tenant's log is read in this area (spec §5.2)
-    audit: (q: AuditFilter & { cursor: string }) => api.get<AuditPage>(`/admin/v1/audit?${params({ tenant: "installation", limit: "50", ...q })}`),
+    audit: (q: AuditFilter & { cursor: string }) => api.get<AuditPage>(`/admin/v1/audit?${params({ tenant: "installation", limit: "50", include: "names", ...q })}`),
     verifyAudit: () => api.get<AuditVerification>("/admin/v1/audit:verify?full=true"),
     createTenant: async (body: NewTenant): Promise<Tenant> => {
       const { accept_url, ...made } = await api.post<Tenant & { accept_url?: string }>("/v1/tenants", body);

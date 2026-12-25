@@ -2656,6 +2656,7 @@ paths:
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
+        - $ref: '#/components/parameters/auditInclude'
         - $ref: '#/components/parameters/auditCursor'
         - $ref: '#/components/parameters/auditLimit'
       responses:
@@ -5506,6 +5507,7 @@ paths:
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
+        - $ref: '#/components/parameters/auditInclude'
         - $ref: '#/components/parameters/auditCursor'
         - $ref: '#/components/parameters/auditLimit'
       responses:
@@ -13338,9 +13340,20 @@ components:
     auditAction:
       name: action
       in: query
-      description: Only actions starting with this, e.g. `membership.` or `invitation.created`.
+      description: |
+        Only actions starting with this, e.g. `membership.` or `invitation.created`. Given again, or separated by
+        commas, up to 10 times: an event matches any of them.
       schema:
         type: string
+    auditInclude:
+      name: include
+      in: query
+      description: |
+        `names`: the page also says what the ids in its events are called now (`names`), as far as the caller may see
+        them. An operator token gets no people's names.
+      schema:
+        type: string
+        enum: [names]
     auditFrom:
       name: from
       in: query
@@ -18484,6 +18497,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AuditEvent'
+        names:
+          type: object
+          description: |
+            With `include=names`: names by id (an app's by its slug), for up to 300 ids of the page. An id without a
+            visible name is left out: only the organisation's own people, agents, workspaces, role collections and
+            apps are named in its log. An erased person has their pseudonym. Names are not part of an event or its
+            hash, and exports have none.
+          required: [users, agents, apps, workspaces, collections]
+          properties:
+            users: {type: object, additionalProperties: {type: string}}
+            agents: {type: object, additionalProperties: {type: string}}
+            apps: {type: object, additionalProperties: {type: string}}
+            workspaces: {type: object, additionalProperties: {type: string}}
+            collections: {type: object, additionalProperties: {type: string}}
+            tenants:
+              type: object
+              additionalProperties: {type: string}
+              description: Organisations; for operators only.
         next_cursor:
           description: As `Cursor`, but always there; null on the last page.
           type: [string, 'null']

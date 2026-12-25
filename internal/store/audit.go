@@ -380,10 +380,11 @@ func scanAudit(row pgx.Row) (AuditEvent, error) {
 // AuditQuery filters the audit log. Tenant nil with Installation false means every event the scope can see.
 type AuditQuery struct {
 	Tenant       *uuid.UUID
-	Installation bool   // only installation events (tenant_id NULL); operators only
-	Actor        string // user or app id, or an email address
-	Action       string // prefix, e.g. "membership." or "invitation.created"
-	Via          string // only events made this way, e.g. ViaAssistant
+	Installation bool     // only installation events (tenant_id NULL); operators only
+	Actor        string   // user or app id, or an email address
+	Action       string   // prefix, e.g. "membership." or "invitation.created"
+	Actions      []string // prefixes, any of them
+	Via          string   // only events made this way, e.g. ViaAssistant
 	From, To     *time.Time
 	Before       int64 // cursor: events with a smaller id
 	Limit        int   // rowLimit
@@ -434,9 +435,18 @@ func (q AuditQuery) where() (string, []any) {
 	if q.Via != "" {
 		add("via ->> 'kind' = $?", q.Via)
 	}
+	prefix := func(s string) string {
+		return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+	}
 	if q.Action != "" {
-		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q.Action)
-		add("action LIKE $? || '%'", esc)
+		add("action LIKE $?", prefix(q.Action))
+	}
+	if len(q.Actions) > 0 {
+		prefixes := make([]string, len(q.Actions))
+		for i, a := range q.Actions {
+			prefixes[i] = prefix(a)
+		}
+		add("action LIKE ANY ($?::text[])", prefixes)
 	}
 	if q.From != nil {
 		add("time >= $?", *q.From)

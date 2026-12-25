@@ -453,10 +453,14 @@ These are sign-ins for programs, not people.
 ## How to read and export the audit log
 
 The **audit log** records who changed what, and who signed in: your members' sign-ins, failed sign-ins and sign-outs
-appear as `user.signed_in`, `user.sign_in_failed` and `user.signed_out`, with the address they came from (filter by
-action `user.sign`).
+are there too, with the address they came from.
 
-1. Open **Audit log**. Filter by person, action or date. Click an action to see details.
+Each entry is a sentence, such as "Ana Ito gave Ben Okoro the role editor in Notes." It uses today's names; someone who
+has left and changed their account since shows as a short id. Open an entry to see its code (`grant.added`) and its data;
+exports hold the codes.
+
+1. Open **Audit log**. Choose under **What**: people, access, apps, sign-in and security, agents or the organisation.
+   Filter also by who did it and by date. Click an entry to see its details.
 2. Click **Verify chain** to check nobody altered the log. **You should see** **Audit chain verified**.
 3. Click **Export** to download the chosen dates.
 4. To send events to your own log system: **Streaming destinations** → **Add destination**, type an HTTPS address and
