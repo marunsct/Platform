@@ -78,6 +78,7 @@ operations:
     note: "a rename is a change; the support-access rule, plan and status are sensitive; the assistant's own setting is changed on the Settings page"
   restoreTenant: {class: handoff, page: /t/$tid/settings, doc: "user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation"}
   getEntitlements: {class: read, doc: "guide/portal.md#using-it"}
+  getUsageHistory: {class: read, doc: "guide/billing.md#see-what-was-used"}
   listTenantSupportAccess: {class: read, doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
   approveSupportAccess: {class: sensitive, confirm: confirm, card: "Approve support access request {id}", doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
   denySupportAccess: {class: sensitive, confirm: confirm, card: "Deny support access request {id}", doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}

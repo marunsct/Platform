@@ -56,6 +56,8 @@ type Server struct {
 	invites        Invitations // invitation links and accept page (TS6)
 	deleteGrace    time.Duration
 	operatorSignup bool // only operators create tenants (MATURA_TENANT_SIGNUP=operators)
+	// usageRetention is how long usage counted per day is kept (usagehistory.go); 0: not known, nothing is left out
+	usageRetention time.Duration
 	// operatorServiceAccounts gives operator access to clients' service accounts that hold the operator role
 	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on)
 	operatorServiceAccounts bool
@@ -291,6 +293,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/tenants/{tid}", s.deleteTenant)
 	s.handle(api, "POST /v1/tenants/{tid}", s.tenantAction) // {tid}:restore
 	s.handle(api, "GET /v1/tenants/{tid}/entitlements", s.getEntitlements)
+	s.handle(api, "GET /v1/tenants/{tid}/usage", s.getUsageHistory)
 	s.handle(api, "GET /v1/tenants/{tid}/support-access", s.listSupportAccess)
 	s.handle(api, "POST /v1/tenants/{tid}/support-access/{id}", s.supportAccessDecision) // {id}:approve, :deny, :revoke
 	s.handle(api, "GET /v1/tenants/{tid}/workspaces", s.listWorkspaces)
@@ -1221,12 +1224,12 @@ func ifMatch(r *http.Request) (int64, error) {
 }
 
 // operatorTenantRoutes are the tenant routes where operators act with operator scope: the tenant record, its
-// lifecycle, its placements, its entitlements and its security policy. Everything else in a tenant is the tenant's own business:
-// operators see it only through support access (read-only).
+// lifecycle, its placements, its entitlements, its usage and its security policy. Everything else in a tenant is the
+// tenant's own business: operators see it only through support access (read-only).
 var operatorTenantRoutes = map[string]bool{
 	"GET /v1/tenants/{tid}": true, "PATCH /v1/tenants/{tid}": true, "DELETE /v1/tenants/{tid}": true,
 	"POST /v1/tenants/{tid}": true, "GET /v1/tenants/{tid}/placements": true, "GET /v1/tenants/{tid}/bindings": true,
-	"GET /v1/tenants/{tid}/entitlements": true,
+	"GET /v1/tenants/{tid}/entitlements": true, "GET /v1/tenants/{tid}/usage": true,
 	// an operator can lift an IP allow-list that locked a tenant out
 	"GET /v1/tenants/{tid}/security-policy": true, "PUT /v1/tenants/{tid}/security-policy": true,
 }

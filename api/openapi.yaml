@@ -976,6 +976,45 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/usage:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getUsageHistory
+      x-stability: preview
+      x-matura-operator-scope: tenants:read
+      summary: Get what the tenant used, month by month
+      description: |
+        Members and operators. Calendar months in UTC, newest first, this month included; only months and meters with a
+        counter. Usage counted per day is added up, and left out for a month that began before the days
+        `MATURA_USAGE_RETENTION` keeps.
+      tags: [entitlements]
+      parameters:
+        - name: months
+          in: query
+          description: How many months, this one included.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 24
+            default: 12
+      responses:
+        '200':
+          description: The usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/OperatorForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/support-access:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -15091,6 +15130,48 @@ components:
           format: int64
         hard:
           type: boolean
+    MeterUse:
+      type: object
+      required: [meter, app, name, used]
+      properties:
+        meter:
+          type: string
+          description: "`<app>.<name>`."
+        app:
+          type: string
+          description: The app's slug.
+        name:
+          type: string
+        used:
+          type: integer
+          format: int64
+    UsageHistory:
+      type: object
+      required: [months, totals, apps]
+      properties:
+        months:
+          type: array
+          items:
+            type: object
+            required: [start, meters]
+            properties:
+              start:
+                type: string
+                format: date-time
+              meters:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MeterUse'
+        totals:
+          type: array
+          description: Meters counted without a period.
+          items:
+            $ref: '#/components/schemas/MeterUse'
+        apps:
+          type: object
+          description: The names of these apps, by slug.
+          additionalProperties:
+            type: string
     Entitlements:
       type: object
       required: [tenant_id, plan, limits, plan_limits, overrides, usage]
