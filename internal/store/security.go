@@ -28,6 +28,9 @@ type SecurityPolicy struct {
 	// live, nil: MaxAPIKeyDays (apikeys.go).
 	APIKeys       string `json:"api_keys"`
 	APIKeyMaxDays *int   `json:"api_key_max_days"`
+	// OutsideClients says whether members may let outside MCP clients use the organisation's apps for them, on or off
+	// (outsideclients.go)
+	OutsideClients string `json:"outside_clients"`
 	// KeepAPIKeyMaxDays, given to PutSecurityPolicy, leaves the stored APIKeyMaxDays as it is
 	KeepAPIKeyMaxDays bool       `json:"-"`
 	Version           int64      `json:"version"`
@@ -84,6 +87,9 @@ func (p *SecurityPolicy) Normalize() error {
 	if p.APIKeys != "" && p.APIKeys != "on" && p.APIKeys != "off" {
 		return invalid("api_keys must be on or off")
 	}
+	if p.OutsideClients != "" && p.OutsideClients != "on" && p.OutsideClients != "off" {
+		return invalid("outside_clients must be on or off")
+	}
 	if p.APIKeyMaxDays != nil && (*p.APIKeyMaxDays < 1 || *p.APIKeyMaxDays > MaxAPIKeyDays) {
 		return invalid("api_key_max_days must be from 1 to %d, or null", MaxAPIKeyDays)
 	}
@@ -112,16 +118,16 @@ func (p *SecurityPolicy) Normalize() error {
 func scanPolicy(row pgx.Row, tenantID uuid.UUID) (SecurityPolicy, error) {
 	p := SecurityPolicy{TenantID: tenantID}
 	err := row.Scan(&p.RequireMFA, &p.SessionMaxAge, &p.IdleTimeout, &p.AllowedEmailDomains, &p.IPAllowlist,
-		&p.APIKeys, &p.APIKeyMaxDays, &p.Version, &p.UpdatedAt)
+		&p.APIKeys, &p.APIKeyMaxDays, &p.OutsideClients, &p.Version, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecurityPolicy{TenantID: tenantID, AllowedEmailDomains: []string{}, IPAllowlist: []netip.Prefix{},
-			APIKeys: "on"}, nil
+			APIKeys: "on", OutsideClients: "off"}, nil
 	}
 	return p, mapErr(err)
 }
 
 const policyCols = `require_mfa, session_max_age, idle_timeout, allowed_email_domains, ip_allowlist,
-	api_keys, api_key_max_days, version, updated_at`
+	api_keys, api_key_max_days, outside_clients, version, updated_at`
 
 func getPolicy(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (SecurityPolicy, error) {
 	return scanPolicy(tx.QueryRow(ctx, `SELECT `+policyCols+` FROM security_policy WHERE tenant_id = $1`, tenantID), tenantID)
@@ -144,8 +150,8 @@ func sameRanges(a, b []netip.Prefix) bool {
 
 // PutSecurityPolicy replaces the tenant's policy. ifVersion is read by VersionChanged. The IP allow-list binds the
 // owners as well, so only they (and operators) change it: others send it back as it is. Only they turn the
-// second-factor rule off, or API keys on again after they were off, too; admins may do the opposite. API key settings the
-// caller did not name (APIKeys empty, KeepAPIKeyMaxDays) stay as they are.
+// second-factor rule off, API keys on again after they were off, or outside clients on, too; admins may do the opposite.
+// Settings the caller did not name (APIKeys or OutsideClients empty, KeepAPIKeyMaxDays) stay as they are.
 func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID, p SecurityPolicy, ifVersion int64) (SecurityPolicy, error) {
 	if err := p.Normalize(); err != nil {
 		return SecurityPolicy{}, err
@@ -164,6 +170,9 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		}
 		if p.APIKeys == "" {
 			p.APIKeys = cur.APIKeys
+		}
+		if p.OutsideClients == "" {
+			p.OutsideClients = cur.OutsideClients
 		}
 		if p.KeepAPIKeyMaxDays {
 			p.APIKeyMaxDays = cur.APIKeyMaxDays
@@ -184,20 +193,25 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 				return err
 			}
 		}
+		if cur.OutsideClients == "off" && p.OutsideClients == "on" {
+			if err := requireOwner(ctx, tx, sc, tenantID, "let outside programs in"); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if out, err = scanPolicy(tx.QueryRow(ctx, `INSERT INTO security_policy (tenant_id, require_mfa, session_max_age,
-			idle_timeout, allowed_email_domains, ip_allowlist, version, api_keys, api_key_max_days)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			idle_timeout, allowed_email_domains, ip_allowlist, version, api_keys, api_key_max_days,
+			outside_clients) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (tenant_id) DO UPDATE SET require_mfa = EXCLUDED.require_mfa,
 				session_max_age = EXCLUDED.session_max_age, idle_timeout = EXCLUDED.idle_timeout,
 				allowed_email_domains = EXCLUDED.allowed_email_domains, ip_allowlist = EXCLUDED.ip_allowlist,
 				api_keys = EXCLUDED.api_keys, api_key_max_days = EXCLUDED.api_key_max_days,
-				version = EXCLUDED.version, updated_at = now()
+				outside_clients = EXCLUDED.outside_clients, version = EXCLUDED.version, updated_at = now()
 			RETURNING `+policyCols, tenantID, p.RequireMFA, p.SessionMaxAge, p.IdleTimeout, p.AllowedEmailDomains,
-			p.IPAllowlist, v, p.APIKeys, p.APIKeyMaxDays), tenantID); err != nil {
+			p.IPAllowlist, v, p.APIKeys, p.APIKeyMaxDays, p.OutsideClients), tenantID); err != nil {
 			return err
 		}
 		if err := audit(ctx, tx, tenantID, "security_policy.updated", "tenants/"+tenantID.String()+"/security-policy",
@@ -208,6 +222,7 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		return auditOperator(ctx, tx, sc, tenantID, "security_policy.updated", map[string]any{
 			"require_mfa":          out.RequireMFA,
 			"api_keys":             out.APIKeys,
+			"outside_clients":      out.OutsideClients,
 			"ip_allowlist_entries": map[string]int{"before": len(cur.IPAllowlist), "after": len(out.IPAllowlist)}})
 	})
 	return out, err

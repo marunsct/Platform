@@ -417,7 +417,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/tenants/{tid}/api-keys/{id}", s.revokeAPIKey)
 	s.handle(api, "POST /v1/tenants/{tid}/agents/{id}/api-keys", s.createAgentAPIKey)
 	s.handle(api, "GET /v1/me/approvals", personOnly(s.myApprovals))
-	s.handle(api, "POST /v1/me/approvals/{id}", personOnly(s.decideApproval)) // {id}:approve, {id}:refuse
+	s.handle(api, "POST /v1/me/approvals/{id}", personOnly(s.decideApproval))   // {id}:approve, {id}:refuse
+	s.handle(api, "GET /v1/me/client-consents", personOnly(s.myClientConsents)) // outside MCP clients: outsideclients.go
+	s.handle(api, "DELETE /v1/me/client-consents/{id}", personOnly(s.withdrawMyClientConsent))
+	s.handle(api, "GET /v1/tenants/{tid}/client-consents", s.clientConsents)
+	s.handle(api, "DELETE /v1/tenants/{tid}/client-consents/{id}", s.withdrawClientConsent)
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/consents", s.agentConsents)
 	s.handle(api, "DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}", s.withdrawAgentConsent)
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/oversight", s.agentDecisions) // agentactivity.go

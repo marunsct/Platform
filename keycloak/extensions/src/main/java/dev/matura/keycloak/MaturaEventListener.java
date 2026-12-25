@@ -7,7 +7,9 @@ import org.keycloak.events.EventListenerProvider;
 import org.keycloak.events.EventType;
 import org.keycloak.events.admin.AdminEvent;
 import org.keycloak.models.AbstractKeycloakTransaction;
+import org.keycloak.models.ClientModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 import java.time.Instant;
@@ -41,6 +43,10 @@ final class MaturaEventListener implements EventListenerProvider {
 
     @Override
     public void onEvent(Event event) {
+        if (event != null && session != null
+                && (event.getType() == EventType.CLIENT_REGISTER || event.getType() == EventType.CLIENT_UPDATE)) {
+            narrowOutsideClient(event.getClientId());
+        }
         if (sender == null || event == null || !REPORTED.contains(event.getType())) {
             return;
         }
@@ -53,6 +59,18 @@ final class MaturaEventListener implements EventListenerProvider {
             @Override protected void commitImpl() { sender.offer(body); }
             @Override protected void rollbackImpl() {}
         });
+    }
+
+    /** Keycloak has just read an outside client's document, in this request: the client is set right before it is used. */
+    private void narrowOutsideClient(String clientId) {
+        RealmModel realm = session.getContext().getRealm();
+        if (realm == null || !OutsideClients.isOutsideId(clientId)) {
+            return;
+        }
+        ClientModel client = realm.getClientByClientId(clientId);
+        if (OutsideClients.is(client)) {
+            OutsideClients.narrow(realm, client);
+        }
     }
 
     @Override
