@@ -248,11 +248,27 @@ func scanPlacement(row pgx.Row) (Placement, error) {
 // EnableApp turns an app on for a tenant and requests a binding for each of its services, which records where the
 // tenant's data will live (state "requested"; the provisioner creates what Matura manages).
 func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, appSlug string) (TenantApp, error) {
+	return s.EnableAppFor(ctx, sc, tenantID, appSlug, "")
+}
+
+// EnableAppFor is EnableApp with a choice of who gets the app's default role (defaultrole.go), in the same
+// transaction; "" leaves an earlier choice as it is.
+func (s *Store) EnableAppFor(ctx context.Context, sc Scope, tenantID uuid.UUID, appSlug, choice string) (TenantApp, error) {
+	if err := checkDefaultRoleChoice(choice); err != nil {
+		return TenantApp{}, err
+	}
 	var out TenantApp
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		app, err := getAppBySlug(ctx, tx, appSlug)
 		if err != nil {
 			return err
+		}
+		var note map[string]any
+		if choice != "" {
+			note = map[string]any{"default_role": choice}
+			if err := lockForDefaultRole(ctx, tx, tenantID, app.ID); err != nil {
+				return err
+			}
 		}
 		t, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1`, tenantID))
 		if err != nil {
@@ -288,7 +304,7 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		}
 		out.AppSlug = app.Slug
 		subject := "tenants/" + tenantID.String() + "/apps/" + app.Slug
-		if err := emit(ctx, tx, v, tenantID, "tenant_app.enabled", subject, out); err != nil {
+		if err := emitNoted(ctx, tx, v, tenantID, "tenant_app.enabled", subject, out, note); err != nil {
 			return err
 		}
 		main, _, err := ensureBindings(ctx, tx, t, app, true)
@@ -299,15 +315,25 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 			p := main.Placement()
 			out.Placement = &p
 		}
+		if choice == DefaultRoleOff { // before the collections give it for the app being on again
+			if err := takeDefaultRole(ctx, tx, tenantID, app); err != nil {
+				return err
+			}
+		}
 		if mapped {
 			if err := reconcileEnabledApp(ctx, tx, tenantID, app.ID); err != nil {
 				return err
 			}
 		}
 		if collected {
-			return reconcileCollectionsOfApp(ctx, tx, tenantID, app.ID)
+			if err := reconcileCollectionsOfApp(ctx, tx, tenantID, app.ID); err != nil {
+				return err
+			}
 		}
-		return nil
+		if choice == DefaultRoleNewMembers || choice == DefaultRoleAllMembers {
+			out.DefaultRole, err = giveDefaultRole(ctx, tx, tenantID, app, choice)
+		}
+		return err
 	})
 	return out, err
 }
@@ -369,7 +395,10 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 			}
 			return ta, nil
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return everyoneRoles(ctx, tx, tenantID, out)
 	})
 	return out, err
 }

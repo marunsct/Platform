@@ -1800,8 +1800,31 @@ paths:
       operationId: enableTenantApp
       x-stability: stable
       summary: Enable an app for the tenant
-      description: Owners and admins. Records where the tenant's data will live (placement `requested`).
+      description: |
+        Owners and admins. Records where the tenant's data will live (placement `requested`).
+
+        `default_role` says who gets the app's default role, by the role collection "Everyone", which is made when it
+        is needed: `new_members`, whoever joins from now on and whoever holds that collection already; `all_members`,
+        every active member as well (they get the collection, with every role it holds); `off` takes the role out of
+        the collection. Without it nothing changes: an app gives nobody a role by being enabled. Sending the same
+        request again changes nothing more.
+
+        A refused choice leaves the app as it was: 422 `default-role-full-access` when the role holds every
+        permission; 409 `everyone-not-on-join` when that collection is not given to everyone who joins,
+        `everyone-full-access` when all members would get a role with full access that it also holds, and
+        `access-change-pending` while the organisation still follows the earlier rule for default roles.
       tags: [apps]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                default_role:
+                  type: string
+                  enum: ['off', new_members, all_members]
       responses:
         '200':
           description: The tenant's app.
@@ -1809,6 +1832,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantApp'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '402':
           $ref: '#/components/responses/PlanLimit'
         '401':
@@ -2631,6 +2656,7 @@ paths:
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
+        - $ref: '#/components/parameters/auditInclude'
         - $ref: '#/components/parameters/auditCursor'
         - $ref: '#/components/parameters/auditLimit'
       responses:
@@ -5481,6 +5507,7 @@ paths:
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
+        - $ref: '#/components/parameters/auditInclude'
         - $ref: '#/components/parameters/auditCursor'
         - $ref: '#/components/parameters/auditLimit'
       responses:
@@ -13313,9 +13340,20 @@ components:
     auditAction:
       name: action
       in: query
-      description: Only actions starting with this, e.g. `membership.` or `invitation.created`.
+      description: |
+        Only actions starting with this, e.g. `membership.` or `invitation.created`. Given again, or separated by
+        commas, up to 10 times: an event matches any of them.
       schema:
         type: string
+    auditInclude:
+      name: include
+      in: query
+      description: |
+        `names`: the page also says what the ids in its events are called now (`names`), as far as the caller may see
+        them. An operator token gets no people's names.
+      schema:
+        type: string
+        enum: [names]
     auditFrom:
       name: from
       in: query
@@ -14660,6 +14698,7 @@ components:
         any release (contract §12): a client treats a name it does not know by the answer's status code.
         `TestOpenAPIProblemTypes` keeps this list equal to the types in maturad's code.
       enum:
+        - access-change-pending
         - account-exists
         - action-decided
         - action-expired
@@ -14677,9 +14716,12 @@ components:
         - conversation-too-long
         - cursor-expired
         - data-held
+        - default-role-full-access
         - domain-not-verified
         - email-in-use
         - email-not-verified
+        - everyone-full-access
+        - everyone-not-on-join
         - export-busy
         - export-expired
         - export-failed
@@ -16974,6 +17016,40 @@ components:
         roles_granted:
           type: integer
           description: How many grants the app has; in the organisation's list of apps only.
+        default_role:
+          type: object
+          description: What the choice `new_members` or `all_members` gave; in the answer to enabling the app only.
+          required: [mode, role, collection_id, people, applying]
+          properties:
+            mode:
+              type: string
+              enum: [new_members, all_members]
+            role:
+              type: string
+            collection_id:
+              type: string
+              format: uuid
+            people:
+              type: integer
+              description: Active members who hold the collection now.
+            applying:
+              type: boolean
+              description: The change reached many people; they get the role in the background.
+        everyone_role:
+          type: object
+          description: |
+            The role of the app that everyone who joins gets by a role collection, for the whole organisation. In the
+            organisation's list of apps only, and not for members who do not manage it.
+          required: [role, collection_id, collection]
+          properties:
+            role:
+              type: string
+            collection_id:
+              type: string
+              format: uuid
+            collection:
+              type: string
+              description: The collection's name.
     TenantAppList:
       type: object
       required: [items]
@@ -17457,7 +17533,7 @@ components:
           enum: [ready, setting-up]
         isolation:
           type: object
-          description: "How the app keeps organisations apart, in a line short enough for a tile (docs/guide/isolation-levels.md). Absent when it cannot be read."
+          description: "How the app keeps organisations apart, in a line short enough for a tile (docs/guide/isolation-levels.md). Absent when the app has declared nothing (`not_declared`) or it cannot be read."
           required: [level, label, short]
           properties:
             level:
@@ -18421,6 +18497,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AuditEvent'
+        names:
+          type: object
+          description: |
+            With `include=names`: names by id (an app's by its slug), for up to 300 ids of the page. An id without a
+            visible name is left out: only the organisation's own people, agents, workspaces, role collections and
+            apps are named in its log. An erased person has their pseudonym. Names are not part of an event or its
+            hash, and exports have none.
+          required: [users, agents, apps, workspaces, collections]
+          properties:
+            users: {type: object, additionalProperties: {type: string}}
+            agents: {type: object, additionalProperties: {type: string}}
+            apps: {type: object, additionalProperties: {type: string}}
+            workspaces: {type: object, additionalProperties: {type: string}}
+            collections: {type: object, additionalProperties: {type: string}}
+            tenants:
+              type: object
+              additionalProperties: {type: string}
+              description: Organisations; for operators only.
         next_cursor:
           description: As `Cursor`, but always there; null on the last page.
           type: [string, 'null']

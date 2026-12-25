@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // How an app keeps organisations apart (docs/guide/isolation-levels.md): the level, its dated evidence and what it does
 // not cover. The words come from maturad, which computes the level; this only shows them. A level is never shown
-// without its line, and the list of what it does not cover is always there.
+// without its line, and what it does not cover is always listed; an app that declared nothing has no level to cover it.
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
 import type { IntegrationInfo, IsolationLevelName, IsolationPublic } from "../lib/types";
 import { Badge, type Tone } from "../ui";
@@ -42,14 +42,16 @@ export function IsolationPanel({ appName, iso }: { appName: string; iso: Isolati
           ))}
         </ul>
       ) : null}
-      <div>
-        <p className="font-medium text-fg">Not covered by this level</p>
-        <ul aria-label="Not covered by this level" className="flex list-disc flex-col gap-0.5 pl-5">
-          {iso.not_covered.map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
-      </div>
+      {iso.level !== "not_declared" ? (
+        <div>
+          <p className="font-medium text-fg">Not covered by this level</p>
+          <ul aria-label="Not covered by this level" className="flex list-disc flex-col gap-0.5 pl-5">
+            {iso.not_covered.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </section>
   );
 }

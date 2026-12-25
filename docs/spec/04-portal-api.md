@@ -115,6 +115,7 @@ launch address is never listed.
 | `app_url` | the app's own address, when `url` is Matura's launch address: for display only |
 | `roles` | the person's roles in the app |
 | `state` | `ready`, or `setting-up` while the app's services for the organisation are being made |
+| `isolation` | how the app keeps organisations apart (`level`, `label`, `short`; [isolation levels](../guide/isolation-levels.md)). **Absent** when the app has declared nothing about it, or when it cannot be read: show nothing then |
 
 An empty `items` means the person has access to no app.
 

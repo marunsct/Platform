@@ -149,7 +149,7 @@ export const queries = {
   auditSinks: (ep: Endpoints, tid: string) => queryOptions({ queryKey: keys.auditSinks(tid), queryFn: () => ep.auditSinks(tid) }),
   /** The last few events of an organisation's chain, for its home. */
   recentAudit: (ep: Endpoints, tid: string) =>
-    queryOptions({ queryKey: keys.auditRecent(tid), queryFn: () => ep.client.get<AuditPage>(`/v1/tenants/${encodeURIComponent(tid)}/audit?limit=5`) }),
+    queryOptions({ queryKey: keys.auditRecent(tid), queryFn: () => ep.client.get<AuditPage>(`/v1/tenants/${encodeURIComponent(tid)}/audit?limit=5&include=names`) }),
   /** An audit chain, as app/AuditLog.tsx first reads it. */
   audit: (key: readonly string[], load: (q: AuditFilter & { cursor: string }) => Promise<AuditPage>, filter: AuditFilter = NO_FILTER) =>
     paged([...key, filter.actor, filter.action, filter.from, filter.to, filter.via ?? ""], (cursor) => load({ ...filter, cursor })),

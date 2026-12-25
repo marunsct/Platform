@@ -64,7 +64,7 @@ describe("what an app holds", () => {
   it("says that an app has not declared what it holds", async () => {
     renderPortal("/t/t1/apps", routes({ body: { app: "agentcanvas", declared: false, services: [], outside: [] } }));
     const lines = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
-    expect(lines.getByText("This app has not declared what it holds. Matura cannot delete or check its data.")).toBeTruthy();
+    expect(lines.getByText("This app has not told Matura what it stores, so Matura does not count, export or delete its data. The app's maker can say how that is done.")).toBeTruthy();
   });
 
   it("says how the app joins Matura, and that a gateway or sign-in only is protected at the door only", async () => {
@@ -127,6 +127,22 @@ describe("what an app holds", () => {
     expect(open.textContent).toContain("public links");
     // nothing an operator keeps to themselves
     expect(iso.queryByText(/sha256|build|kit/i)).toBeNull();
+  });
+
+  it("lists nothing as not covered by a level that an app does not have, and does for the lowest one", async () => {
+    const isolation = { level: "not_declared", label: "Not declared", line: "Ask its maker.", short: "Not declared", checked_at: null, probes: false, database: false, notes: [], not_covered: ["Everything inside the app"] };
+    const body = { app: "agentcanvas", declared: false, services: [], outside: [], isolation };
+    const { unmount } = renderPortal("/t/t1/apps", routes({ body }));
+    const panel = { name: "How AgentCanvas keeps organisations apart" };
+    const none = within(await screen.findByRole("region", panel));
+    expect(none.getByText("Not declared")).toBeTruthy();
+    expect(none.getByText("Ask its maker.")).toBeTruthy();
+    expect(none.queryByText("Not covered by this level")).toBeNull();
+    expect(none.queryByText("Everything inside the app")).toBeNull();
+    unmount();
+    renderPortal("/t/t1/apps", routes({ body: { ...body, isolation: { ...isolation, level: "door_only", label: "Door only" } } }));
+    const door = within(await screen.findByRole("region", panel));
+    expect(door.getByRole("list", { name: "Not covered by this level" }).textContent).toContain("Everything inside the app");
   });
 
   it("puts its headings one level under the app's own heading, without skipping one", async () => {

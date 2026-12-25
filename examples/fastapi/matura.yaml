@@ -1,0 +1,21 @@
+# The app's manifest: `matura app apply matura.yaml` registers it. The quick start registers the same one
+# (deploy/compose/quickstart-seed.json; TestSeedMatchesTheSample compares them).
+slug: notes
+name: Notes
+auth:
+  redirect_uris: ["http://localhost:6010/*"]
+  post_logout_redirect_uris: ["http://localhost:6010/"]
+  public_client: true # the sign-in uses PKCE and no secret
+permissions:
+  - name: note.read
+  - name: note.write
+roles:
+  - name: admin
+    permissions: [note.read, note.write]
+  - name: reader
+    permissions: [note.read]
+default_role: reader
+owner_role: admin
+launch: # where the portal's tile sends people: a new sign-in, so the app opens in the organisation of the tile
+  url: http://localhost:6010/auth/sign-in?return_to=/notes
+  description: The sample app of the quick start

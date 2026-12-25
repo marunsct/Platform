@@ -199,7 +199,8 @@ Unset (Compose, development), `MATURA_HTTP_ADDR` serves it, and whatever publish
 `MATURA_INTERNAL_ADDR=:6007` behind a Service of its own, `<release>-matura-internal`, which the ingress does not
 route to and whose port the network policy opens to the Keycloak pods and `internalAPI.allowFrom` only.
 
-`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
+`maturad` verifies tokens with the realm's JWKS (cached for an hour; a token with an unknown `kid` waits for one more
+fetch that all such requests share, at most one a second) and accepts access tokens only,
 by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
 answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
@@ -458,8 +459,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   active member the organisation governs (§16.3), list their sessions, sign them out and reset their second factors,
   each after a confirmation; the last two are offered only once the sessions could be read. Nothing is offered on
   oneself, nor to an admin for an owner.
-- **Audit log in the organisation:** the list narrows by action prefix, actor and a range of days (the viewer's own
-  time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
+- **Audit log in the organisation:** each event is a sentence with the names of today (`include=names`: those the
+  reader's scope shows), its code and data are in the opened event. The list narrows by kind of action, actor and a
+  range of days (the viewer's own time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
   export does not take) through the API client, as `audit-<slug>….ndjson`. **Streaming destinations** are added
   (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
   last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
@@ -2307,6 +2309,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_ASSISTANT` | `off` removes the in-product assistant; unset: the operator's page decides (§24) |
 | `MATURA_ASSISTANT_RATE_USER`, `_MAX_TOOL_CALLS`, `_TURN_TIMEOUT`, `_MAX_OUTPUT_TOKENS`, `_MAX_INPUT_TOKENS`, `_MAX_TURNS`, `_TENANT_SHARE`, `_DAILY_TOKEN_BUDGET`, `_RETENTION_DAYS` | the assistant's limits: [values and defaults](../guide/kubernetes.md#the-in-product-assistant) |
 | `MATURA_ASSISTANT_FAKE_SCRIPT` | development only: a file with the replies of the `fake` model |
+| `MATURA_DEV_SEED` | the quick start only: a file with the people, organisation and apps an empty installation starts with. maturad refuses to start with it unless `MATURA_ENV=development`, `MATURA_AUTH=oidc`, and `MATURA_PUBLIC_URL` and `MATURA_ISSUER` are on localhost; it does nothing where maturad or the realm holds anything (§10.1) |
 
 ### 10.1 Migrations
 
@@ -2333,6 +2336,15 @@ release may add a file with a lower number. Every new migration is either marked
 **Reconcile.** `maturad reconcile [--after-restore] [--repair] [--json]` compares users, agents', apps' and portals'
 Keycloak clients, platform-managed logins on data servers and the permission mirror with the database
 ([backups](../guide/backup.md#reconcile-after-a-restore)). It changes nothing without `--repair`.
+
+**Operators.** `maturad operator add <email>` makes an account an operator, creating it with a one-time password or, with
+`--mail`, a link to set one; `maturad operator remove <email>` takes the role away. Both write to the installation's
+audit log. They need maturad's own settings: no request can make an operator.
+
+**Quick start.** With `MATURA_DEV_SEED` maturad fills an empty installation in the background, once Keycloak answers
+(it waits up to three minutes): accounts with the passwords of the file, one organisation, and its apps, enabled. It
+records `installation.seeded`. Empty means no organisation, person or app in the database and no account in the realm;
+one replica looks and seeds, under an advisory lock.
 
 One migration of a database runs at a time (an advisory lock, asked for every second). Each file runs in a transaction
 with `lock_timeout` set to `MATURA_MIGRATE_LOCK_TIMEOUT`, because every new statement on a table queues behind a
@@ -2773,8 +2785,9 @@ and the filled templates.
 standard input; one document, with `slug`), all read and checked for a distinct slug before the first is sent to
 `PUT /admin/v1/apps/{slug}` (§6.1) with the same credentials. It prints each app's outcome and changes, follows no
 redirect, and refuses to report a dry run that the server did not confirm (`dry_run: true`). Exit 0: applied or
-unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. There are
-no tenant commands (plan 23, D9).
+unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. `app init`
+writes a first manifest and `app schema` prints the manifest's JSON Schema (`docs/contract/manifest.schema.json`);
+neither asks the server anything. There are no tenant commands (plan 23, D9).
 
 ### 15.4 Trust page
 
@@ -3358,9 +3371,9 @@ The mapper sends maturad the client id and, on an agent's client, the audience t
 `agent`. For an app's client nothing changes except the new `kind` claim. For an agent's client:
 
 - the tenant is the agent's; the app is the one named (by client id, or by a URL in its manifest's
-  `auth.resources`), else the only app the agent holds grants in (otherwise `audience_required`); the app's client id
-  is added to the token's `aud`. Naming maturad's own audience (`MATURA_AUDIENCE`) gives a token with tenant claims
-  and no app roles;
+  `auth.resources`; when no app answers to the name by those, by the slug of an app the agent holds a role in), else
+  the only app the agent holds grants in (otherwise `audience_required`); the app's client id is added to the token's
+  `aud`. Naming maturad's own audience (`MATURA_AUDIENCE`) gives a token with tenant claims and no app roles;
 - **own token** (the user is the agent's service account; client credentials): `sub` = agent, `kind` = agent or
   service, `troles: ["member"]`, the agent's roles and permissions;
 - **delegated token** (the user is a person; standard token exchange, or any other grant on the agent's client):

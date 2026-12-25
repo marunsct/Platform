@@ -56,6 +56,17 @@ and the feed catches up).
 
 ### Registering the app
 
+Start with a manifest that works, then change its permissions and roles to yours:
+
+```sh
+matura app init --name "Notes" --redirect https://notes.example.com/auth/callback   # --confidential: a server-side app
+```
+
+It writes `matura.yaml`, and `matura.schema.json` beside it, by which an editor with a YAML language server completes and
+checks the manifest. It asks nothing, needs no Matura, and replaces no file without `--force`. Storage
+(`tenancy`, `services`, `data`) and `events` are added when you need them. `matura app schema --out matura.schema.json`
+renews the schema after an upgrade.
+
 An installation operator registers your app from its manifest, and applies it again whenever it changes: in the portal
 (**Installation → Apps**, [portal](portal.md#the-operator-area)), or from a script or pipeline with `matura app apply`:
 
@@ -75,7 +86,7 @@ notes: updated
 ```
 
 The file is YAML or JSON (`-` reads standard input) holding what `PUT /admin/v1/apps/{slug}` takes, with its `slug`
-([api/openapi.yaml](../../api/openapi.yaml), schema `Manifest`); an unknown setting is refused. Several files may be
+([its schema](../contract/manifest.schema.json)); an unknown setting is refused. Several files may be
 given: all are read before the first is sent. Applying the same manifest again changes nothing and says `no changes`.
 A role edited in Matura is reported as kept, not overwritten. `--json` prints Matura's answers as a JSON array. Exit
 status: 0 applied or nothing to change, 1 Matura refused a manifest or its client (the others are still applied),
@@ -197,15 +208,16 @@ the optional package `maturapg`, which is the only one that builds pgx.
    roles:                     # starter roles only; operators edit them in Matura
      - { name: editor, permissions: [doc.read, doc.edit] }
      - { name: viewer, permissions: [doc.read] }
-   default_role: viewer       # suggested when an admin gives a role; never granted by itself
+   default_role: viewer       # offered for everyone when an app is enabled; never granted by itself
    owner_role: editor         # held by the organisation's owners without a grant
    tenancy: { modes: [shared], managers: [platform] }
    ```
 
    **Who holds which role.** Access to your app is only through roles. `owner_role` is the role an organisation's
    **owners** hold without a grant; nobody else holds a role they were not given (admins included: theirs are grants
-   like anyone's). `default_role` is the role Matura suggests where an admin picks one; it is **not** granted by
-   itself, to new members or anyone. Everyone else's roles come from grants, made by hand, by a role collection, an
+   like anyone's). `default_role` is the role Matura suggests where an admin picks one, and the role offered for
+   everyone when an organisation enables the app; it is given only if they choose so, and never when it holds every
+   permission (`"*"`, or the owner role), so make it a small one. Everyone else's roles come from grants, made by hand, by a role collection, an
    invitation, a sign-up link or a directory group; the token and the contract tables cannot tell these apart.
 
 2. **Check `perms` in code, never role names.** Roles are renamed and edited in Matura; permissions are stable

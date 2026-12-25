@@ -7,6 +7,15 @@ test("owner: exports today's events and sees why a destination fails", async ({ 
   const { tenant } = seed();
   const page = await as("owner");
   await visit(page, `/t/${tenant.id}/audit`, "Audit log");
+  // sentences in the rows, the code in an opened one
+  await page.getByLabel("What").selectOption({ label: "Organisation" });
+  const created = page.getByRole("row").filter({ hasText: "created this organisation." });
+  await expect(created).toHaveCount(1);
+  await expect(created).not.toContainText("tenant.created");
+  await created.getByRole("button").click();
+  await expect(created).toContainText("tenant.created");
+  await page.getByRole("button", { name: "Clear" }).click();
+
   const d = new Date();
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   await page.getByLabel("From").fill(today);

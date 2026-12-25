@@ -33,7 +33,8 @@ curl -X POST "$MATURA/v1/tenants/$TID/agents" -H "Authorization: Bearer $TOKEN" 
 - **The secret is shown once.** Store it in the agent's secret store. Matura does not keep a copy.
 - `owner_id` is the person responsible for the agent. The default is you.
 - After `expires_at`, no token is issued for the agent or on its behalf.
-- Add or remove roles later with `POST /v1/tenants/{tid}/grants` (`user_id` = the agent's `id`) and `DELETE …/grants/{id}`.
+- Add or remove roles later on the portal's **Agents** page (**Change roles**), or with
+  `POST /v1/tenants/{tid}/grants` (`user_id` = the agent's `id`) and `DELETE …/grants/{id}`.
 - The plan's `max_agents` limits how many agents and service accounts a tenant has. Agents do not count as members.
 
 Manage it:
@@ -51,8 +52,10 @@ already issued are revoked at once; an app that does not follow revocations acce
 
 ## 2. The agent's own token
 
-Use the client-credentials grant. Name the app with `matura_app`, `audience` or `resource`. Leave it out when the
-agent has roles in one app only.
+Use the client-credentials grant. Name the app with `matura_app`, `audience` or `resource`: by its slug, its client id
+or one of its resources. A slug works for an app the agent has a role in; if it is also another app's client id, it
+means that other app. Leave the name out when the agent has roles in one app only. The token's `aud` is the app's client
+id.
 
 ```sh
 curl -s "$TOKEN_ENDPOINT" -d grant_type=client_credentials \

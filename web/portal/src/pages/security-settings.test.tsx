@@ -107,7 +107,7 @@ describe("an answer to a support request that the server refuses", () => {
 });
 
 describe("the audit log's address", () => {
-  const event = (id: number) => ({ id, seq: id, time: "2026-01-01T00:00:00Z", actor: { kind: "user", email: "ann@acme.test" }, action: "membership.added", target: `user:u${id}`, hash: `h${id}`, data: {} });
+  const event = (id: number) => ({ id, seq: id, time: "2026-01-01T00:00:00Z", actor: { kind: "user", email: "ann@acme.test" }, action: "membership.added", target: `tenants/t1/members/u${id}`, hash: `h${id}`, data: { user_id: `u${id}`, tenant_role: "member", display_name: `Person ${id}` } });
   const routes: Routes = { ...signedIn("owner"), "GET /v1/tenants/t1/audit": items([event(1)]), "GET /v1/tenants/t1/audit/sinks": items([]) };
 
   it("keeps the filters and the view, and reading it again keeps them", async () => {
@@ -115,13 +115,14 @@ describe("the audit log's address", () => {
     expect(((await screen.findByLabelText("Filter by actor")) as HTMLInputElement).value).toBe("ann@acme.test");
     expect((screen.getByLabelText("From") as HTMLInputElement).value).toBe("2026-03-01");
     await waitFor(() => expect(calls.some((c) => c.includes("actor=ann%40acme.test&from="))).toBe(true));
-    fireEvent.change(screen.getByLabelText("Filter by action"), { target: { value: "membership." } });
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ action: "membership.", actor: "ann@acme.test" }));
+    const agents = "agent.,assistant.";
+    fireEvent.change(screen.getByLabelText("What"), { target: { value: agents } });
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ action: agents, actor: "ann@acme.test" }));
     fireEvent.click(screen.getByRole("tab", { name: "Streaming destinations" }));
     await screen.findByText("No destinations");
-    expect(router.state.location.search).toMatchObject({ view: "destinations", action: "membership." });
+    expect(router.state.location.search).toMatchObject({ view: "destinations", action: agents });
     fireEvent.click(screen.getByRole("tab", { name: "Events" }));
-    await screen.findByRole("button", { name: /membership\.added/ });
+    await screen.findByRole("button", { name: /added Person 1 as member/ });
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
@@ -131,8 +132,8 @@ describe("the audit log's address", () => {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 48 });
     onTestFinished(() => void delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight);
     renderPortal("/t/t1/audit", { ...routes, "GET /v1/tenants/t1/audit": items(Array.from({ length: 250 }, (_, i) => event(i + 1))) });
-    await screen.findByText("user:u1");
-    const rows = screen.getAllByRole("button", { name: /membership\.added/ }).length;
+    await screen.findByText("ann@acme.test added Person 1 as member.");
+    const rows = screen.getAllByRole("button", { name: /added Person \d+ as member/ }).length;
     expect(rows).toBeGreaterThan(0);
     expect(rows).toBeLessThan(100);
   });

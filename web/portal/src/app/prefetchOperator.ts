@@ -103,7 +103,7 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       break;
     case "audit":
       void qc.prefetchInfiniteQuery(
-        queries.audit(operatorKeys.audit, (q) => get<AuditPage>(`/admin/v1/audit?${query({ tenant: "installation", limit: "50", ...q })}`), auditQuery(search)),
+        queries.audit(operatorKeys.audit, (q) => get<AuditPage>(`/admin/v1/audit?${query({ tenant: "installation", limit: "50", include: "names", ...q })}`), auditQuery(search)),
       );
       break;
   }

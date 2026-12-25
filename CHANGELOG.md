@@ -300,6 +300,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Apps that declared nothing about isolation:** their tile and `GET /v1/portal/{org}/apps` have no `isolation`; every
+  declared level is shown as before. Admins still read *Not declared*, with whom to ask.
 - **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`
   and 11, one for each background loop. If you set `pool_max_conns` or a tight `max_connections`, include the eleven
   ([technical specification §8.1](docs/spec/02-technical-specification.md#81-leader-election)).
@@ -821,6 +823,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
+  maturad failed, and Matura's Keycloak image remembers host names for one second instead of 30, so that a new maturad
+  container is found at once. Take the new Keycloak image for it.
+- **maturad picks up a new signing key of the realm at once**, for every request that arrives with it. Requests that
+  need a new key share one fetch, at most one a second; before, there was one in five minutes. The same holds when
+  maturad starts before Keycloak answers.
 - The first sign-in with a temporary password to an organisation whose plan is full is refused in words (`plan_limit`)
   instead of failing; the invitation waits until there is room.
 - **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick
@@ -1032,6 +1040,22 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
+  and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
+  is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from
+  `compose.yaml`. The setting behind it, `MATURA_DEV_SEED`, works in development on localhost and on an empty
+  installation only.
+- **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
+  a link by email; `maturad operator remove <email>` takes the role away
+  ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
+- **The audit log reads as sentences:** "Ana Ito gave Ben Okoro the role editor in Notes." The code (`grant.added`), the
+  target and the data are in the opened event, and the filter offers kinds of events instead of a code to type. In the
+  API, `include=names` adds the names of a page's ids, and `action` takes up to ten starts of actions. Exports, streaming
+  and the hash chain are as they were.
+- **An agent gets its roles as it is created:** the portal's **New agent** has a role per enabled app, and **Change roles**
+  changes them later. The credentials, also after **Rotate**, come with the request that gets a token, ready to copy.
+- **An agent's token request may name the app by its slug** (`matura_app=notes`) when the agent has a role in it. Client
+  ids and resources go first, so a name that worked means what it meant ([guide](docs/guide/agents.md#2-the-agents-own-token)).
 - **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
@@ -1047,6 +1071,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   signs in from the command line, in the browser and with the second factor, through the realm's new public client
   `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;
   `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. Only its owner can read the file that keeps it.
+- **`matura app init`** writes a first manifest and the schema by which an editor checks it; **`matura app schema`** prints
+  that schema, `docs/contract/manifest.schema.json` ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
 - **`matura token create`, `list` and `revoke`** for operator tokens: a new token goes to a file, never to the output.
 - **`matura doctor [--json]`** checks the address, the clocks, the sign-in, the operator role, the second factor and the
   versions, with a fix for each problem. `GET /admin/v1/stats` has a new field `version`.
@@ -1324,6 +1350,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([Portal API](docs/spec/04-portal-api.md), [guide](docs/guide/portals.md)); the client library
   `@matura/sdk/portal` and `sdk/portal-starter`. `MATURA_EXTERNAL_PORTALS` (on by default), the plan feature
   `external_portal`, and `DELETE /admin/v1/tenants/{tid}/portal/external` for operators.
+- **Enabling an app can let everyone in**: the dialog, and `default_role` on `PUT /v1/tenants/{tid}/apps/{app}`, give the
+  app's default role to nobody (as before), to everyone who joins from now on, or to every member, by the role
+  collection "Everyone" ([guide](docs/user-guide/organisation-admins.md#how-to-let-everyone-use-an-app)).
 - **Role collections**: bundles of roles of several apps, given to members, directory groups (a SCIM group mapping
   may name a collection), invitations, sign-up links or everyone who joins; materialised as ordinary grants. At most
   100 per organisation and 50 roles each; a change reaching more than 1,000 people answers 202 and is applied in the

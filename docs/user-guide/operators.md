@@ -31,10 +31,10 @@ organisation**, to remind you that changes affect the whole installation.
 
 ## How to become an operator
 
-In the sign-in server, give your user the realm role `matura-operator`. Then sign in to the portal and set up a second
-factor at once: until you do, whoever knows your password could set up their own.
+Whoever runs the server makes you one with the command `maturad operator add`. Then sign in to the portal and set up a
+second factor at once: until you do, whoever knows your password could set up their own.
 
-- On a test machine: [click-by-click steps](getting-started.md#how-to-make-yourself-the-operator).
+- On a test machine: [the command](getting-started.md#how-to-make-yourself-the-operator).
 - In production: [first operator](production.md#how-to-create-the-first-operator).
 
 **Second factor needed** on screen? You signed in without one (for example through a company sign-in). Click

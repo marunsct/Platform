@@ -3,6 +3,7 @@
 import type { ApiClient } from "./api";
 import type {
   Agent,
+  DefaultRoleChoice,
   Domain,
   DomainsState,
   Entitlements,
@@ -157,7 +158,7 @@ export function endpoints(api: ApiClient) {
 
     apps: () => items(api.get<Items<App>>("/v1/apps")),
     tenantApps: (tid: string) => items(api.get<Items<TenantApp>>(`${t(tid)}/apps`)),
-    enableApp: (tid: string, app: string) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`),
+    enableApp: (tid: string, app: string, body?: { default_role: DefaultRoleChoice }) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`, body),
     disableApp: (tid: string, app: string) => api.del(`${t(tid)}/apps/${encodeURIComponent(app)}`),
 
     grants: (tid: string, q: GrantQuery) => api.get<Items<Grant>>(`${t(tid)}/grants?${query(q)}`),
@@ -182,7 +183,7 @@ export function endpoints(api: ApiClient) {
     rotateAgentSecret: (tid: string, id: string) => api.post<AgentWithSecret>(`${t(tid)}/agents/${id}:rotate-secret`),
     deleteAgent: (tid: string, id: string) => api.del(`${t(tid)}/agents/${id}`),
 
-    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", ...q })}`),
+    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", include: "names", ...q })}`),
     /** The chain's events of the range as NDJSON, oldest first. */
     exportAudit: (tid: string, range: { from: string; to: string }) => {
       const p = query(range);

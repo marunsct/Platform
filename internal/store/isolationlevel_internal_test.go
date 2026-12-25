@@ -193,6 +193,18 @@ func TestIsolationLevelRule(t *testing.T) {
 	}
 }
 
+// TestNotDeclaredWords: an organisation is told whom to ask; the operator's line stays.
+func TestNotDeclaredWords(t *testing.T) {
+	for org, want := range map[bool]string{
+		true:  "This app has not told Matura how it keeps organisations apart. Ask its maker if you need to know.",
+		false: "We do not know how this app separates organisations.",
+	} {
+		if l := level(levelInput{App: levelApp(true), Org: org}); l.Level != LevelNotDeclared || l.Line != want || l.Short != "Not declared" {
+			t.Errorf("organisation %v: %+v", org, l)
+		}
+	}
+}
+
 // TestIsolationLevelWords: the words never name more than the evidence shows, carry their date, and list the tables
 // the map leaves to the app's code.
 func TestIsolationLevelWords(t *testing.T) {

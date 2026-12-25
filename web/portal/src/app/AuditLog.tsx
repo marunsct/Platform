@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // A chain of the audit log as a filtered list: an organisation's own (pages/Audit.tsx) and the installation's
 // (operator/Audit.tsx).
-import { useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useInfiniteQuery, useMutation, type QueryKey } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, ScrollText } from "lucide-react";
 import { ApiError } from "../lib/api";
-import type { AuditEvent, AuditFilter, AuditPage, AuditVerification } from "../lib/types";
+import type { AuditEvent, AuditFilter, AuditNames, AuditPage, AuditVerification } from "../lib/types";
 import { Badge, Button, cx, Details, EmptyState, FilterBar, InfiniteList, Table, Td, Th, THead, useToast, type FilterField } from "../ui";
+import { INSTALLATION_GROUPS, mergeNames, sentence, TENANT_GROUPS, type ActionGroup } from "./auditSentences";
 import { auditQuery } from "./queries";
 import { ErrorState, Forbidden, LoadingRows, errorText } from "./states";
 
@@ -57,8 +58,18 @@ function actorLabel(e: AuditEvent): string {
   return a.email || a.id?.slice(0, 8) || a.kind;
 }
 
-const FIELDS: FilterField[] = [
-  { type: "search", name: "action", label: "Filter by action", placeholder: "Action prefix, e.g. membership." },
+/** The filters. An action that the address holds and no choice covers (an older link) is a choice of its own. */
+const fields = (groups: ActionGroup[], action = ""): FilterField[] => [
+  {
+    type: "select",
+    name: "action",
+    label: "What",
+    options: [
+      { value: "", label: "Everything" },
+      ...groups,
+      ...(action && !groups.some((g) => g.value === action) ? [{ value: action, label: `Actions starting ${action}` }] : []),
+    ],
+  },
   { type: "search", name: "actor", label: "Filter by actor", placeholder: "Actor email" },
   { type: "date", name: "from", label: "From" },
   { type: "date", name: "to", label: "To" },
@@ -78,14 +89,14 @@ export const VIRTUAL_ABOVE = 200;
 
 interface RowProps {
   event: AuditEvent;
+  names: AuditNames;
   open: boolean;
   toggle: () => void;
   measure?: Ref<HTMLTableRowElement>;
   index?: number;
-  within?: string;
 }
 
-function EventRow({ event: e, open, toggle, measure, index, within }: RowProps) {
+function EventRow({ event: e, names, open, toggle, measure, index }: RowProps) {
   const details = `audit-event-${e.id}`;
   return (
     <tr ref={measure} data-index={index} role="row" onClick={toggle} className="cursor-pointer border-b border-border last:border-b-0 hover:bg-bg-subtle">
@@ -110,10 +121,10 @@ function EventRow({ event: e, open, toggle, measure, index, within }: RowProps) 
               ev.stopPropagation(); // the row toggles too
               toggle();
             }}
-            className="flex min-h-(--control-h-sm) items-center gap-1 rounded-sm text-left"
+            className="flex min-h-(--control-h-sm) items-start gap-1 rounded-sm py-1 text-left"
           >
-            <ChevronRight aria-hidden className={cx("size-3.5 shrink-0 text-fg-subtle transition-transform", open && "rotate-90")} />
-            <code className="font-mono text-small break-all">{e.action}</code>
+            <ChevronRight aria-hidden className={cx("mt-0.5 size-3.5 shrink-0 text-fg-subtle transition-transform", open && "rotate-90")} />
+            <span className="min-w-0 wrap-anywhere">{sentence(e, names)}</span>
           </button>
           {open ? (
             // reading or opening the JSON does not close the event
@@ -121,19 +132,17 @@ function EventRow({ event: e, open, toggle, measure, index, within }: RowProps) 
               <Details
                 id={details}
                 facts={[
+                  { label: "Action", value: e.action, mono: true },
                   { label: "Target", value: e.target || "—", mono: true },
                   { label: "IP address", value: e.ip || "—", mono: true },
                   { label: "Request", value: e.request_id || "—", mono: true },
                   { label: "Sequence number", value: String(e.seq), mono: true },
                 ]}
-                json={{ target: e.target, ip: e.ip, request_id: e.request_id, seq: e.seq, hash: e.hash, data: e.data }}
+                json={{ action: e.action, target: e.target, ip: e.ip, request_id: e.request_id, seq: e.seq, hash: e.hash, data: e.data }}
               />
             </div>
           ) : null}
         </div>
-      </Td>
-      <Td role="cell" data-label="Target" className="text-fg-muted sm:max-w-64">
-        <span className="min-w-0 break-all">{within && e.target?.startsWith(within) ? e.target.slice(within.length) : e.target}</span>
       </Td>
     </tr>
   );
@@ -141,18 +150,18 @@ function EventRow({ event: e, open, toggle, measure, index, within }: RowProps) 
 
 interface RowsProps {
   events: AuditEvent[];
+  names: AuditNames;
   open: number | null;
   setOpen: (id: number | null) => void;
-  within?: string;
 }
 
-const rowOf = ({ open, setOpen, within }: RowsProps, e: AuditEvent) => ({ event: e, within, open: open === e.id, toggle: () => setOpen(open === e.id ? null : e.id) });
+const rowOf = ({ names, open, setOpen }: RowsProps, e: AuditEvent) => ({ event: e, names, open: open === e.id, toggle: () => setOpen(open === e.id ? null : e.id) });
 
 /** The height of the rows that are left out above or below those shown. */
 function Gap({ height }: { height: number }) {
   return height > 0 ? (
     <tr aria-hidden className="border-0! p-0!">
-      <td colSpan={4} className="p-0!" style={{ height }} />
+      <td colSpan={3} className="p-0!" style={{ height }} />
     </tr>
   ) : null;
 }
@@ -187,8 +196,7 @@ function EventTable(props: RowsProps) {
         <tr role="row">
           <Th role="columnheader">When</Th>
           <Th role="columnheader">Actor</Th>
-          <Th role="columnheader">Action</Th>
-          <Th role="columnheader">Target</Th>
+          <Th role="columnheader">What happened</Th>
         </tr>
       </THead>
       {props.events.length > VIRTUAL_ABOVE ? (
@@ -208,11 +216,11 @@ interface AuditLogProps {
   filter: ReturnType<typeof useAuditFilter>;
   queryKey: QueryKey;
   load: (q: AuditFilter & { cursor: string }) => Promise<AuditPage>;
-  /** What every target starts with, left out in the list; an open event shows its target whole. */
-  within?: string;
+  /** The installation's log, whose filter offers other choices than an organisation's. */
+  installation?: boolean;
 }
 
-export function AuditLog({ filter, queryKey, load, within }: AuditLogProps) {
+export function AuditLog({ filter, queryKey, load, installation }: AuditLogProps) {
   const [open, setOpen] = useState<number | null>(null);
   const log = useInfiniteQuery({
     queryKey: [...queryKey, filter.query.actor, filter.query.action, filter.query.from, filter.query.to, filter.query.via ?? ""],
@@ -222,10 +230,11 @@ export function AuditLog({ filter, queryKey, load, within }: AuditLogProps) {
     // the events shown stay while a filter loads, but never those of another log (another organisation's)
     placeholderData: (previous, from) => (from && JSON.stringify(from.queryKey.slice(0, queryKey.length)) === JSON.stringify(queryKey) ? previous : undefined),
   });
+  const names = useMemo(() => mergeNames(log.data?.pages ?? []), [log.data]);
   const refused = (error: unknown) => (error instanceof ApiError && error.forbidden ? <Forbidden error={error} what="read the audit log" /> : null);
   return (
     <>
-      <FilterBar fields={FIELDS} values={filter.values} onChange={filter.set} />
+      <FilterBar fields={fields(installation ? INSTALLATION_GROUPS : TENANT_GROUPS, filter.values.action)} values={filter.values} onChange={filter.set} />
       {/* a refusal takes away what was shown before it */}
       {refused(log.error) ?? (
         <InfiniteList
@@ -238,7 +247,7 @@ export function AuditLog({ filter, queryKey, load, within }: AuditLogProps) {
         >
           {(events) => (
             <>
-              <EventTable events={events} open={open} setOpen={setOpen} within={within} />
+              <EventTable events={events} names={names} open={open} setOpen={setOpen} />
               {log.hasNextPage ? (
                 <div className="mt-3 flex justify-center">
                   <Button loading={log.isFetchingNextPage} onClick={() => void log.fetchNextPage()}>

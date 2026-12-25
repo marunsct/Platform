@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lazy, Suspense, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ChevronRight, Plus } from "lucide-react";
 import { useApp } from "../app/context";
 import { AdminPage } from "../app/AdminPage";
 import { launchHref, useLauncher } from "../app/Launcher";
 import { grantPages, idGroups, memberName, useMembersById, useMemberSearch } from "../app/people";
+import { accessChanged, people } from "../app/collections";
 import { optimisticList, optimisticPages } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { Card, ErrorState, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { bindingKeys, bindingPlace, checkSentence, waitingWho, type Binding } from "../lib/bindings";
 import { AppData } from "./AppData";
-import type { App, Grant, TenantApp, Workspace } from "../lib/types";
+import type { App, DefaultRoleChoice, Grant, TenantApp, Workspace } from "../lib/types";
 import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, InfiniteList, Seal, Select, StatusBadge, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
@@ -23,6 +25,8 @@ const PENDING = "pending-";
 
 // the review after the change to access only through roles is a chunk of its own
 const AccessReview = lazy(() => import("../app/AccessReview").then((m) => ({ default: m.AccessReview })));
+
+const EnableDialog = lazy(() => import("./apps/EnableDialog").then((m) => ({ default: m.EnableDialog })));
 
 interface NewGrant {
   user: string;
@@ -179,6 +183,7 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
   const qc = useQueryClient();
   const toast = useToast();
   const [granting, setGranting] = useState(false);
+  const [enabling, setEnabling] = useState(false);
   const [disabling, setDisabling] = useState(false);
   const [revoking, setRevoking] = useState<Grant | null>(null);
   const enabled = ta?.status === "enabled";
@@ -194,30 +199,43 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
     void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) }); // how many there are
   };
 
-  const toggle = useMutation({
-    mutationFn: async (enable: boolean) => void (enable ? await ep.enableApp(tid, app.slug) : await ep.disableApp(tid, app.slug)),
-    onMutate: (enable) => {
-      setDisabling(false);
-      if (enable) onOpen(true);
-      const status = enable ? "enabled" : "disabled";
+  const toggled = () => {
+    void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) });
+    // of an app never enabled before, the list held the name alone
+    void qc.invalidateQueries({ queryKey: keys.apps });
+    void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tid) });
+  };
+
+  // the dialog stays until the server has answered: it may refuse the choice
+  const enable = useMutation({
+    mutationFn: (choice?: DefaultRoleChoice) => ep.enableApp(tid, app.slug, choice && { default_role: choice }),
+    onSuccess: async (made) => {
       const known = qc.getQueryData<TenantApp[]>(keys.tenantApps(tid))?.some((a) => a.app === app.slug);
-      return optimisticList<TenantApp>(
-        qc,
-        keys.tenantApps(tid),
-        known ? { update: (a) => (a.app === app.slug ? { ...a, status } : a) } : { add: { tenant_id: tid, app_id: app.id, app: app.slug, status, version: 0 } },
+      await optimisticList<TenantApp>(qc, keys.tenantApps(tid), known ? { update: (a) => (a.app === app.slug ? { ...a, status: made.status } : a) } : { add: made });
+      setEnabling(false);
+      onOpen(true);
+      const got = made.default_role;
+      if (got) accessChanged(qc, tid);
+      toast.success(
+        `${app.name} enabled`,
+        got && (got.applying ? `${got.role} is being given to ${people(got.people)}` : got.people ? `${got.role} given to ${people(got.people)}` : `Everyone who joins from now on gets ${got.role}`),
       );
     },
-    onSuccess: (_r, enable) => toast.success(`${app.name} ${enable ? "enabled" : "disabled"}`),
-    onError: (e, enable, rollback) => {
+    onSettled: toggled,
+  });
+
+  const disable = useMutation({
+    mutationFn: () => ep.disableApp(tid, app.slug),
+    onMutate: () => {
+      setDisabling(false);
+      return optimisticList<TenantApp>(qc, keys.tenantApps(tid), { update: (a) => (a.app === app.slug ? { ...a, status: "disabled" } : a) });
+    },
+    onSuccess: () => toast.success(`${app.name} disabled`),
+    onError: (e, _v, rollback) => {
       rollback?.();
-      toast.error(`Couldn't ${enable ? "enable" : "disable"} ${app.name}`, errorText(e));
+      toast.error(`Couldn't disable ${app.name}`, errorText(e));
     },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) });
-      // of an app never enabled before, the list held the name alone
-      void qc.invalidateQueries({ queryKey: keys.apps });
-      void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tid) });
-    },
+    onSettled: toggled,
   });
 
   const grant = useMutation({
@@ -265,7 +283,7 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
   });
 
   // the launcher's address for this app, when the person may open it here
-  const launcherItem = useLauncher(tid, enabled && !toggle.isPending).data?.find((it) => it.app === app.slug);
+  const launcherItem = useLauncher(tid, enabled && !disable.isPending).data?.find((it) => it.app === app.slug);
   const launch = enabled && launcherItem ? launchHref(launcherItem) : undefined;
   const wsName = new Map(workspaces.map((w) => [w.id, w.name]));
   const who = (g: Grant) => {
@@ -300,6 +318,11 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
                   {ta.placement.mode} · {ta.placement.state}
                 </Badge>
               ) : null}
+              {enabled && canManage && ta?.everyone_role ? (
+                <Link to="/t/$tid/collections/$id" params={{ tid, id: ta.everyone_role.collection_id }} title={`By the role collection ${ta.everyone_role.collection}`} className="rounded-sm hover:underline">
+                  <Badge tone="accent">everyone who joins gets {ta.everyone_role.role}</Badge>
+                </Link>
+              ) : null}
             </div>
             <div className="font-mono text-small break-all text-fg-muted">
               {app.slug}
@@ -314,11 +337,11 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
           {canManage ? (
             <div className="flex flex-wrap gap-2">
               {enabled ? (
-                <Button size="sm" icon={<Plus aria-hidden className="size-3.5" />} disabled={toggle.isPending} onClick={() => setGranting(true)}>
+                <Button size="sm" icon={<Plus aria-hidden className="size-3.5" />} disabled={disable.isPending} onClick={() => setGranting(true)}>
                   Grant role
                 </Button>
               ) : null}
-              <Button size="sm" variant={enabled ? "danger-ghost" : "primary"} loading={toggle.isPending} onClick={() => (enabled ? setDisabling(true) : toggle.mutate(true))}>
+              <Button size="sm" variant={enabled ? "danger-ghost" : "primary"} loading={disable.isPending} onClick={() => (enabled ? setDisabling(true) : (enable.reset(), setEnabling(true)))}>
                 {enabled ? "Disable" : "Enable"}
               </Button>
             </div>
@@ -377,10 +400,15 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
         ) : null}
       </Card>
       {canManage ? <GrantDialog app={app} tid={tid} open={granting} onClose={() => setGranting(false)} workspaces={workspaces} onGrant={(g) => grant.mutate(g)} /> : null}
+      {enabling ? (
+        <Suspense fallback={null}>
+          <EnableDialog app={app} ta={ta} tid={tid} loading={enable.isPending} error={enable.error ? errorText(enable.error) : null} onClose={() => setEnabling(false)} onEnable={(choice) => enable.mutate(choice)} />
+        </Suspense>
+      ) : null}
       <ConfirmDialog
         open={disabling}
         onClose={() => setDisabling(false)}
-        onConfirm={() => toggle.mutate(false)}
+        onConfirm={() => disable.mutate()}
         danger
         title={`Disable ${app.name}?`}
         description="Members can no longer sign in to it for this organisation. Its data and role grants stay, so enabling it again restores access."

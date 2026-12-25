@@ -575,20 +575,18 @@ spec:
 
 ## After installing
 
-1. In the realm `matura`, create your user and give it the realm role `matura-operator`
-   ([inside the Keycloak pod](#reaching-keycloaks-administration)):
+1. Make yourself an operator:
 
    ```sh
-   ./kcadm.sh create users -r matura -s username=you@example.com -s email=you@example.com \
-     -s firstName=Your -s lastName=Name -s enabled=true -s emailVerified=true $C
-   ./kcadm.sh set-password -r matura --username you@example.com --new-password '<a long password>' $C
-   ./kcadm.sh add-roles -r matura --uusername you@example.com --rolename matura-operator $C
+   kubectl exec deploy/matura -- /maturad operator add you@example.com --name "Your Name"
    ```
 
-   Then replace the bootstrap administrator with a personal one.
-   Sign in to `<publicURL>/portal/` with the new user at once: operators need a
-   [second factor](#a-second-factor-for-operators), and the first sign-in sets it up. Narrow where the operator API
-   can be [reached from](#keeping-the-operator-api-to-your-own-network).
+   It prints a password for the first sign-in, or with `--mail` sends you a link
+   ([more](../user-guide/production.md#how-to-create-the-first-operator)). Sign in to `<publicURL>/portal/` at once:
+   operators need a [second factor](#a-second-factor-for-operators), and the first sign-in sets it up. Narrow where the
+   operator API can be [reached from](#keeping-the-operator-api-to-your-own-network).
+   Then replace Keycloak's bootstrap administrator with a personal one
+   ([inside the Keycloak pod](#reaching-keycloaks-administration)).
 2. Check `<publicURL>/healthz/ready` (204) and sign in at `<publicURL>/portal/`.
 3. Run `matura check` with an operator's access token ([readiness](readiness.md)) and work through the gaps.
 4. Set up [backups](backup.md) and [monitoring](alerts.md).

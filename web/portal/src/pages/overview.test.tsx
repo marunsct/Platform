@@ -80,6 +80,15 @@ describe("an organisation's home", () => {
     expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
   });
 
+  it("tells the latest events in sentences", async () => {
+    const page = { items: [{ id: 1, time: "2026-12-01T10:00:00Z", action: "tenant_app.enabled", actor: { kind: "user", id: "u1" }, target: "tenants/t1/apps/notes", data: { app: "notes" } }], names: { users: { u1: "Ana Ito" }, apps: { notes: "Notes" } } };
+    const { calls } = renderPortal("/t/t1", routes("owner", { "GET /v1/tenants/t1/audit": { body: page } }));
+    const recent = await screen.findByRole("region", { name: "Recent activity" });
+    expect(await within(recent).findByText("Ana Ito enabled Notes.")).toBeTruthy();
+    expect(within(recent).queryByText(/tenant_app/)).toBeNull();
+    expect(calls).toContain("GET /v1/tenants/t1/audit?limit=5&include=names");
+  });
+
   it("asks nothing of the admin pages for a member", async () => {
     const { calls } = renderPortal("/t/t1", routes("member"));
     await screen.findByText("No apps yet");

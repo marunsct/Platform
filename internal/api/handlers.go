@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -686,6 +687,22 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "manifest slug and URL differ")
 		return
 	}
+	p := principalFrom(r.Context())
+	out, err := s.applyManifest(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m, dryRun)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if out.Client.Secret != "" || (out.Webhook != nil && out.Webhook.Secret != "") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// applyManifest registers or updates the app the manifest describes, with its Keycloak client and webhook endpoint,
+// or for a dry run says what that would do. sc is an operator's.
+func (s *Server) applyManifest(ctx context.Context, sc store.Scope, m store.Manifest, dryRun bool) (out appliedManifest,
+	err error) {
 	listed := map[string][]string{"tenancy extension": m.Tenancy.Extensions}
 	for _, svc := range m.Services {
 		listed[fmt.Sprintf("service %q: extension", svc.Name)] = svc.Extensions
@@ -693,28 +710,23 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 	for _, what := range slices.Sorted(maps.Keys(listed)) {
 		for _, name := range listed[what] {
 			if !slices.Contains(s.postgresExtensions, name) {
-				problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
-					"%s %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", what, name))
-				return
+				return out, &apiProblem{http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
+					"%s %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", what, name)}
 			}
 		}
 	}
 	if raw := m.Auth.BackchannelLogoutURI; raw != "" && s.kc != nil {
 		// Keycloak makes this call, so the address is held to the outbound policy as an identity provider's is
-		if err := s.outbound.CheckURL(r.Context(), raw); err != nil {
-			problem(w, http.StatusUnprocessableEntity, "invalid", "auth.backchannel_logout_uri is an address "+
-				"Keycloak may not call: it must be public, or the operator must allow it (MATURA_OUTBOUND_ALLOW)")
-			return
+		if err := s.outbound.CheckURL(ctx, raw); err != nil {
+			return out, &apiProblem{http.StatusUnprocessableEntity, "invalid", "auth.backchannel_logout_uri is an address " +
+				"Keycloak may not call: it must be public, or the operator must allow it (MATURA_OUTBOUND_ALLOW)"}
 		}
 	}
-	p := principalFrom(r.Context())
-	sc := store.Scope{UserID: p.UserID, Operator: true}
-	res, err := s.store.ApplyManifest(r.Context(), sc, m, dryRun)
+	res, err := s.store.ApplyManifest(ctx, sc, m, dryRun)
 	if err != nil {
-		s.fail(w, r, err)
-		return
+		return out, err
 	}
-	client := s.applyClient(r.Context(), sc, res, dryRun)
+	client := s.applyClient(ctx, sc, res, dryRun)
 	// the address the manifest had before this apply: what an endpoint made from it is found by
 	was := res.App.Manifest.WebhookURL()
 	for _, c := range res.Changes {
@@ -722,17 +734,14 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 			was = webhookURLOf(c.Before)
 		}
 	}
-	hook, err := s.store.ReconcileManifestWebhook(r.Context(), sc, s.keys, res.App.Slug, was, res.App.Manifest.WebhookURL(), dryRun)
+	hook, err := s.store.ReconcileManifestWebhook(ctx, sc, s.keys, res.App.Slug, was, res.App.Manifest.WebhookURL(), dryRun)
 	if err != nil {
 		// the manifest is stored; applying it again retries the endpoint
-		s.log.ErrorContext(r.Context(), "keeping an app's webhook endpoint", "app", res.App.Slug, "err", err)
+		s.log.ErrorContext(ctx, "keeping an app's webhook endpoint", "app", res.App.Slug, "err", err)
 		hook = &store.WebhookResult{State: "failed", URL: res.App.Manifest.WebhookURL(),
 			Detail: "maturad could not make or change the webhook endpoint; apply the manifest again"}
 	}
-	if client.Secret != "" || (hook != nil && hook.Secret != "") {
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	writeJSON(w, http.StatusOK, appliedManifest{res, client, hook})
+	return appliedManifest{res, client, hook}, nil
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
@@ -740,7 +749,7 @@ func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, false)
+	sc, member, err := s.tenantAccess(r, tid, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -749,6 +758,12 @@ func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	// role collections are read by who manages the organisation, and by operators
+	if !slices.Contains([]string{"owner", "admin", "operator", "support"}, member.TenantRole) {
+		for i := range out {
+			out[i].EveryoneRole = nil
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }
@@ -763,15 +778,36 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.EnableApp(r.Context(), sc, tid, r.PathValue("app"))
+	var in struct {
+		DefaultRole string `json:"default_role"`
+	}
+	if !decodeOptional(w, r, &in) {
+		return
+	}
+	out, err := s.store.EnableAppFor(r.Context(), sc, tid, r.PathValue("app"), in.DefaultRole)
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, defaultRoleProblem(err))
 		return
 	}
 	if out.Placement != nil && !seesInstallation(r, member) {
 		out.Placement.HideInstallation()
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// defaultRoleProblem is the answer to a refused choice of who gets the app's default role; any other error is itself.
+func defaultRoleProblem(err error) error {
+	switch {
+	case errors.Is(err, store.ErrDefaultRoleFullAccess):
+		return &apiProblem{http.StatusUnprocessableEntity, "default-role-full-access", err.Error()}
+	case errors.Is(err, store.ErrEveryoneNotOnJoin):
+		return &apiProblem{http.StatusConflict, "everyone-not-on-join", err.Error()}
+	case errors.Is(err, store.ErrEveryoneFullAccess):
+		return &apiProblem{http.StatusConflict, "everyone-full-access", err.Error()}
+	case errors.Is(err, store.ErrAccessChangePending):
+		return &apiProblem{http.StatusConflict, "access-change-pending", err.Error()}
+	}
+	return err
 }
 
 func (s *Server) disableApp(w http.ResponseWriter, r *http.Request) {

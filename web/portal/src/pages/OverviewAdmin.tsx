@@ -2,17 +2,19 @@
 // The parts of an organisation's home that may come a moment after the page, in a chunk of their own: the button
 // that copies its address name, the dialog that renames it and, for those who administer it, what needs attention, the plan's usage, the latest
 // events and the record itself. A read that fails leaves its part out: the page it links to says why.
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Copy, TriangleAlert } from "lucide-react";
 import { accessNoticeDue } from "../app/accessNotice";
 import { useApp } from "../app/context";
 import { keys, queries } from "../app/queries";
-import { errorText, formatDate, formatDateTime } from "../app/states";
+import { errorText, formatDate } from "../app/states";
 import { usageMeters } from "../app/UsageTable";
 import type { Tenant } from "../lib/types";
 import { Card, CardSkeleton, DescriptionList, Field, FormDialog, IconButton, Input, Meter, Section, useCopy, useToast } from "../ui";
+
+const RecentActivity = lazy(() => import("../app/RecentActivity"));
 
 export function CopySlug({ slug }: { slug: string }) {
   const { state, copy } = useCopy();
@@ -177,16 +179,9 @@ export function Activity({ tid }: { tid: string }) {
         {(page) => (
           <Card>
             {page.items?.length ? (
-              <ol className="divide-y divide-border">
-                {page.items.slice(0, 5).map((e) => (
-                  <li key={e.id} className="flex flex-col gap-0.5 px-4 py-2.5">
-                    <code className="font-mono text-small break-all text-fg">{e.action}</code>
-                    <span className="text-caption font-normal break-all text-fg-muted">
-                      {e.actor.email || e.actor.id?.slice(0, 8) || e.actor.kind} · <time dateTime={e.time}>{formatDateTime(e.time)}</time>
-                    </span>
-                  </li>
-                ))}
-              </ol>
+              <Suspense fallback={<p className="p-4 text-body text-fg-muted">Loading…</p>}>
+                <RecentActivity page={page} />
+              </Suspense>
             ) : (
               <p className="p-4 text-body text-fg-muted">No events yet.</p>
             )}

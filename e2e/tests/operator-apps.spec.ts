@@ -104,6 +104,7 @@ test("operator: registers an app from a pasted manifest, and gives it a secret a
   await visit(owner, `/t/${tenant.id}/apps`, "App access");
   const card = owner.getByRole("region", { name: `Renamed ${run}`, exact: true });
   await card.getByRole("button", { name: "Enable" }).click();
+  await owner.getByRole("dialog").getByRole("button", { name: "Enable" }).click();
   await expect(card).toContainText("enabled");
   await visit(operator, `/operator/apps/${slug}`, `Renamed ${run}`);
   await expect(operator.getByRole("region", { name: "Organisations using it" })).toContainText(tenant.name);

@@ -168,12 +168,19 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 	return out, err
 }
 
-// agentApp resolves the app an agent asked a token for: by client id or by a manifest auth resource; with nothing
-// asked, the only app it holds grants in.
+// agentApp resolves the app an agent asked a token for: by client id or by a manifest auth resource, and when no app
+// answers to those, by the slug of an app the agent holds a role in; with nothing asked, the only app it holds grants in.
 func agentApp(ctx context.Context, tx pgx.Tx, ag Agent, want string) (App, error) {
 	if want != "" {
 		app, err := scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE status = 'active'
 			AND (client_id = $1 OR manifest->'auth'->'resources' ? $1) ORDER BY client_id = $1 DESC LIMIT 1`, want))
+		if err == ErrNotFound {
+			// a name that is any app's client id or resource, be the app active or not, is never read as another's slug
+			app, err = scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE status = 'active' AND slug = $1
+				AND NOT EXISTS (SELECT 1 FROM app o WHERE o.client_id = $1 OR o.manifest->'auth'->'resources' ? $1)
+				AND EXISTS (SELECT 1 FROM role_grant g WHERE g.app_id = app.id AND g.tenant_id = $2
+					AND g.subject_type = 'user' AND g.subject_id = $3 AND g.status = 'active')`, want, ag.TenantID, ag.ID))
+		}
 		if err == ErrNotFound {
 			return app, refuse("unknown_audience", "no app answers to "+want)
 		}
@@ -190,7 +197,7 @@ func agentApp(ctx context.Context, tx pgx.Tx, ag Agent, want string) (App, error
 		return App{}, err
 	}
 	if len(apps) != 1 {
-		return App{}, refuse("audience_required", "name the app the token is for: audience=<app client id>")
+		return App{}, refuse("audience_required", "name the app the token is for: matura_app=<its slug or client id>")
 	}
 	return agentApp(ctx, tx, ag, apps[0])
 }

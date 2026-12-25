@@ -43,6 +43,7 @@ describe("an app listed by name", () => {
     }));
     const card = await screen.findByRole("region", { name: "Wiki" });
     fireEvent.click(within(card).getByRole("button", { name: "Enable" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Enable Wiki" })).getByRole("button", { name: "Enable" }));
     await within(card).findByText(/Owners act as/);
     fireEvent.click(within(card).getByRole("button", { name: "Grant role" }));
     const dialog = await screen.findByRole("dialog", { name: "Grant a role in Wiki" });

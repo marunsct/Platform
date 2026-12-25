@@ -41,7 +41,7 @@ describe.each([
   it("on Agents", async () => {
     renderPortal("/t/t1/agents", routes(operator));
     await screen.findByText("bot");
-    for (const name of ["Rotate", "Deactivate", "Delete"]) offered(name);
+    for (const name of ["Change roles", "Rotate", "Deactivate", "Delete"]) offered(name);
   });
 
   it("on Invitations", async () => {

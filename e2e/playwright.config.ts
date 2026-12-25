@@ -13,11 +13,12 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   use: { ...devices["Desktop Chrome"], baseURL: MATURA, trace: "retain-on-failure", screenshot: "only-on-failure" },
-  projects: [
+  // the quick start is a stack of its own, with its own people (scripts/e2e.sh quickstart)
+  projects: process.env.MATURA_E2E_QUICKSTART ? [{ name: "quickstart", testMatch: /quickstart\.spec\.ts/ }] : [
     { name: "setup", testMatch: /seed\.setup\.ts/ },
     // first, while the stack holds the seed only: accessibility of every route, and what loading them costs
     { name: "a11y", testMatch: /a11y\.spec\.ts/, dependencies: ["setup"] },
     { name: "perf", testMatch: /perf\.spec\.ts/, dependencies: ["setup"] },
-    { name: "portal", testMatch: /\.spec\.ts/, testIgnore: /(a11y|perf)\.spec\.ts/, dependencies: ["setup"] },
+    { name: "portal", testMatch: /\.spec\.ts/, testIgnore: /(a11y|perf|quickstart)\.spec\.ts/, dependencies: ["setup"] },
   ],
 });

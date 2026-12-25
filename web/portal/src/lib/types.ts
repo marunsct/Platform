@@ -273,7 +273,14 @@ export interface TenantApp {
   placement?: Placement;
   /** How many roles people hold in it by a grant. */
   roles_granted?: number;
+  /** What the choice made when enabling it gave (in that answer only). */
+  default_role?: { mode: DefaultRoleChoice; role: string; collection_id: string; people: number; applying: boolean };
+  /** The role everyone who joins gets by a role collection (for owners and admins). */
+  everyone_role?: { role: string; collection_id: string; collection: string };
 }
+
+/** Who gets an app's default role when it is enabled, besides nobody. */
+export type DefaultRoleChoice = "new_members" | "all_members";
 
 export interface Role {
   app: string;
@@ -418,14 +425,19 @@ export interface AuditEvent {
   redacted?: boolean;
 }
 
+/** What the ids in a page of events are called now, by id (an app's by its slug). An id that has no name is left out. */
+export type AuditNames = Partial<Record<"users" | "agents" | "apps" | "workspaces" | "collections" | "tenants", Record<string, string>>>;
+
 export interface AuditPage {
   items: AuditEvent[];
+  names?: AuditNames;
   next_cursor: string | null;
 }
 
 /** What narrows a list of audit events; empty strings narrow nothing. from and to are RFC 3339, to exclusive. */
 export interface AuditFilter {
   actor: string;
+  /** Starts of actions, separated by commas; an event matches any of them. */
   action: string;
   from: string;
   to: string;

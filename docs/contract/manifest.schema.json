@@ -1,0 +1,759 @@
+{
+  "$defs": {
+    "AppData": {
+      "additionalProperties": false,
+      "description": "The app data map (ADR 0012 §3, docs/guide/data-map.md): per Postgres service in the `shared` mode, the tables\nthat hold an organisation's rows and how each row is tied to it. Names and closed lists only, never SQL.\nStored normalised (table names as `schema.table`, defaults filled, `tables` and `shared` sorted by name). A\nrule broken, or an unknown field anywhere inside, answers 422 naming the service and the table.\nOnce an operator approved the map, Matura exports, deletes and erases by it, each with the login registered\nfor that purpose; counting needs no approval. `delete.by` says who deletes.\n",
+      "properties": {
+        "outside": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "what": {
+                "description": "Plain text on one line, shown as written.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "who": {
+                "description": "Who can delete it.",
+                "enum": [
+                  "app",
+                  "customer",
+                  "operator"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "what",
+              "who"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "services": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AppDataMap"
+          },
+          "description": "Keyed by the name of a `postgres` service of the app that lists the mode `shared` (`main` for an app\nwith `tenancy`); another key answers 422.\n",
+          "maxProperties": 8,
+          "minProperties": 1,
+          "type": "object"
+        },
+        "version": {
+          "enum": [
+            1
+          ],
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "services"
+      ],
+      "type": "object"
+    },
+    "AppDataHolding": {
+      "additionalProperties": false,
+      "properties": {
+        "prefix": {
+          "description": "Letters, digits and `_ . / : -`, with exactly one `{tenant_id}`.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "store": {
+          "pattern": "^[a-z][a-z0-9-]{0,30}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "store",
+        "prefix"
+      ],
+      "type": "object"
+    },
+    "AppDataMap": {
+      "additionalProperties": false,
+      "description": "One service's map. Its hash, `sha256:` and the SHA-256 of the normalised map as JSON, names it in reports.\nIdentifiers (tables, schemas, columns, roles) are 1 to 63 bytes, without a double quote, a dot, a control\ncharacter or a space at either end, compared exactly and always quoted; a table name is `table` or\n`schema.table`, never in `pg_*` or `information_schema`. The whole `data` block is at most 256 KB.\n",
+      "properties": {
+        "app_export": {
+          "description": "The address of the app's own export (https, no sign-in in it). Only with `delete.by` `app`. When set,\n`POST .../data-export` sends people there instead of exporting the tables itself.\n",
+          "format": "uri",
+          "maxLength": 300,
+          "type": "string"
+        },
+        "delete": {
+          "additionalProperties": false,
+          "properties": {
+            "batch": {
+              "default": 1000,
+              "maximum": 10000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "by": {
+              "default": "app",
+              "enum": [
+                "app",
+                "matura",
+                "agent"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "files": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "layout": {
+                "enum": [
+                  "folder-per-row",
+                  "file-per-row",
+                  "folder-per-tenant"
+                ],
+                "type": "string"
+              },
+              "root": {
+                "pattern": "^[a-z][a-z0-9-]{0,30}$",
+                "type": "string"
+              },
+              "table": {
+                "description": "`…-per-row` only: an entry of `tables`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "root",
+              "layout"
+            ],
+            "type": "object"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/AppDataHolding"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "objects": {
+          "items": {
+            "$ref": "#/$defs/AppDataHolding"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "people": {
+          "additionalProperties": false,
+          "description": "How the person columns (`person`) name Matura's person (ADR 0012 §23.1). Without `table` they hold Matura's\nuser id (the token's `sub`) of the family `type`. With `table` (an entry of `shared`) they hold the app's\nown id of a person, `table`.`column`, and `table`.`matura_id` holds Matura's user id; both need a unique\nindex of their own. 422 without any `person` mark.\n",
+          "properties": {
+            "column": {
+              "default": "id",
+              "type": "string"
+            },
+            "matura_id": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "type": {
+              "default": "uuid",
+              "enum": [
+                "uuid",
+                "text"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "protection": {
+          "default": "app",
+          "enum": [
+            "rls",
+            "app"
+          ],
+          "type": "string"
+        },
+        "runtime_role": {
+          "type": "string"
+        },
+        "schema": {
+          "default": "public",
+          "type": "string"
+        },
+        "session": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Settings applied in every transaction. Keys: custom settings `^[a-z_][a-z0-9_]{0,30}\\.[a-z_][a-z0-9_]{0,30}$`,\nnot `pg.*` or `pg_*.*`. Values: `{tenant_id}`, or `^[A-Za-z0-9_.:-]{0,64}$`.\n",
+          "maxProperties": 8,
+          "type": "object"
+        },
+        "shared": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "description": "When given, the organisation's row here is counted and reported as kept (a tombstone).",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "person": {
+                "$ref": "#/$defs/AppDataPerson"
+              },
+              "reason": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/$defs/AppDataTable"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
+        "tenant": {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "default": "uuid",
+              "enum": [
+                "uuid",
+                "text"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "tables"
+      ],
+      "type": "object"
+    },
+    "AppDataPerson": {
+      "additionalProperties": false,
+      "description": "The column that names a person, and what erasing that person does to the organisation's rows that name them\n(ADR 0012 §23): `delete` deletes them (not on a `shared` entry: 422), `clear` sets the listed columns to null.\n`clear` may not name the entry's organisation column, its `keep` column, a column a child links to, a `files`\ncolumn, or the people table's `column` or `matura_id` (422).\n",
+      "properties": {
+        "clear": {
+          "description": "Required with `erase` `clear`, refused with `delete`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "column": {
+          "type": "string"
+        },
+        "erase": {
+          "enum": [
+            "delete",
+            "clear"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "erase"
+      ],
+      "type": "object"
+    },
+    "AppDataTable": {
+      "additionalProperties": false,
+      "description": "A table whose rows each belong to one organisation: direct (`column` holds the id), through a parent\n(`parent`, an entry of `tables`; chains up to 8 links), or by a prefix (`starts_with`). Not both `parent`\nand `starts_with`. Not a `matura_*` contract table.\n",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "export": {
+          "default": true,
+          "type": "boolean"
+        },
+        "keep": {
+          "additionalProperties": false,
+          "properties": {
+            "column": {
+              "type": "string"
+            },
+            "in": {
+              "items": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "column",
+            "in"
+          ],
+          "type": "object"
+        },
+        "link": {
+          "default": "fk",
+          "enum": [
+            "fk",
+            "soft"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "parent_column": {
+          "default": "id",
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/AppDataPerson"
+        },
+        "protection": {
+          "description": "Overrides the service's; `app` under a service that says `rls` needs `reason`.",
+          "enum": [
+            "rls",
+            "app"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "secret": {
+          "description": "Columns the export never reads and no login is granted (the export login reads every other column of the\ntable); not a column the engine reads to find the organisation's rows (422).\n",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "starts_with": {
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "pattern": "^[A-Za-z0-9_:./-]{0,32}$",
+              "type": "string"
+            },
+            "separator": {
+              "enum": [
+                ".",
+                ":",
+                "/",
+                "|",
+                "#"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "separator"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "column"
+      ],
+      "type": "object"
+    },
+    "BindingMode": {
+      "description": "`schema` and `database` are Postgres modes; `tenant` (a user of the tenant's own) a Valkey one.",
+      "enum": [
+        "shared",
+        "schema",
+        "database",
+        "tenant"
+      ],
+      "type": "string"
+    },
+    "DataMode": {
+      "enum": [
+        "shared",
+        "schema",
+        "database"
+      ],
+      "type": "string"
+    },
+    "Service": {
+      "additionalProperties": false,
+      "properties": {
+        "broker": {
+          "description": "`celery` only, required: a `valkey` service with the mode `shared` and the manager `platform`.",
+          "type": "string"
+        },
+        "database": {
+          "description": "`celery` only: the `postgres` service whose sessions tasks get.",
+          "type": "string"
+        },
+        "default": {
+          "$ref": "#/$defs/BindingMode"
+        },
+        "extensions": {
+          "description": "As `tenancy.extensions` (Postgres only).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "description": "`valkey` is Valkey or Redis 7 or newer. `celery` names the services a Celery app uses (technical\nspecification §7.9.8): it has `broker`, `results` and `database` only, and gets no binding.\n",
+          "enum": [
+            "postgres",
+            "valkey",
+            "celery"
+          ],
+          "type": "string"
+        },
+        "manager": {
+          "description": "Default `app`.",
+          "enum": [
+            "app",
+            "platform"
+          ],
+          "type": "string"
+        },
+        "modes": {
+          "description": "Default `[shared]`. Postgres: `shared`, `schema`, `database`. Valkey: `shared`, `tenant`.",
+          "items": {
+            "$ref": "#/$defs/BindingMode"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The binding's name; unique in the app. `main` is the service `tenancy` describes, which is Postgres.\n",
+          "pattern": "^[a-z][a-z0-9-]{0,30}$",
+          "type": "string"
+        },
+        "ready": {
+          "description": "As `tenancy.ready`: `auto` only for a `postgres` service whose only mode is `shared` and whose manager is\n`app`, which is also the default there. 422 for a `valkey` service.\n",
+          "enum": [
+            "auto",
+            "app"
+          ],
+          "type": "string"
+        },
+        "results": {
+          "description": "`celery` only: the result backend, a service like the broker.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/marunsct/Platform/main/docs/contract/manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The part of an app manifest maturad stores and enforces.",
+  "properties": {
+    "auth": {
+      "additionalProperties": false,
+      "properties": {
+        "backchannel_logout_uri": {
+          "description": "Where Keycloak POSTs a logout token (OpenID Connect Back-Channel Logout 1.0, with the session id\nrequired) when a person's session ends. `https` (`http` only in a development installation), no user\nname, password or fragment; maturad also refuses (422) an address that is not public unless the\noperator allows it (`MATURA_OUTBOUND_ALLOW`), because Keycloak makes the call. Left out, the next apply\nclears it on the client.\n",
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "claims": {
+          "additionalProperties": false,
+          "description": "Claim names under which the app reads its roles and permissions, in addition to Matura's `roles` and\n`perms`. Each is at most 40 characters of letters, digits, `_`, `-` and `:`, starting with a letter or\n`_`, and may not be a reserved claim (Matura's, the registered and OpenID ones, Keycloak's); the two\ndiffer. `permissions` is always the whole list, so no `perms_ref` is issued to the app. The manifest is\nrefused (422) when the names of all roles take more than 300 bytes of a token, or those of all\npermissions more than 600 (each name counted with 3 more), which keep it near 2 KB.\n",
+          "properties": {
+            "permissions": {
+              "type": "string"
+            },
+            "roles": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "post_logout_redirect_uris": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "public_client": {
+          "type": "boolean"
+        },
+        "redirect_uris": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resources": {
+          "description": "The app's protected-resource identifiers (RFC 9728), such as its MCP server's URL: an agent that asks\nfor a token with `resource` set to one of them gets a token for this app.\n",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "web_origins": {
+          "description": "Origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect URIs for\na public client, none for a confidential one.\n",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "redirect_uris"
+      ],
+      "type": "object"
+    },
+    "authorization": {
+      "additionalProperties": false,
+      "description": "The app's resource permission model for OpenFGA (technical specification §18). Stored as the JSON form of\nthe app's own types.\n",
+      "properties": {
+        "model": {
+          "description": "OpenFGA DSL (schema 1.1) as a string, or its JSON form (`schema_version`, `type_definitions`).",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "conformance": {
+      "additionalProperties": true,
+      "description": "Read by `matura-conformance` (docs/guide/conformance.md); Matura keeps it and does not use it.",
+      "type": "object"
+    },
+    "data": {
+      "$ref": "#/$defs/AppData"
+    },
+    "default_role": {
+      "type": "string"
+    },
+    "events": {
+      "additionalProperties": false,
+      "description": "Where the app's events go. Applying the manifest makes the app's webhook endpoint, or changes the address\nof the one it made, and answers its signing secret once (`webhook` of the apply). Leaving the address out\nlater deletes nothing.\n",
+      "properties": {
+        "webhook_url": {
+          "description": "An `https` URL without user name, password or fragment (`http` only in a development installation),\nthe same rule as `POST /admin/v1/apps/{slug}/webhooks`; 422 otherwise.\n",
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "integration": {
+      "additionalProperties": false,
+      "description": "How the app joins Matura (ADR 0011, contract §10). Absent: not declared. It records what the app does and\nchanges nothing that `tenancy` and `services` mean; the isolation level still rests on evidence.\n",
+      "properties": {
+        "profile": {
+          "description": "`gateway`: behind a gateway (Level 0); planned, not built: 422 in a manifest that newly says it. `oidc`: a standard OIDC login that checks\nMatura's token (Level 1). `directory`: also keeps the contract tables (Level 2). `placement`: also\nroutes to per-organisation storage (Level 3); needs a postgres service that can run in the `schema` or\n`database` mode. Any other value answers 422.\n",
+          "enum": [
+            "gateway",
+            "oidc",
+            "directory",
+            "placement"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile"
+      ],
+      "type": "object"
+    },
+    "launch": {
+      "additionalProperties": false,
+      "description": "How the portal's launcher opens the app (`GET /v1/tenants/{tid}/launcher`).",
+      "properties": {
+        "description": {
+          "description": "Plain text on one line.",
+          "maxLength": 140,
+          "type": "string"
+        },
+        "icon": {
+          "description": "A `data:` URI of type image/png, image/svg+xml or image/webp, base64, at most 32 KB decoded.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Absolute `https` (`http` only for localhost, 127.0.0.1, [::1] and `*.localhost`), without user name or\nfragment, on the origin of one of `auth.redirect_uris`. May hold `{tenant}` (the tenant's address\nname), `{tenant_id}` and `{workspace_id}` (the default workspace), outside the host; no other braces.\nThe app starts a sign-in there with `matura_tenant` set to that tenant.\n",
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": {
+      "type": "string"
+    },
+    "owner_role": {
+      "description": "Role tenant owners and admins get implicitly.",
+      "type": "string"
+    },
+    "permissions": {
+      "description": "The permission catalogue; derived from roles when empty.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "roles": {
+      "description": "Starter roles, editable in Matura afterwards.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "services": {
+      "description": "What the app needs, by name (technical specification §7.9.2). A tenant that enables the app gets one\nbinding of each; a service added later is bound for tenants that already enabled the app. Removing one from\nthe manifest removes no data.\n",
+      "items": {
+        "$ref": "#/$defs/Service"
+      },
+      "type": "array"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "tenancy": {
+      "additionalProperties": false,
+      "description": "The storage of the service `main`. Without `services`, the defaults are `shared` mode managed by the app.\nWith a `services` entry named `main` it may only repeat what that entry says (or hold `workspace_scoped`),\nand a manifest as stored has it filled from the entry. An app whose `services` do not include `main` and\nwhose tenancy says nothing about storage has no `main`: no placement and no `pmode` claim.\n",
+      "properties": {
+        "default": {
+          "additionalProperties": false,
+          "properties": {
+            "manager": {
+              "enum": [
+                "app",
+                "platform"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/DataMode"
+            }
+          },
+          "type": "object"
+        },
+        "extensions": {
+          "description": "Postgres extensions Matura creates in the storage it provisions for the app. Each must be on the\noperator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.\n",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "managers": {
+          "items": {
+            "enum": [
+              "app",
+              "platform"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/DataMode"
+          },
+          "type": "array"
+        },
+        "ready": {
+          "description": "Who confirms that an organisation's storage is ready: `auto` (Matura, when it makes the binding) or\n`app` (the app, with `:ready`). `auto` is allowed only when the only mode is `shared` and the only\nmanager is `app` (else 422), and is the default for exactly that combination, also with no `tenancy`\nsection; the default is `app` otherwise.\n",
+          "enum": [
+            "auto",
+            "app"
+          ],
+          "type": "string"
+        },
+        "workspace_scoped": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "name",
+    "auth",
+    "default_role"
+  ],
+  "title": "Matura app manifest",
+  "type": "object"
+}

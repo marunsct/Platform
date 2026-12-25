@@ -649,6 +649,8 @@ kcrefuses "KC2 nor with a line break in it" "line break" MATURA_INTERNAL_TOKEN=$
 kcruns "KC2 other commands need none" "started: /opt/keycloak/bin/kc.sh show-config" -- show-config
 kcruns "KC2 a start with the token" "started: /opt/keycloak/bin/kc.sh start --optimized" MATURA_INTERNAL_TOKEN=$long -- \
   start --optimized
+kcruns "KC2 a replaced maturad is found again at once" "JAVA_OPTS_APPEND=-Dsun.net.inetaddr.ttl=1 -Dx=y" \
+  JAVA_OPTS_APPEND=-Dx=y MATURA_INTERNAL_TOKEN=$long -- start --optimized
 kcruns "KC2 slashes after the public URL are dropped" "MATURA_PUBLIC_URL=https://id.example.com:8443" "${kcenv[@]}" \
   MATURA_PUBLIC_URL=https://id.example.com:8443// -- start --optimized --import-realm
 for url in https://id.example.com/matura 'https://id.example.com?a=b' 'https://id.example.com"' 'https://${HOST}' \
@@ -845,6 +847,33 @@ assert s[\"command\"][3].endswith(\"/keycloak/update_realm.py\") and s[\"command
 assert s[\"depends_on\"][\"keycloak-dev-setup\"][\"condition\"]==\"service_completed_successfully\"
 assert all(v[\"read_only\"] for v in s[\"volumes\"])'"
 check "CM1 scripts/e2e.sh keeps its mode for later commands" grep -qE '^  export MATURA_COMPOSE_AUTH=\$1$' scripts/e2e.sh
+
+# the quick start (quickstart.yaml): its own project and volumes, real sign-in, and a seed nothing else can use
+quickstart="$compose -f deploy/compose/quickstart.yaml"
+check "Q1 the quick start's file is valid" docker compose $quickstart config -q
+# a development stack's settings, which it must not take over
+theirs="MATURA_COMPOSE_AUTH=dev MATURA_COMPOSE_SMTP_HOST=smtp.example.com MATURA_COMPOSE_SMTP_USER=u MATURA_COMPOSE_SMTP_PASSWORD=p"
+check "Q1 it runs beside a development stack, with real sign-in, for this computer only" bash -c "env $theirs docker compose $quickstart config --format json | python3 -I -c '
+import json,sys; d=json.load(sys.stdin); s=d[\"services\"]; env=s[\"maturad\"][\"environment\"]
+assert d[\"name\"]==\"matura-quickstart\", d[\"name\"]
+assert (env[\"MATURA_ENV\"],env[\"MATURA_AUTH\"],s[\"sign-in-mode-check\"][\"environment\"][\"CHOSEN\"])==(\"development\",\"oidc\",\"oidc\"), env
+assert env[\"MATURA_PUBLIC_URL\"].startswith(\"http://localhost:\") and all(v[\"read_only\"] for v in s[\"maturad\"][\"volumes\"])
+assert env[\"MATURA_SMTP_ADDR\"]==\"mailpit:1025\" and \"smtp.example.com\" not in json.dumps(d)
+ports=[p for v in s.values() for p in v.get(\"ports\",[])]
+assert ports and all(p.get(\"host_ip\") in (\"127.0.0.1\",\"::1\") for p in ports), ports'"
+check "Q1 up --wait knows every service that ends by itself" bash -c "docker compose $quickstart config --format json | python3 -I -c '
+import json,sys; s=json.load(sys.stdin)[\"services\"]
+waited={d for v in s.values() for d,c in v.get(\"depends_on\",{}).items() if c[\"condition\"]==\"service_completed_successfully\"}
+assert waited=={\"sign-in-mode-check\",\"openfga-migrate\",\"keycloak-dev-setup\",\"keycloak-realm-update\"}, waited'"
+volumes() { docker compose $compose --profile '*' "$@" config --format json | python3 -I -c '
+import json,sys; print("\n".join(sorted(v["name"] for v in json.load(sys.stdin)["volumes"].values())))'; }
+if stack=$(volumes -p matura) && own=$(volumes -p matura -f deploy/compose/quickstart.yaml) && [ -n "$stack" ] &&
+  [ "$(wc -l <<<"$stack")" = "$(wc -l <<<"$own")" ] && [ -z "$(comm -12 <(echo "$stack") <(echo "$own"))" ]
+then pass "Q1 it shares no volume with a development stack, even under its project name"
+else fail "Q1 it shares no volume with a development stack, even under its project name: ${stack:-} | ${own:-}"; fi
+check "Q1 make starts and deletes the project matura-quickstart only" bash -c "
+  for t in quickstart quickstart-down; do make -n \$t | grep -F 'docker compose --env-file /dev/null -p matura-quickstart ' || exit 1; done"
+check "Q2 the seed is no setting of the chart or of the development stack" bash -c "! grep -rn 'DEV_SEED\|quickstart' $chart deploy/compose/compose.yaml Dockerfile"
 
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {

@@ -359,6 +359,10 @@ func levelWords(l IsolationLevel, org bool) (line, short string) {
 		return "Matura controls who gets in. Separation inside the app is the app maker's statement. " +
 			"Do not put several organisations' confidential data in it.", "Door only"
 	}
+	if org {
+		return "This app has not told Matura how it keeps organisations apart. Ask its maker if you need to know.",
+			"Not declared"
+	}
 	return "We do not know how this app separates organisations.", "Not declared"
 }
 

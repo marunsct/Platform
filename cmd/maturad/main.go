@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MicahParks/keyfunc/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/access"
@@ -79,8 +78,8 @@ type exitStatus int
 func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)) }
 
 // command runs the subcommand in args: none serves, `migrate` migrates the database and exits (`migrate --check` only
-// says what it would apply), `reconcile` compares the database with Keycloak and the data servers (reconcile.go), and
-// `version` says which build this is and needs no configuration.
+// says what it would apply), `reconcile` compares the database with Keycloak and the data servers (reconcile.go), `operator`
+// gives or takes away the operator role (operator.go), and `version` says which build this is and needs no configuration.
 func command(ctx context.Context, log *slog.Logger, args []string) error {
 	switch {
 	case len(args) == 0:
@@ -111,9 +110,14 @@ func command(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 		return reconcileCommand(ctx, os.Stdout, args[1:])
+	case len(args) >= 1 && args[0] == "operator":
+		if err := setLogLevel(); err != nil {
+			return err
+		}
+		return operatorCommand(ctx, os.Stdout, os.Stderr, args[1:])
 	}
 	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate [--check], maturad reconcile "+
-		"[--after-restore] [--repair] [--json] or maturad version", args)
+		"[--after-restore] [--repair] [--json], maturad operator add|remove <email> or maturad version", args)
 }
 
 // run serves until ctx ends.
@@ -192,12 +196,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		// not ctx: requests are still verified, and new signing keys fetched, while a shutdown drains them
 		keysCtx, stopKeys := context.WithCancel(context.WithoutCancel(ctx))
 		defer stopKeys()
-		kf, err := keyfunc.NewDefaultCtx(keysCtx, []string{jwks})
-		if err != nil {
-			return err
-		}
-		auth = api.JWTAuthenticator{Keyfunc: kf.Keyfunc, Issuer: cfg.Issuer, Audience: cfg.Audience,
-			OperatorRole: cfg.OperatorRole, MaxLifetime: cfg.MaxTokenLifetime, Lifetimes: lifetimes}
+		auth = api.JWTAuthenticator{Keyfunc: api.NewSigningKeys(keysCtx, jwks, log).Keyfunc, Issuer: cfg.Issuer,
+			Audience: cfg.Audience, OperatorRole: cfg.OperatorRole, MaxLifetime: cfg.MaxTokenLifetime, Lifetimes: lifetimes}
 	}
 
 	st := store.New(pool)
@@ -365,6 +365,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	// operators' long work: imports and rewraps asked for as jobs (Prefer: respond-async); after the server's setup,
 	// which the jobs use
 	go server.RunJobs(background)
+	if cfg.DevSeed != "" { // the quick start (config.CheckDevSeed); beside the start, as Keycloak starts at the same time
+		go func() {
+			if err := server.SeedDevelopment(background, cfg.DevSeed); err != nil && background.Err() == nil {
+				log.Error("the quick start was not set up", "err", err)
+			}
+		}()
+	}
 	reg := metrics.New()
 	reg.Backlog, reg.Ping = metrics.Cached(metrics.BacklogAge, st.Backlog), pool.Ping
 	reg.Pools, reg.PermissionSync = pools, cfg.OpenFGAURL != ""

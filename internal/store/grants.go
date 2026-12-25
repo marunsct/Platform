@@ -463,7 +463,7 @@ func revokeGrantNoted(ctx context.Context, tx pgx.Tx, g Grant, note map[string]a
 // one a directory group's mapping made (ErrConflict); a collection the person holds that wants the role grants it
 // again at once.
 //
-// Locks: a tenant that uses collections is locked first (lockTenant), before the grant's row, as every change that
+// Locks: the tenant is locked first (lockTenant), before the grant's row, as every change that
 // reconciles collections takes them; locking the tenant after the row would let this wait for a collection's change
 // that waits for the row.
 func (s *Store) RevokeGrant(ctx context.Context, sc Scope, tenantID, id uuid.UUID) error {

@@ -183,6 +183,10 @@ jobs:
         working-directory: sdk/typescript
       - run: npm run typecheck
         working-directory: sdk/typescript
+      - name: Types of the browser tests
+        run: npm ci && npm run typecheck
+        working-directory: e2e
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }
       - run: npm test
         working-directory: sdk/typescript
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -216,6 +220,8 @@ jobs:
         working-directory: sdk/python
       - run: uv run --locked pytest -rs
         working-directory: sdk/python
+      - name: The sample app of the quick start, against a fake realm
+        run: uv run --project sdk/python --locked pytest examples/fastapi
 
   # the three SDKs' tenant database routing and cache helpers against a real maturad, its provisioner, Postgres and
   # Valkey
@@ -408,6 +414,9 @@ jobs:
       - run: scripts/ci/keycloak-maven-repo.sh
       - run: scripts/e2e.sh
         env: { E2E_INSTALL_DEPS: "1" }
+      - name: The quick start, as make quickstart runs it
+        if: ${{ !cancelled() }}
+        run: scripts/e2e.sh quickstart
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with: { name: e2e-results, path: e2e/test-results }

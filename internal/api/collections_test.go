@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"maps"
 	"net/http"
 	"strconv"
 	"testing"
@@ -166,5 +167,66 @@ func TestAssignCollectionToManyAPI(t *testing.T) {
 	}
 	if out := owner.must(http.StatusOK, "POST", bulk, map[string]any{"all_members": true}); out["assigned"] != 2.0 || out["already"] != 2.0 {
 		t.Fatalf("all: %v", out)
+	}
+}
+
+// TestEnableAppDefaultRole: enabling an app with a choice of who gets its default role, and what each caller is told.
+func TestEnableAppDefaultRole(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	full := maps.Clone(notesManifest)
+	full["slug"], full["name"], full["owner_role"] = "full", "Full", "writer"
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/full", full)
+	owner, member := client{t: t, srv: srv, user: ids.New()}, client{t: t, srv: srv, user: ids.New()}
+	base := "/v1/tenants/" + owner.must(http.StatusCreated, "POST", "/v1/tenants",
+		map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	member.must(http.StatusOK, "GET", "/v1/me", nil)
+	owner.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": member.user})
+
+	if got := owner.must(http.StatusOK, "PUT", base+"/apps/notes", nil); got["default_role"] != nil {
+		t.Fatalf("without a choice: %v", got)
+	}
+	member.must(http.StatusForbidden, "PUT", base+"/apps/notes", map[string]any{"default_role": "all_members"})
+	owner.must(http.StatusUnprocessableEntity, "PUT", base+"/apps/notes", map[string]any{"default_role": "all"})
+	owner.must(http.StatusBadRequest, "PUT", base+"/apps/notes", map[string]any{"role": "writer"})
+	refused := owner.must(http.StatusUnprocessableEntity, "PUT", base+"/apps/full", map[string]any{"default_role": "new_members"})
+	if refused["type"] != "urn:matura:problem:default-role-full-access" || refused["detail"] != `The default role "writer" `+
+		`of Full holds every permission, so it is not given to everyone. Give it to people one by one, or ask the app's `+
+		`maker for a smaller default role.` {
+		t.Fatalf("full access: %v", refused)
+	}
+
+	given := owner.must(http.StatusOK, "PUT", base+"/apps/notes", map[string]any{"default_role": "all_members"})["default_role"].(map[string]any)
+	if given["mode"] != "all_members" || given["role"] != "writer" || given["people"] != 2.0 || given["applying"] != false {
+		t.Fatalf("all members: %v", given)
+	}
+	if got := owner.must(http.StatusOK, "GET", base+"/grants?user_id="+member.user.String(), nil)["items"].([]any); len(got) != 1 {
+		t.Fatalf("the member's grants: %v", got)
+	}
+	apps := func(c client) map[string]any {
+		t.Helper()
+		items := c.must(http.StatusOK, "GET", base+"/apps", nil)["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("a refused choice enabled the app: %v", items)
+		}
+		return items[0].(map[string]any)
+	}
+	everyone, _ := apps(owner)["everyone_role"].(map[string]any)
+	if everyone["role"] != "writer" || everyone["collection"] != "Everyone" || everyone["collection_id"] != given["collection_id"] {
+		t.Fatalf("the owner's list: %v", everyone)
+	}
+	if got := apps(member); got["everyone_role"] != nil {
+		t.Fatalf("a member's list: %v", got)
+	}
+
+	owner.must(http.StatusOK, "PATCH", base+"/role-collections/"+given["collection_id"].(string), map[string]any{"on_join": false})
+	refused = owner.must(http.StatusConflict, "PUT", base+"/apps/notes", map[string]any{"default_role": "new_members"})
+	if refused["type"] != "urn:matura:problem:everyone-not-on-join" {
+		t.Fatalf("not given to who joins: %v", refused)
+	}
+	owner.must(http.StatusOK, "PUT", base+"/apps/notes", map[string]any{"default_role": "off"})
+	if got := owner.must(http.StatusOK, "GET", base+"/grants?user_id="+member.user.String(), nil)["items"].([]any); len(got) != 0 {
+		t.Fatalf("after off: %v", got)
 	}
 }
