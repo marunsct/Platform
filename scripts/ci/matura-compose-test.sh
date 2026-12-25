@@ -117,7 +117,7 @@ SH
 cat >"$work/bin/curl" <<'SH'
 #!/usr/bin/env bash
 case "$*" in *http_code*) printf 204 ;; esac
-case "$*" in *password@-*) [ "$(cat)" = "$(cat "$FAKE/old-admin" 2>/dev/null || echo admin)" ] || exit 22 ;; esac
+case "$*" in *password@-*) [ "$(cat; echo .)" = "$(cat "$FAKE/old-admin" 2>/dev/null || echo admin)." ] || exit 22 ;; esac
 exit 0
 SH
 chmod 755 "$work/bin/docker" "$work/bin/curl"

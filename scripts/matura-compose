@@ -997,7 +997,7 @@ MATURA_OLD_KEYCLOAK_PASSWORD=<the present one> $self adopt"
 }
 apps_own="" fga_rows=0
 
-old_admin_password() { if [ -n "$old_admin_password_given" ]; then printf %s "$old_admin_password_given"; else old_env keycloak KC_BOOTSTRAP_ADMIN_PASSWORD; fi; }
+old_admin_password() { printf %s "${old_admin_password_given:-$(old_env keycloak KC_BOOTSTRAP_ADMIN_PASSWORD)}"; } # without a line break: curl would send it
 old_admin() { # Keycloak's administrator can sign in; the password goes in through a pipe, never on a command line
   local at
   at=$(old_address keycloak "$(old_env keycloak KC_HTTP_PORT)")
