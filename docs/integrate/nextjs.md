@@ -20,7 +20,7 @@ In your app's folder, install the SDK from there (it is not published yet):
 
 ```sh
 mkdir -p vendor && (cd "$MATURA_SRC/sdk/typescript" && npm ci && npm pack --pack-destination "$OLDPWD/vendor")
-npm install next react react-dom ./vendor/matura-sdk-*.tgz
+npm install next react react-dom ./vendor/matura-sdk-*.tgz && npm install -D typescript @types/node @types/react
 ```
 
 ## 1. The manifest

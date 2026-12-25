@@ -141,6 +141,7 @@ jobs:
         run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
       - name: Build the checker of the sign-in kit
         if: matrix.go == '1.27' # the release maturad builds with; the test of it is skipped on the older one
+        env: { GOTOOLCHAIN: auto } # maturad's go.mod may ask for a newer patch release than the runner has
         run: |
           go build -o bin/ ./cmd/matura-conformance
           echo "MATURA_CONFORMANCE_BIN=$PWD/bin/matura-conformance" >> "$GITHUB_ENV"
