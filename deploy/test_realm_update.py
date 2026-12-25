@@ -186,4 +186,27 @@ check(a == b and a["publicClient"] and a["standardFlowEnabled"] and a["redirectU
       f"the client of matura login is a fresh import's, for the code flow with PKCE only: {a} {b}")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
+
+
+def mcp(realm):
+    """The names of the realm's own client profiles and client policies."""
+    return [[x["name"] for x in get(realm, f"/client-policies/{kind}")[kind]] for kind in ("profiles", "policies")]
+
+
+# outside MCP clients: opened for the hosts named, changed with them, and closed again
+MCP = [["matura-mcp-clients"]] * 2
+check(mcp(old) == [[], []], f"no realm accepts client metadata documents by itself: {mcp(old)}")
+for hosts, before, after in (("claude.ai", [[], []], MCP), ("claude.ai,*.example.com", MCP, MCP), ("", MCP, [[], []])):
+    code, out = run(f"--mcp-hosts={hosts}")
+    check(code == 3 and mcp(old) == before, f"--mcp-hosts={hosts} alone says so and changes nothing (exit {code})")
+    code, out = run(f"--mcp-hosts={hosts}", "--apply")
+    check(code == 0 and out.count("done:") == 1 and mcp(old) == after,
+          f"--mcp-hosts={hosts} --apply (exit {code}): {mcp(old)} {out.strip()[-200:]}")
+    code, out = run(f"--mcp-hosts={hosts}")
+    check(code == 0 and "up to date" in out, f"--mcp-hosts={hosts} again: nothing to do (exit {code}) {out.strip()[-200:]}")
+    code, out = run()
+    check(code == 0, f"without --mcp-hosts it is left as it is (exit {code})")
+for wrong in ("localhost", "127.0.0.1", "*", "https://claude.ai"):
+    code, out = run(f"--mcp-hosts={wrong}", "--apply")
+    check(code == 1 and mcp(old) == [[], []], f"--mcp-hosts={wrong} is refused (exit {code})")
 sys.exit(1 if failed else 0)

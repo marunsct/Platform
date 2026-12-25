@@ -32,6 +32,9 @@ environment and mounts, and the pod's volumes and placement. Indented for where 
             {{- with .Values.maturad.operatorSecondFactor }}
             - { name: MATURA_OPERATOR_SECOND_FACTOR, value: {{ . | quote }} }
             {{- end }}
+            {{- with .Values.maturad.mcpClientHosts }}
+            - { name: MATURA_MCP_CLIENT_HOSTS, value: {{ join "," . | quote }} }
+            {{- end }}
             {{- with .Values.maturad.region }}
             - { name: MATURA_REGION, value: {{ . | quote }} }
             {{- end }}

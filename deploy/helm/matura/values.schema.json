@@ -51,6 +51,7 @@
         "operatorRole": {"type": ["string", "null"]},
         "portalClientID": {"type": ["string", "null"]},
         "operatorSecondFactor": {"type": ["string", "null"]},
+        "mcpClientHosts": {"type": ["array", "null"], "items": {"type": "string", "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*$"}},
         "region": {"type": ["string", "null"], "maxLength": 64},
         "selfSignup": {"type": ["boolean", "null"]},
         "signupMembersCreateTenants": {"type": ["boolean", "null"]},
