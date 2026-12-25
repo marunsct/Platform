@@ -65,7 +65,7 @@ describe("the filter of the audit log", () => {
     const what = screen.getByLabelText<HTMLSelectElement>("What");
     expect([...what.options].map((o) => o.text)).toEqual(["Everything", "People", "Access", "Apps", "Sign-in and security", "Agents", "Organisation"]);
     fireEvent.change(what, { target: { value: [...what.options].find((o) => o.text === "Agents")!.value } });
-    await waitFor(() => expect(calls).toContain("GET /v1/tenants/t1/audit?limit=50&include=names&action=agent.%2Cassistant."));
+    await waitFor(() => expect(calls).toContain("GET /v1/tenants/t1/audit?limit=50&include=names&action=agent.%2Cassistant.%2Coutside_client."));
   });
 
   it("keeps an action typed into the address, and says so", async () => {
