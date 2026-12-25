@@ -1,0 +1,61 @@
+# The five apps of examples/, each from its own Dockerfile, on deploy/compose/compose.yaml (scripts/e2e.sh examples).
+# They share Keycloak's network, so that the realm's address, http://localhost:27002, is the same for the apps and the
+# browser; for the same reason each listens inside on the port it has outside.
+# Relative paths here resolve against deploy/compose, the first file's directory.
+x-web: &web
+  MATURA_ISSUER: &issuer http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
+  MATURA_URL: http://maturad:6001
+  MATURA_PORTAL_URL: http://localhost:${MATURA_COMPOSE_PORT:-6001}/portal/
+  MATURA_SESSION_SECRET: ${MATURA_E2E_SESSION_SECRET:?scripts/e2e.sh makes one for each run}
+x-app: &app
+  network_mode: "service:keycloak"
+  depends_on:
+    keycloak: { condition: service_started }
+services:
+  keycloak:
+    ports:
+      - "127.0.0.1:${MATURA_E2E_FASTAPI_PORT:-27020}:${MATURA_E2E_FASTAPI_PORT:-27020}"
+      - "127.0.0.1:${MATURA_E2E_GO_PORT:-27021}:${MATURA_E2E_GO_PORT:-27021}"
+      - "127.0.0.1:${MATURA_E2E_MCP_PORT:-27022}:${MATURA_E2E_MCP_PORT:-27022}"
+      - "127.0.0.1:${MATURA_E2E_NEXTJS_PORT:-27023}:${MATURA_E2E_NEXTJS_PORT:-27023}"
+      - "127.0.0.1:${MATURA_E2E_EXPRESS_PORT:-27024}:${MATURA_E2E_EXPRESS_PORT:-27024}"
+  example-fastapi:
+    <<: *app
+    build: { context: ../.., dockerfile: examples/fastapi/Dockerfile }
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "${MATURA_E2E_FASTAPI_PORT:-27020}", "--log-level", "info"]
+    environment:
+      <<: *web
+      MATURA_CLIENT_ID: notes
+      MATURA_APP_URL: http://localhost:${MATURA_E2E_FASTAPI_PORT:-27020}
+  example-go:
+    <<: *app
+    build: { context: ../.., dockerfile: examples/go/Dockerfile }
+    environment:
+      <<: *web
+      MATURA_CLIENT_ID: notes-go
+      MATURA_APP_URL: http://localhost:${MATURA_E2E_GO_PORT:-27021}
+      ADDR: ":${MATURA_E2E_GO_PORT:-27021}"
+  example-mcp:
+    <<: *app
+    build: { context: ../.., dockerfile: examples/mcp/Dockerfile }
+    command: ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "${MATURA_E2E_MCP_PORT:-27022}", "--log-level", "info"]
+    environment: # also what agent.py reads, which the tests run in this container
+      MATURA_ISSUER: *issuer
+      MATURA_CLIENT_ID: notes-mcp
+      MCP_RESOURCE: http://localhost:${MATURA_E2E_MCP_PORT:-27022}/mcp
+  example-nextjs:
+    <<: *app
+    build: { context: ../.., dockerfile: examples/nextjs/Dockerfile }
+    environment:
+      <<: *web
+      MATURA_CLIENT_ID: notes-nextjs
+      MATURA_APP_URL: http://localhost:${MATURA_E2E_NEXTJS_PORT:-27023}
+      PORT: "${MATURA_E2E_NEXTJS_PORT:-27023}"
+  example-express:
+    <<: *app
+    build: { context: ../.., dockerfile: examples/express/Dockerfile }
+    environment:
+      <<: *web
+      MATURA_CLIENT_ID: notes-express
+      MATURA_APP_URL: http://localhost:${MATURA_E2E_EXPRESS_PORT:-27024}
+      PORT: "${MATURA_E2E_EXPRESS_PORT:-27024}"

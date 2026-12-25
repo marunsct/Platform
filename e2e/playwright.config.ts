@@ -14,11 +14,15 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   use: { ...devices["Desktop Chrome"], baseURL: MATURA, trace: "retain-on-failure", screenshot: "only-on-failure" },
   // the quick start is a stack of its own, with its own people (scripts/e2e.sh quickstart)
-  projects: process.env.MATURA_E2E_QUICKSTART ? [{ name: "quickstart", testMatch: /quickstart\.spec\.ts/ }] : [
+  projects: process.env.MATURA_E2E_QUICKSTART ? [{ name: "quickstart", testMatch: /quickstart\.spec\.ts/ }] : process.env.MATURA_E2E_EXAMPLES ? [
+    // so are the apps of examples/ (scripts/e2e.sh examples)
+    { name: "register", testMatch: /examples\.setup\.ts/ },
+    { name: "examples", testMatch: /(examples|signin-kit-refresh)\.spec\.ts/, dependencies: ["register"] },
+  ] : [
     { name: "setup", testMatch: /seed\.setup\.ts/ },
     // first, while the stack holds the seed only: accessibility of every route, and what loading them costs
     { name: "a11y", testMatch: /a11y\.spec\.ts/, dependencies: ["setup"] },
     { name: "perf", testMatch: /perf\.spec\.ts/, dependencies: ["setup"] },
-    { name: "portal", testMatch: /\.spec\.ts/, testIgnore: /(a11y|perf|quickstart)\.spec\.ts/, dependencies: ["setup"] },
+    { name: "portal", testMatch: /\.spec\.ts/, testIgnore: /(a11y|perf|quickstart|examples|signin-kit-refresh)\.spec\.ts/, dependencies: ["setup"] },
   ],
 });

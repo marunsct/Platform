@@ -20,7 +20,26 @@ export async function keycloakAdmin() {
   );
   const headers = { Authorization: `Bearer ${t.access_token}`, "Content-Type": "application/json" };
   const base = `${KEYCLOAK}/admin/realms/matura`;
+  const clientOf = async (clientId: string) => {
+    const [client] = await json<{ id: string; attributes?: Record<string, string> }[]>(await fetch(`${base}/clients?clientId=${encodeURIComponent(clientId)}`, { headers }), `find ${clientId}`);
+    if (!client) throw new Error(`the realm has no client ${clientId}`);
+    return client;
+  };
   return {
+    /** How long the access tokens of a client live, in place of the realm's five minutes. */
+    async setTokenLife(clientId: string, seconds: number) {
+      const client = await clientOf(clientId);
+      const body = JSON.stringify({ ...client, attributes: { ...client.attributes, "access.token.lifespan": String(seconds) } });
+      await json(await fetch(`${base}/clients/${client.id}`, { method: "PUT", headers, body }), `token life of ${clientId}`);
+    },
+    /** Tokens of a client also name this audience, such as an agent that may exchange them. */
+    async addAudience(clientId: string, audience: string) {
+      const body = JSON.stringify({
+        name: `audience ${audience}`, protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
+        config: { "included.client.audience": audience, "access.token.claim": "true" },
+      });
+      await json(await fetch(`${base}/clients/${(await clientOf(clientId)).id}/protocol-mappers/models`, { method: "POST", headers, body }), `audience of ${clientId}`);
+    },
     /** A public app client as a production realm needs one: PKCE, the app as audience and Matura's mapper. */
     async createAppClient(clientId: string, url: string) {
       const mapper = (name: string, protocolMapper: string, config: Record<string, string>) => ({ name, protocol: "openid-connect", protocolMapper, config });
