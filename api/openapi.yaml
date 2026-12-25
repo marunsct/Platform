@@ -17457,7 +17457,7 @@ components:
           enum: [ready, setting-up]
         isolation:
           type: object
-          description: "How the app keeps organisations apart, in a line short enough for a tile (docs/guide/isolation-levels.md). Absent when it cannot be read."
+          description: "How the app keeps organisations apart, in a line short enough for a tile (docs/guide/isolation-levels.md). Absent when the app has declared nothing (`not_declared`) or it cannot be read."
           required: [level, label, short]
           properties:
             level:

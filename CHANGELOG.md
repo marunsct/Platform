@@ -300,6 +300,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Apps that declared nothing about isolation:** their tile and `GET /v1/portal/{org}/apps` have no `isolation`; every
+  declared level is shown as before. Admins still read *Not declared*, with whom to ask.
 - **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`
   and 11, one for each background loop. If you set `pool_max_conns` or a tight `max_connections`, include the eleven
   ([technical specification §8.1](docs/spec/02-technical-specification.md#81-leader-election)).
