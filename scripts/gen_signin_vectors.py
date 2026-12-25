@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import pathlib
 import sys
@@ -373,6 +374,56 @@ def errors() -> list[dict]:
     return [{"code": c, "status": s, "text": t} for c, s, t in rows]
 
 
+STYLE = (
+    ":root{color-scheme:light dark}"
+    "body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}"
+    "main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}"
+    "h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}"
+    "p{margin:0 0 1rem}"
+    "ul{margin:0;padding:0;list-style:none}"
+    "a{display:inline-block;padding:.625rem 0;color:#0b57d0}"
+    "@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}"
+)
+
+
+def error_page() -> dict:
+    """The kits' own page for a refusal, byte for byte."""
+    sign_in, choose, portal, back = "Sign in again", "Choose another organisation", "Open the portal", "Back to the app"
+    links = {
+        "state": [sign_in], "not_a_member": [choose], "app_not_enabled": [choose], "tenant_suspended": [choose],
+        "tenant_pending_deletion": [choose], "no_organisation": [portal, sign_in], "access_denied": [sign_in, choose],
+        "step_up_failed": [sign_in], "forbidden": [choose, sign_in], "sign_in_failed": [sign_in],
+        "session_too_large": [choose], "unavailable": [sign_in],
+    }
+
+    def case(row: dict, prefix: str = "/auth", portal_url: str | None = None) -> dict:
+        to = {sign_in: f"{prefix}/sign-in", choose: f"{prefix}/sign-in?organisation=%40choose", portal: portal_url, back: "/"}
+        heading = "No access" if row["status"] == 403 else "Sign-in failed"
+        listed = "".join(f'<li><a href="{html.escape(to[name])}">{name}</a></li>\n'
+                         for name in [*links[row["code"]], back] if to[name])
+        return {"code": row["code"], "prefix": prefix, "portal_url": portal_url, "html": (
+            '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f"<title>{heading}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n<h1>{heading}</h1>\n"
+            f"<p>{html.escape(row['text'])}</p>\n<ul>\n{listed}</ul>\n</main>\n</body>\n</html>\n")}
+
+    rows = {row["code"]: row for row in errors()}
+    digest = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
+    return {
+        "headers": {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'; "
+                                       "frame-ancestors 'none'",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",  # the address of a callback holds a code
+        },
+        "cases": [case(row) for row in rows.values()] + [
+            case(rows["no_organisation"], portal_url="https://id.example.com/portal/?a=1&b=2"),
+            case(rows["forbidden"], prefix="/account/matura"),
+        ],
+    }
+
+
 REFUSALS = ["not_a_member", "app_not_enabled", "tenant_suspended", "tenant_pending_deletion"]
 
 
@@ -502,6 +553,7 @@ def build() -> str:
             "navigation": "'navigation': whether require redirects. 'page': whether a refusal is a page (else JSON); for POST, at "
                           "/switch and /sign-out.",
             "errors": "Status and default text of the error page, by code.",
+            "error_page": "The kits' own page for each code, and its headers. 'portal_url' null: not known.",
             "callback_errors": "The outcome of error=… at /callback. 'again' and 'again_with_step_up' start one more "
                                "authorisation request at once; 'second' is the outcome when the pending sign-in was that one (n = 1).",
             "token_errors": "The outcome of a refused token request (status null: no answer). 'spent': the refresh token is not "
@@ -512,8 +564,8 @@ def build() -> str:
         "now": NOW, "keys": keys(), "secrets_setting": secrets_setting(), "sealing": sealing(), "opening": opening(),
         "splitting": splitting(), "return_to": return_to(), "app_url": app_url(), "endpoints": endpoints(),
         "authorization": authorization(), "organisation": organisation(), "pending_signins": pending_signins(),
-        "cross_site": cross_site(), "navigation": navigation(), "errors": errors(), "callback_errors": callback_errors(),
-        "token_errors": token_errors(), "store": store(), "logout_tokens": logout_tokens(),
+        "cross_site": cross_site(), "navigation": navigation(), "errors": errors(), "error_page": error_page(),
+        "callback_errors": callback_errors(), "token_errors": token_errors(), "store": store(), "logout_tokens": logout_tokens(),
     }
     return json.dumps(doc, indent=1, ensure_ascii=True) + "\n"
 

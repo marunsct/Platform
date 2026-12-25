@@ -16,6 +16,7 @@
   "cross_site": "Whether a request that changes something is accepted, by its headers.",
   "navigation": "'navigation': whether require redirects. 'page': whether a refusal is a page (else JSON); for POST, at /switch and /sign-out.",
   "errors": "Status and default text of the error page, by code.",
+  "error_page": "The kits' own page for each code, and its headers. 'portal_url' null: not known.",
   "callback_errors": "The outcome of error=\u2026 at /callback. 'again' and 'again_with_step_up' start one more authorisation request at once; 'second' is the outcome when the pending sign-in was that one (n = 1).",
   "token_errors": "The outcome of a refused token request (status null: no answer). 'spent': the refresh token is not accepted (\u00a713.4).",
   "store": "The cookie and the record's fields when the kit has a store; the sealed record is in 'sealing'.",
@@ -1527,6 +1528,100 @@
    "text": "Sign-in is not available right now. Try again in a moment."
   }
  ],
+ "error_page": {
+  "headers": {
+   "Content-Type": "text/html; charset=utf-8",
+   "Content-Security-Policy": "default-src 'none'; style-src 'sha256-IFJ4e0d2h9WvEVNunW3dKATN54FuTxwOwJH1839LYvY='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+   "X-Frame-Options": "DENY",
+   "Referrer-Policy": "no-referrer"
+  },
+  "cases": [
+   {
+    "code": "state",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>This sign-in was started somewhere else or took too long. Start again.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "not_a_member",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You are not a member of this organisation.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "app_not_enabled",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation does not use this app.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "tenant_suspended",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation is suspended.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "tenant_pending_deletion",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation is being deleted.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "no_organisation",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not belong to an organisation yet.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "access_denied",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>Sign-in was refused.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "step_up_failed",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This needs your second factor, and the sign-in did not include it.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "forbidden",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not have the permission this needs. Ask an administrator of your organisation.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "sign_in_failed",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>Sign-in did not work. Try again.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "session_too_large",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>This sign-in is too large for a cookie. Give the sign-in kit a session store.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "unavailable",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>Sign-in is not available right now. Try again in a moment.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "no_organisation",
+    "prefix": "/auth",
+    "portal_url": "https://id.example.com/portal/?a=1&b=2",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not belong to an organisation yet.</p>\n<ul>\n<li><a href=\"https://id.example.com/portal/?a=1&amp;b=2\">Open the portal</a></li>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "forbidden",
+    "prefix": "/account/matura",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not have the permission this needs. Ask an administrator of your organisation.</p>\n<ul>\n<li><a href=\"/account/matura/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/account/matura/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   }
+  ]
+ },
  "callback_errors": [
   {
    "error": "access_denied",

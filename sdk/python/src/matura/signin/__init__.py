@@ -35,9 +35,18 @@ from .realm import Http, Realm, Sessions
 from .session import MemoryStore, SessionStore
 
 if TYPE_CHECKING:
-    from fastapi import APIRouter, FastAPI
+    from fastapi import APIRouter, FastAPI, Response
 
-__all__ = ["MemoryStore", "Session", "SessionStore", "SignIn"]
+__all__ = ["MemoryStore", "Refused", "Session", "SessionStore", "SignIn"]
+
+
+class Refused(Exception):
+    """Ends a request with the kit's own answer, ``response``. As text it is the error code, such as ``unavailable``. Catch
+    it where the app has something of its own to show."""
+
+    def __init__(self, response: Response):
+        super().__init__(response.headers.get("matura-error", ""))
+        self.response = response
 
 
 @dataclass(frozen=True)
@@ -52,7 +61,8 @@ class Session:
     _organisations: Callable[[], Awaitable[list[dict[str, Any]]]] = field(repr=False, compare=False)
 
     async def organisations(self) -> list[dict[str, Any]]:
-        """The person's organisations, as ``/auth/organisations`` lists them (needs ``matura_url``)."""
+        """The person's organisations, as ``/auth/organisations`` lists them (needs ``matura_url``). :class:`Refused`
+        when Matura does not answer."""
         return await self._organisations()
 
     def __repr__(self) -> str:
@@ -148,7 +158,7 @@ class SignIn:
         """Add the kit to an app: its routes, the middleware that puts its cookies on every answer, and the answers for
         people who are not signed in. Call it once, before the app starts. An app mounted into this one needs its own
         call when its routes use :meth:`require`."""
-        from .routes import CookieMiddleware, Refused, refused
+        from .routes import CookieMiddleware, refused
 
         app.include_router(self.router)
         app.add_exception_handler(Refused, refused)

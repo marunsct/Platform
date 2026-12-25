@@ -3,7 +3,9 @@
 here is what it does not see, and what needs an answer it does not give."""
 
 import asyncio
+import json
 import logging
+import pathlib
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,7 +18,7 @@ from fastapi.responses import HTMLResponse
 from signin_app import make
 
 from matura import Revocations
-from matura.signin import MemoryStore, SignIn, rules
+from matura.signin import MemoryStore, Refused, SignIn, rules
 from matura.signin import session as sealing
 
 OTHER_SECRET = "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k"
@@ -68,6 +70,13 @@ def stored(realm):
 
 def query(answer):
     return {k: v[0] for k, v in parse_qs(urlsplit(answer.headers["location"]).query).items()}
+
+
+def shows(answer, code):
+    """The answer is the kit's own page for this code, with its headers."""
+    vectors = json.loads((pathlib.Path(__file__).resolve().parents[3] / "docs/contract/signin-vectors.json").read_text())
+    assert answer.text == next(c["html"] for c in vectors["error_page"]["cases"] if c["code"] == code)
+    assert vectors["error_page"]["headers"].items() <= {k.title(): v for k, v in answer.headers.items()}.items()
 
 
 def refused(answer, status, code):
@@ -205,9 +214,8 @@ async def test_refused_sign_ins_keep_the_session_there_was(cookie, answer, statu
     before = b.cookies[COOKIE]
     page = await b.page(b.at_realm(await b.page("/auth/sign-in"), **answer))
     refused(page, status, code)
-    assert rules.ERRORS[code][1] in page.text and "<script" not in page.text
-    assert "/auth/sign-in?organisation=%40choose" in page.text
-    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    shows(page, code)
+    assert "<script" not in page.text
     assert b.cookies == {COOKIE: before}
 
 
@@ -288,6 +296,20 @@ async def test_an_internal_address_of_the_realm():
         realm.close()
 
 
+async def test_an_app_shows_its_page_when_matura_does_not_answer(cookie):
+    @cookie.app.get("/mine")
+    async def mine(s=Depends(cookie.kit.require())):
+        try:
+            return len(await s.organisations())
+        except Refused as exc:
+            return str(exc)
+
+    b = await cookie.signed_in()
+    assert (await b.data("/mine")).json() == 2
+    cookie.realm.down = {"tenants"}
+    assert (await b.data("/mine")).json() == "unavailable"
+
+
 async def test_a_page_of_the_apps_own_for_errors(realm):
     async def later(code):
         return f"<p>oh: {code}</p>"
@@ -322,7 +344,8 @@ async def test_permissions_come_before_step_up(cookie):
     assert answer.json()["permission"] == "note.write"
     page = await b.page("/admin")
     refused(page, 403, "forbidden")
-    assert rules.ERRORS["forbidden"][1] in page.text
+    shows(page, "forbidden")
+    assert '<a href="/">Back to the app</a>' in page.text
     cookie.realm.claims = {"perms": ["note.write"]}
     b = await cookie.signed_in()
     refused(await b.data("/admin"), 401, "step_up_required")

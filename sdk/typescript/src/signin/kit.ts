@@ -5,6 +5,7 @@ import { b64url, hex, random, sameText, sha256, text, unb64url } from "../bytes.
 import type { Principal } from "../principal.js";
 import { InvalidToken, KeysUnavailable, PermissionsUnavailable, bearer } from "../tokens.js";
 import { clearedNames, cookieNames, joinSession, parseCookies, readable, setCookie, splitSession, type CookieNames } from "./cookies.js";
+import { errorPageHeaders, errorPageHtml } from "./page.js";
 import { Realm, Unavailable } from "./realm.js";
 import {
   ERRORS, OTHER_ERRORS, addPending, authorizationParameters, callbackError, isNavigation, isPage, organisationOk, pendingText,
@@ -117,10 +118,6 @@ function redirect(to: string): Response {
   return new Response(null, { status: 303, headers: { location: to } });
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
 export class Core {
   readonly realm: Realm;
   readonly names: CookieNames;
@@ -213,17 +210,9 @@ export class Core {
       portalUrl: this.settings.portalUrl || null,
     };
     const own = await this.settings.errorPage?.(code, page);
-    const link = (to: string, label: string) => `<a href="${escapeHtml(to)}">${label}</a>`;
-    const links = [link(page.chooseOrganisationUrl, "Choose another organisation"), link(page.signInUrl, "Sign in again")];
-    if (code === "no_organisation" && page.portalUrl) links.push(link(page.portalUrl, "Open the portal"));
-    const out = own ? new Response(own.body, { status: own.status === 200 ? status : own.status, headers: own.headers }) : new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">`
-      + `<title>Sign-in</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}`
-      + `a{margin-right:1rem}</style><p>${escapeHtml(message)}</p><p>${links.join(" ")}</p></html>`,
-      { status, headers: {
-        "content-type": "text/html; charset=utf-8",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-      } });
+    const out = own
+      ? new Response(own.body, { status: own.status === 200 ? status : own.status, headers: own.headers })
+      : new Response(errorPageHtml(code, this.settings.prefix!, page.portalUrl), { status, headers: await errorPageHeaders() });
     out.headers.set("x-frame-options", "DENY");
     for (const [k, v] of Object.entries(headers)) out.headers.set(k, v);
     return out;

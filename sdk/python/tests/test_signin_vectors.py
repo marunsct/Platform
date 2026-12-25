@@ -8,14 +8,14 @@ import pathlib
 import pytest
 
 from matura import InvalidToken, Verifier
-from matura.signin import rules, session
+from matura.signin import page, rules, session
 
 VECTORS = json.loads((pathlib.Path(__file__).resolve().parents[3] / "docs/contract/signin-vectors.json")
                      .read_text(encoding="utf-8"))
 #: The sections a test below reads; a new one in the file fails test_every_section_is_read.
 READ = {"keys", "secrets_setting", "sealing", "opening", "splitting", "return_to", "app_url", "endpoints", "authorization",
-        "organisation", "pending_signins", "cross_site", "navigation", "errors", "callback_errors", "token_errors", "store",
-        "logout_tokens"}
+        "organisation", "pending_signins", "cross_site", "navigation", "errors", "error_page", "callback_errors", "token_errors",
+        "store", "logout_tokens"}
 
 
 def each(section, *path):
@@ -166,6 +166,13 @@ def test_navigation(v):
 
 def test_errors():
     assert rules.ERRORS == {v["code"]: (v["status"], v["text"]) for v in VECTORS["errors"]}
+
+
+def test_error_page():
+    assert page.HEADERS == VECTORS["error_page"]["headers"]
+    assert {v["code"] for v in VECTORS["error_page"]["cases"]} == set(rules.ERRORS)
+    for v in VECTORS["error_page"]["cases"]:
+        assert page.error_page(v["code"], v["prefix"], v["portal_url"]) == v["html"]
 
 
 @pytest.mark.parametrize("v", VECTORS["callback_errors"])

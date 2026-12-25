@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -89,19 +89,11 @@ func (v *visit) errorPage(code string, e errorText) {
 		w.WriteHeader(p.Status) // when it wrote nothing
 		return
 	}
-	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-	h.Set("Content-Type", "text/html; charset=utf-8")
+	for name, value := range errorHeaders {
+		h.Set(name, value)
+	}
 	v.w.WriteHeader(p.Status)
-	link := func(to, text string) string {
-		return `<li><a href="` + html.EscapeString(to) + `">` + text + "</a></li>\n"
-	}
-	links := link(p.ChooseURL, "Choose another organisation") + link(p.SignInURL, "Sign in again")
-	if code == "no_organisation" && p.PortalURL != "" {
-		links = link(p.PortalURL, "Open Matura") + links
-	}
-	fmt.Fprintf(v.w, "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n"+
-		"<meta name=\"viewport\" content=\"width=device-width\">\n<title>Sign-in</title>\n<h1>Sign-in</h1>\n<p>%s</p>\n<ul>\n%s</ul>\n</html>\n",
-		html.EscapeString(p.Text), links)
+	_, _ = io.WriteString(v.w, errorHTML(code, k.o.Prefix, k.o.PortalURL))
 }
 
 // toSignIn sends a page to sign-in, to come back to returnTo, and tells anything else to go there.

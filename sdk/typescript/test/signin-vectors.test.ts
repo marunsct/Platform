@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { hex, sha256 } from "../src/bytes.js";
 import { Verifier } from "../src/index.js";
 import { clearedNames, cookieNames, joinSession, readable, splitSession } from "../src/signin/cookies.js";
+import { errorPageHeaders, errorPageHtml } from "../src/signin/page.js";
 import {
   ERRORS, addPending, authorizationParameters, backendAddress, browserAddress, callbackError, isNavigation, isPage,
   organisationOk, returnToOk, sameSite, takePending, tokenError, type Pending,
@@ -145,6 +146,12 @@ describe("sign-in vectors", () => {
       assert.equal(tokenError(t.status, t.body, "second"), t.code_second, JSON.stringify(t));
       assert.equal(tokenError(t.status, t.body, "refresh"), t.refresh, JSON.stringify(t));
     }
+  });
+
+  it("error_page", async () => {
+    assert.deepEqual(await errorPageHeaders(), V.error_page.headers);
+    assert.deepEqual(new Set(V.error_page.cases.map((c: { code: string }) => c.code)), new Set(Object.keys(ERRORS)));
+    for (const c of V.error_page.cases) assert.equal(errorPageHtml(c.code, c.prefix, c.portal_url), c.html);
   });
 
   it("store", async () => {
