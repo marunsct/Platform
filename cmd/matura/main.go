@@ -20,6 +20,7 @@ const usage = `usage: matura <command> [flags]
 
 commands:
   app      write an app's first manifest; register or update apps from their manifests (matura app -h)
+  audit    check a copy of the audit log without asking maturad, and note where the log stands (matura audit -h)
   check    readiness score, gaps and fixes for an installation (matura check -h)
   data     an app's data map: lint, plan, count and check an organisation's rows, print grants (matura data -h)
   doctor   check the address, your sign-in, the clocks and the versions, and say how to fix what is wrong
@@ -45,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "app":
 		return appCmd(args[1:], os.Stdin, stdout, stderr)
+	case "audit":
+		return auditCmd(args[1:], os.Stdin, stdout, stderr)
 	case "check":
 		return check(args[1:], stdout, stderr)
 	case "data":

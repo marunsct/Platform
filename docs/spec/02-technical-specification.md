@@ -2472,7 +2472,7 @@ api/openapi.yaml
   `prev_hash` (hex), `request_id`, `seq`, `target`, `tenant_id`, `time`, `user_agent`: keys sorted bytewise, no
   insignificant whitespace, HTML characters not escaped, missing strings and ids as `""`, `time` in UTC with six
   fractional digits (`2006-01-02T15:04:05.000000Z`), and numbers in `data` written as integers when they are
-  integers and in shortest round-trip float form otherwise. `store.AuditEvent.Canonical` is the reference and
+  integers that fit 64 bits, however they were spelled (`1e6`, `-0.0`), and in shortest round-trip float form otherwise. `store.AuditEvent.Canonical` is the reference and
   `TestAuditCanonical` pins it, so a verifier in any language can recompute exported hashes.
 - `audit_chain` keeps each chain's head (`seq`, `hash`). A writer locks the head row (`INSERT … ON CONFLICT DO
   UPDATE … RETURNING`), so a chain grows one event at a time; the lock is held until the change commits. This
@@ -2498,6 +2498,10 @@ api/openapi.yaml
   request instead, for about 20 s at most; `checked_at` is then null. A break found with `full=true` is stored too.
   When no check has reached the head or a break, the status is 202 with `complete` and `ok` false. A replica runs one
   `full=true` check and one export (§13.3) of a chain at a time, and at most four of each; more are 429.
+- **Outside the server.** `matura audit verify` makes the same checks on export files and stored sink batches and asks no
+  server. The chain has no key, so only something kept elsewhere shows a rebuilt chain: heads (`matura audit head`,
+  `--heads`) or an older copy (`--against`). A `redacted` event is checked by its links only, and a head proves the events
+  back to the nearest `redacted` one.
 - Not yet: signed hourly checkpoints anchored to WORM storage or a transparency log (doc 07 §3).
 
 ### 13.3 Reading, export and streaming
