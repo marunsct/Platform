@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,38 @@ func TestResetSecondFactors(t *testing.T) {
 	}
 	if len(f.Sessions[uid]) != 0 || len(f.Logouts) != 1 {
 		t.Fatal("reset must sign the user out")
+	}
+}
+
+func TestAddRealmRoleUsesAvailable(t *testing.T) {
+	f := keycloaktest.New(t)
+	c := newClient(t, f)
+	ctx := context.Background()
+	uid := f.AddAccount("olu@example.test", "Olu", "Ade")
+	has := func() bool {
+		t.Helper()
+		held, err := c.HasRealmRole(ctx, uid, "matura-operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if err := c.RemoveRealmRole(ctx, uid, "matura-operator"); !errors.Is(err, keycloak.ErrNotFound) {
+		t.Fatalf("removing a role that is not held: %v", err)
+	}
+	if err := c.AddRealmRole(ctx, uid, "matura-operator"); err != nil || !has() { // the fake checks the role's id
+		t.Fatalf("add: %v", err)
+	}
+	if err := c.AddRealmRole(ctx, uid, "no-such-role"); !errors.Is(err, keycloak.ErrNotFound) ||
+		!strings.Contains(err.Error(), "no-such-role") {
+		t.Fatalf("a role that is not there: %v", err)
+	}
+	if err := c.RemoveRealmRole(ctx, uid, "matura-operator"); err != nil || has() {
+		t.Fatalf("remove: %v", err)
+	}
+	f.RefuseRoles = true
+	if err := c.AddRealmRole(ctx, uid, "matura-operator"); !errors.Is(err, keycloak.ErrForbidden) {
+		t.Fatalf("refused: %v", err)
 	}
 }
 

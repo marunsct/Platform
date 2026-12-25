@@ -170,31 +170,22 @@ More settings, your own Keycloak and fine-grained permissions: [Kubernetes guide
 
 ## How to create the first operator
 
-The ingress does not publish Keycloak's administration pages or its administrator realm (`master`), only what signing
-in needs. So run its command-line tool inside the cluster
-([details](../guide/kubernetes.md#reaching-keycloaks-administration)).
-
-1. Open a shell in Keycloak:
+1. Run, with your own address:
 
    ```sh
-   kubectl exec -it deploy/matura-keycloak -- bash
+   kubectl exec deploy/matura -- /maturad operator add you@example.com --name "Your Name"
    ```
 
-2. Inside it, sign in with the `keycloak-admin` name and password, create your user and give it the operator role:
+   It makes your account, gives it the operator role and prints a password for the first sign-in. With `--mail` it sends
+   you a link to set the password instead ([outgoing email](../guide/kubernetes.md#outgoing-email) must work).
+2. **At once**, sign in at `https://id.example.com/portal/`, choose your own password and set up the second factor.
+3. Replace Keycloak's starting administrator `admin` with a personal one, and delete `admin`
+   ([how to reach it](../guide/kubernetes.md#reaching-keycloaks-administration)).
 
-   ```sh
-   cd /opt/keycloak/bin
-   C="--config /tmp/kcadm.config"
-   ./kcadm.sh config credentials --server http://localhost:6002 --realm master --user admin $C
-   ./kcadm.sh create users -r matura -s username=you@example.com -s email=you@example.com \
-     -s firstName=Your -s lastName=Name -s enabled=true -s emailVerified=true $C
-   ./kcadm.sh set-password -r matura --username you@example.com --new-password 'a-long-password-here' $C
-   ./kcadm.sh add-roles -r matura --uusername you@example.com --rolename matura-operator $C
-   exit
-   ```
-
-3. **At once**, sign in at `https://id.example.com/portal/` and set up the second factor.
-4. Replace the starting administrator `admin` with a personal one, and delete `admin`.
+For more operators, run it again. `--existing` gives the role to a person who has an account;
+`/maturad operator remove <email>` takes it away and keeps the account. Every use is in the installation's audit log.
+Whoever may run commands in maturad's pod can make operators: keep that right (`pods/exec`) to those who run the
+installation.
 
 **You should see** the **Installation** dashboard.
 
