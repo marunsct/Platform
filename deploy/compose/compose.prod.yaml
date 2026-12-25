@@ -63,7 +63,7 @@ services:
       <<: &realm-mail
         MATURA_KEYCLOAK_SMTP_HOST: ${MATURA_SMTP_HOST:-}
         MATURA_KEYCLOAK_SMTP_PORT: "${MATURA_SMTP_PORT:-}"
-        MATURA_KEYCLOAK_SMTP_FROM: ${MATURA_SMTP_FROM:-}
+        MATURA_KEYCLOAK_SMTP_FROM: ${MATURA_SMTP_FROM:-no-reply@matura.local} # the realm needs one even without a server
         MATURA_KEYCLOAK_SMTP_STARTTLS: "${MATURA_KEYCLOAK_SMTP_STARTTLS:-true}"
         MATURA_KEYCLOAK_SMTP_SSL: "${MATURA_KEYCLOAK_SMTP_SSL:-false}"
         MATURA_KEYCLOAK_SMTP_AUTH: "${MATURA_SMTP_USER:+true}"
