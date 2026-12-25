@@ -60,7 +60,7 @@ compose)
   config) hook config ;;
   build) hook build; : >"$FAKE/image.$project-maturad:$MATURA_IMAGE_TAG"; : >"$FAKE/image.$project-keycloak:$MATURA_IMAGE_TAG" ;;
   up)
-    case "$*" in *postgres*) ;; *keycloak*) ;; *) hook up ;; esac
+    case "$*" in *postgres*) hook postgres ;; *keycloak*) ;; *) hook up ;; esac
     : >"$FAKE/up"; for f in container volume network; do sed -n 's/^MATURA_INSTALLATION_ID=//p' "$envfile" >"$FAKE/$f-id"; done ;;
   down) rm -f "$FAKE/up" "$FAKE/container-id" "$FAKE/network-id" ;;
   ps) [ ! -f "$FAKE/up" ] || echo "id-${!#}" ;;
@@ -218,6 +218,9 @@ MATURA_KEK=from-the-shell KC_BOOTSTRAP_ADMIN_PASSWORD=from-the-shell MATURA_HOST
 is "takes no setting from the shell" test -z "$(grep -E 'from-the-shell|evil|^COMPOSE_(PROFILES|FILE)' "$FAKE/environment")"
 is "always names its project, file and settings" test -z "$(grep ' compose ' "$FAKE/calls" | grep -v "compose version" | grep -vF -- "compose -p matura-prod --env-file $env -f $repo/deploy/compose/compose.prod.yaml")"
 is "completes the databases before it starts the rest" before 'exec -T postgres bash /docker-entrypoint-initdb.d' 'up -d --no-build$'
+fresh; run init "${names[@]}" --tls internal
+printf '#!/bin/sh\nrm "$0"\necho "Conflict. The container name is already in use" >&2\nexit 1\n' >"$FAKE/hook.postgres"; chmod +x "$FAKE/hook.postgres"
+run up; if [ $status = 0 ]; then pass "up waits for a container that Docker is still making"; else fail "up waits for a container that Docker is still making" "$out"; fi
 is "no secret is on a command line" shows_no_secret "$FAKE/calls"
 is "nor in the log" shows_no_secret "$work/matura/log/up.log"
 : >"$FAKE/calls"; works "up again" up; is "builds nothing" not_called ' build'

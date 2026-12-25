@@ -366,7 +366,8 @@ check_files() { # the containers read these as other users
 }
 
 start_postgres() {
-  compose up -d --wait postgres || trouble "PostgreSQL did not start" postgres
+  # once more after a pause: Docker may still be making the container of a start that was interrupted a moment ago
+  compose up -d --wait postgres || { sleep 10; compose up -d --wait postgres; } || trouble "PostgreSQL did not start" postgres
   # completes a first start that was interrupted; changes nothing otherwise
   compose exec -T postgres bash /docker-entrypoint-initdb.d/init-db.prod.sh || trouble "the databases could not be prepared" postgres
 }
