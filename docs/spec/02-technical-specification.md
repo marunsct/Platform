@@ -2301,6 +2301,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
 | `MATURA_SECURITY_CONTACT` | optional address the trust page gives for security reports |
+| `MATURA_LANGUAGES` | what the sign-in pages, the invitation page and people's own pages in the portal are offered in: `en`, `ja` or both (default `en`), the first for a browser that asks for neither. Anything else refuses the start. Keycloak gets the same list from the realm update ([portal guide](../guide/portal.md#languages)) |
 | `MATURA_REGION` | optional: where this installation runs, in your words, such as `Tokyo (ap-northeast-1)`, for the trust page and the policy templates. At most 64 letters, digits, spaces and `-_.,()/`. A label: nothing is placed or refused by it |
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |

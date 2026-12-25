@@ -3,6 +3,7 @@
 // maturad's invitation accept page (internal/api/accept.html), run as the browser runs it.
 import { fireEvent, screen, waitFor } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ja from "../../../../internal/api/accept.ja.json";
 import page from "../../../../internal/api/accept.html?raw";
 
 const DEV_KEY = "matura.portal.dev"; // where the portal keeps the test user of development mode
@@ -21,7 +22,7 @@ function open(config: object, accept: { status: number; body: object } = { statu
   history.replaceState(null, "", "/invitations/accept?token=tok");
   document.body.innerHTML = page.slice(page.indexOf("<main>"), page.indexOf("<script"));
   const script = page.slice(page.indexOf(">", page.indexOf("<script")) + 1, page.indexOf("</script>"));
-  new Function(script.replace("{{.Config}}", JSON.stringify(config)))();
+  new Function(script.replace("{{.Config}}", JSON.stringify(config)).replace("{{.Texts}}", JSON.stringify({ ja })))();
   return sent;
 }
 
@@ -94,7 +95,7 @@ describe("the accept page after signing in", () => {
     history.replaceState(null, "", "/invitations/accept?code=c&state=s");
     document.body.innerHTML = page.slice(page.indexOf("<main>"), page.indexOf("<script"));
     const script = page.slice(page.indexOf(">", page.indexOf("<script")) + 1, page.indexOf("</script>"));
-    new Function(script.replace("{{.Config}}", JSON.stringify({ issuer: "http://id.test/realms/m", client_id: "c" })))();
+    new Function(script.replace("{{.Config}}", JSON.stringify({ issuer: "http://id.test/realms/m", client_id: "c" })).replace("{{.Texts}}", "{}"))();
   }
 
   it.each([
@@ -109,5 +110,41 @@ describe("the accept page after signing in", () => {
     expect(live.textContent).toContain(title);
     expect(live.contains(document.getElementById("message"))).toBe(true);
     expect(document.title).toContain(title);
+  });
+});
+
+describe("the accept page in Japanese", () => {
+  const both = { ...dev, languages: ["en", "ja"] };
+  const browser = (...languages: string[]) => vi.spyOn(navigator, "languages", "get").mockReturnValue(languages);
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("follows the browser, with the names in their places", async () => {
+    browser("fr", "ja-JP", "en");
+    document.title = "Accept invitation · Acme ID";
+    open(both);
+    await shown("Acmeに参加");
+    await shown("mia@acme.test宛てに招待が届いています。");
+    expect(document.documentElement.lang).toBe("ja");
+    expect(document.title).toBe("Acmeに参加 · Acme ID");
+    fireEvent.click(screen.getByRole("button", { name: "このテストユーザーとして参加" }));
+    await shown("参加しました");
+  });
+
+  it("follows the choice made in the portal before the browser", async () => {
+    browser("ja");
+    localStorage.setItem("matura.language", "en");
+    open(both);
+    await shown("Join Acme");
+    expect(document.documentElement.lang).toBe("en");
+  });
+
+  it("is in English where the installation offers nothing else", async () => {
+    browser("ja");
+    localStorage.setItem("matura.language", "ja");
+    open(dev);
+    await shown("Join Acme");
   });
 });

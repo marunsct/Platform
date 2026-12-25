@@ -43,6 +43,10 @@ maturad:
   # Where this installation runs, in your words, such as "Tokyo (ap-northeast-1)", for the trust page and the policy
   # templates (MATURA_REGION). At most 64 letters, digits, spaces and -_.,()/. A label: nothing is placed by it.
   region: ""
+  # What the sign-in pages and people's own pages are offered in: en and ja, the first for a browser that asks for
+  # neither, such as [en, ja] (MATURA_LANGUAGES; docs/guide/portal.md, "Languages"). Empty: English only. The realm
+  # update gives them to Keycloak.
+  languages: []
   # Organisations' owners and admins may make sign-up links (MATURA_SELF_SIGNUP); false turns them off everywhere.
   selfSignup: true
   # People whose only memberships came from sign-up links may create organisations (MATURA_SIGNUP_MEMBERS_CREATE_TENANTS).

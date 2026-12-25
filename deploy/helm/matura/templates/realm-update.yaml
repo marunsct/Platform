@@ -96,6 +96,9 @@ spec:
             - {{ printf "--realm=%s" $realm | quote }}
             - "--realm-file=/realm/matura-realm.json"
             - {{ printf "--role=%s" .Values.maturad.operatorRole | quote }}
+            {{- with .Values.maturad.languages }}
+            - {{ printf "--languages=%s" (join "," .) | quote }}
+            {{- end }}
             - --apply
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           env:

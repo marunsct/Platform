@@ -130,6 +130,9 @@ only "R14 maturad gets the trusted proxies" maturad.yaml has 'MATURA_TRUSTED_PRO
 only "R14 so does Keycloak" keycloak.yaml has 'KC_PROXY_TRUSTED_ADDRESSES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
 only "E6 maturad gets the region" maturad.yaml has 'MATURA_REGION, value: "Tokyo \(ap-northeast-1\)"' --set 'maturad.region=Tokyo (ap-northeast-1)'
 lacks "E6 no region unless one is given" 'MATURA_REGION'
+only "E10 maturad gets the languages" maturad.yaml has 'MATURA_LANGUAGES, value: "en,ja"' --set 'maturad.languages={en,ja}'
+only "E10 so does the realm update" realm-update.yaml has '"--languages=en,ja"' --set 'maturad.languages={en,ja}'
+lacks "E10 English only unless asked for" 'MATURA_LANGUAGES|--languages'
 lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
 
 # R15: Keycloak and OpenFGA are held to maturad's standard; metrics and plain HTTP are not open to all
@@ -756,6 +759,8 @@ check "S11 placeholders use the form Keycloak resolves (\${VAR}, not \${env.VAR}
 
 check "U2 a realm update that stops anywhere in the operators' condition is finished by the next" \
   python3 -I deploy/test_realm_swap.py keycloak/update_realm.py
+check "E10 the realm update offers the languages asked for and takes none away" \
+  python3 -I deploy/test_realm_languages.py keycloak/update_realm.py
 check "S13 no localhost in the production realm but the redirect of matura login" python3 -I -c "
 import json; r=json.load(open('$realm')); c={x['clientId']:x for x in r['clients']}
 assert c['matura-cli'].pop('redirectUris')==['http://127.0.0.1/*']
@@ -974,6 +979,8 @@ assert p==s['maturad']['environment']['MATURA_TRUSTED_PROXIES']==s['keycloak']['
 assert i.ip_address(p) in i.ip_network(c['subnet']) and i.ip_address(p) not in i.ip_network(c['ip_range']), c"
 prod "E6 the region reaches maturad, and is empty unless given" "
 assert s['maturad']['environment']['MATURA_REGION']=='', s['maturad']['environment']"
+prod "E10 maturad and the realm update get the same languages, English unless given" "
+assert s['maturad']['environment']['MATURA_LANGUAGES']=='en' and '--languages \"en\"' in ' '.join(s['keycloak-realm-update']['command']), s['keycloak-realm-update']"
 prod "O1 its own images are never looked for in a registry" "
 assert all(s[n]['pull_policy']=='never' for n in ('maturad','migrate','keycloak'))"
 prod "O1 everything carries the installation's mark" "

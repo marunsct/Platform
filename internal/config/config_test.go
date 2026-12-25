@@ -95,6 +95,25 @@ func TestRegionSetting(t *testing.T) {
 	}
 }
 
+func TestLanguagesSetting(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for given, want := range map[string][]string{"": nil, "en": nil, " , ": nil, "en,ja": {"en", "ja"},
+		" ja , en ": {"ja", "en"}, "ja": {"ja"}, "ja,ja,en": {"ja", "en"}} {
+		t.Setenv("MATURA_LANGUAGES", given)
+		if c, err := FromEnv(); err != nil || !slices.Equal(c.Languages, want) || (want == nil) != (c.Languages == nil) {
+			t.Errorf("%q: %v %v", given, c.Languages, err)
+		}
+	}
+	for _, refused := range []string{"fr", "en,de", "ja-JP", "EN", "en ja"} {
+		t.Setenv("MATURA_LANGUAGES", refused)
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_LANGUAGES may hold en and ja") {
+			t.Errorf("%q: %v", refused, err)
+		}
+	}
+}
+
 func TestMetricsAddrCanBeTurnedOff(t *testing.T) {
 	t.Setenv("MATURA_METRICS_ADDR", "")
 	if got := metricsAddr(); got != "" {

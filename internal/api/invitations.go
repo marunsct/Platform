@@ -26,10 +26,11 @@ type Invitations struct {
 	// AcceptURL is the page an invitation link opens; the token is added as ?token=. Default: maturad's own page,
 	// <PublicURL>/invitations/accept.
 	AcceptURL string
-	PublicURL string // where people reach maturad, for the default AcceptURL
-	Issuer    string // Keycloak realm URL the accept page signs in with
-	ClientID  string // public client the accept page uses (PKCE)
-	Product   string // name shown in emails; default "Matura"
+	PublicURL string   // where people reach maturad, for the default AcceptURL
+	Issuer    string   // Keycloak realm URL the accept page signs in with
+	ClientID  string   // public client the accept page uses (PKCE)
+	Product   string   // name shown in emails; default "Matura"
+	Languages []string // what the accept page is offered in, the default first; nil: English only
 }
 
 // SetInvitations configures invitation links and the accept page.
@@ -309,15 +310,19 @@ func (s *Server) acceptPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, dev := s.auth.(DevAuthenticator) // the same value that decides what the API believes
-	cfg, _ := json.Marshal(map[string]any{"issuer": s.invites.Issuer, "client_id": s.invites.ClientID,
-		"product": s.invites.Product, "dev": dev, "social": s.socialProviders()})
+	config := map[string]any{"issuer": s.invites.Issuer, "client_id": s.invites.ClientID,
+		"product": s.invites.Product, "dev": dev, "social": s.socialProviders()}
+	if len(s.invites.Languages) > 0 {
+		config["languages"] = s.invites.Languages
+	}
+	cfg, _ := json.Marshal(config)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer") // the URL carries the token
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; "+
 		"connect-src 'self' "+originOf(s.invites.Issuer)+"; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	_ = acceptPage.Execute(w, map[string]any{"Config": template.JS(cfg), "Product": s.invites.Product,
-		"Nonce": nonce})
+		"Texts": textsFor(s.invites.Languages), "Nonce": nonce})
 }
 
 func originOf(raw string) string {

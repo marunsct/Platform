@@ -52,6 +52,7 @@
         "portalClientID": {"type": ["string", "null"]},
         "operatorSecondFactor": {"type": ["string", "null"]},
         "region": {"type": ["string", "null"], "maxLength": 64},
+        "languages": {"type": ["array", "null"], "items": {"enum": ["en", "ja"]}, "uniqueItems": true},
         "selfSignup": {"type": ["boolean", "null"]},
         "signupMembersCreateTenants": {"type": ["boolean", "null"]},
         "externalPortals": {"type": ["boolean", "null"]},

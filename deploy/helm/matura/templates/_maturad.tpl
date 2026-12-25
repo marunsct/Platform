@@ -35,6 +35,9 @@ environment and mounts, and the pod's volumes and placement. Indented for where 
             {{- with .Values.maturad.region }}
             - { name: MATURA_REGION, value: {{ . | quote }} }
             {{- end }}
+            {{- with .Values.maturad.languages }}
+            - { name: MATURA_LANGUAGES, value: {{ join "," . | quote }} }
+            {{- end }}
             - { name: MATURA_SELF_SIGNUP, value: {{ ternary "on" "off" .Values.maturad.selfSignup | quote }} }
             - { name: MATURA_SIGNUP_MEMBERS_CREATE_TENANTS, value: {{ ternary "on" "off" .Values.maturad.signupMembersCreateTenants | quote }} }
             - { name: MATURA_EXTERNAL_PORTALS, value: {{ ternary "on" "off" .Values.maturad.externalPortals | quote }} }

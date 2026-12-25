@@ -35,6 +35,9 @@ What it does:
            endpoint unless you made one that does.
   login    adds the client "matura-cli", which `matura login` signs operators in with, exactly as the realm file has it.
            A client of that name that exists is never changed: when it differs from the file, the script says in what.
+  languages  with --languages en,ja (MATURA_LANGUAGES of maturad): turns the realm's languages on and adds the missing
+           ones to those it supports, so that the sign-in pages are shown in them. The first becomes the default only
+           when languages were off before. None is ever taken away, and with "en" alone nothing is changed.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -66,6 +69,7 @@ HOME = "/portal/account"
 ADDED_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
                 "REMOVE_FEDERATED_IDENTITY_ERROR", "CODE_TO_TOKEN_ERROR"]
 LISTENER = "matura-events"
+LANGUAGES = ("en", "ja")  # those the sign-in theme has texts for
 CLI = "admin-cli"
 LOGIN = "matura-cli"
 # what decides who can sign in through a client and what its tokens are good for
@@ -263,6 +267,30 @@ def listeners_offered(kc, url):
     return set((info.get("providers", {}).get("eventsListener", {}).get("providers") or {}).keys())
 
 
+def languages(text):
+    """The languages asked for, in order, each once; none when it is English alone, which needs no setting."""
+    out = list(dict.fromkeys(part.strip() for part in text.split(",") if part.strip()))
+    unknown = [lang for lang in out if lang not in LANGUAGES]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"may hold {' and '.join(LANGUAGES)}, not {', '.join(unknown)}")
+    return [] if out == ["en"] else out
+
+
+def language_settings(realm, wanted):
+    """What the realm's settings must become for the languages wanted; {} when they are offered already."""
+    if not wanted:
+        return {}
+    on = bool(realm.get("internationalizationEnabled"))
+    offered = realm.get("supportedLocales") or []
+    if on and not set(wanted) - set(offered):
+        return {}
+    out = {"internationalizationEnabled": True,
+           "supportedLocales": offered + [lang for lang in wanted if lang not in offered]}
+    if not on or not realm.get("defaultLocale"):
+        out["defaultLocale"] = wanted[0]
+    return out
+
+
 def operator_condition(kc, role):
     """The state of R2: 'current', 'stock' (with the stock execution and its config), 'half' (a run that stopped after
     it had removed the stock condition), 'other' or 'absent'."""
@@ -339,6 +367,8 @@ def main():
     p.add_argument("--realm-file", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "realm",
                                                         "matura-realm.json"))
     p.add_argument("--apply", action="store_true", help="make the changes (default: only say what is missing)")
+    p.add_argument("--languages", type=languages, default=[], metavar="en,ja",
+                   help="what the sign-in pages are offered in, the default first (MATURA_LANGUAGES; default: en)")
     args = p.parse_args()
 
     flows, configs = realm_flows(args.realm_file)
@@ -402,6 +432,10 @@ def main():
             plan.note(f'the client "{LOGIN}" is not as the realm file has it ({", ".join(different)}): left as it is. '
                       "Delete it and run this again, or `matura login` may not work")
 
+    speak = language_settings(kc.call("GET", ""), args.languages)
+    if speak:
+        plan.todo(f"the sign-in pages are offered in {', '.join(speak['supportedLocales'])}")
+
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
         return 0
@@ -455,6 +489,10 @@ def main():
     if login:
         kc.call("POST", "/clients", login_wanted)
         print(f'done: the client "{LOGIN}"', flush=True)
+    if speak:
+        # read again just before writing
+        kc.call("PUT", "", {"realm": args.realm, **language_settings(kc.call("GET", ""), args.languages)})
+        print("done: the languages of the sign-in pages", flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

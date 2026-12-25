@@ -39,6 +39,8 @@ type Config struct {
 	Product  string `json:"product"`   // name shown in the portal
 	// Mail says whether maturad sends mail itself; without it, invitation links are passed on by hand.
 	Mail bool `json:"mail"`
+	// Languages are those the portal offers, its default first; nil: English only.
+	Languages []string `json:"languages,omitempty"`
 	// Social gives the social sign-in providers that are on (google, github), given as "social"; nil: none.
 	Social func() []string `json:"-"`
 }

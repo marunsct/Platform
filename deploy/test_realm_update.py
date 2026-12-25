@@ -11,7 +11,7 @@ them) and home address with the fresh realm's. The old realm is first given the 
 (the realm file beside the script, without the linking events and CODE_TO_TOKEN_ERROR) and Keycloak's own event
 listener only; afterwards it must keep the realm file's list and listeners, Matura's "matura-events" among them, and
 its client admin-cli must take no passwords and its client matura-cli (of `matura login`) must be a fresh import's.
-Exit status 0 when all of that holds.
+With --languages it must offer them, and keep what was set by hand. Exit status 0 when all of that holds.
 """
 import json
 import os
@@ -184,6 +184,24 @@ check(a == b and a["publicClient"] and a["standardFlowEnabled"] and a["redirectU
       and not (a["implicitFlowEnabled"] or a["directAccessGrantsEnabled"] or a["serviceAccountsEnabled"])
       and a["pkce"] == "S256" and not a["optionalClientScopes"] and a["audience"] == ["matura-api"],
       f"the client of matura login is a fresh import's, for the code flow with PKCE only: {a} {b}")
+
+# languages: off until asked for, then added to what is there; what somebody set by hand stays
+def speaks(realm):
+    r = get(realm, "")
+    return bool(r.get("internationalizationEnabled")), sorted(r.get("supportedLocales") or []), r.get("defaultLocale")
+
+
+code, out = run("--apply", "--languages", "en")
+check(code == 0 and "up to date" in out and not speaks(old)[0], f"with English alone the realm's languages stay off: {speaks(old)}")
+code, out = run("--apply", "--languages", "en,ja")
+check(code == 0 and out.count("done:") == 1 and speaks(old) == (True, ["en", "ja"], "en"),
+      f"--languages en,ja turns them on (exit {code}): {speaks(old)}")
+put(old, {"realm": old, "supportedLocales": ["de", "en"], "defaultLocale": "de"})
+code, out = run("--apply", "--languages", "ja,en")
+check(code == 0 and speaks(old) == (True, ["de", "en", "ja"], "de"),
+      f"a list and a default set by hand are kept: {speaks(old)}")
+code, out = run("--languages", "ja,en")
+check(code == 0 and "up to date" in out, f"and then there is nothing to do (exit {code}): {out.strip()[-200:]}")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
 sys.exit(1 if failed else 0)
