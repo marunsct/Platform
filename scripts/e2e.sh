@@ -97,15 +97,15 @@ cleanup() {
   fi
   if [ -n "$stack" ]; then
     if [ $status -ne 0 ]; then
-      mkdir -p e2e/test-results
-      compose "${profiles[@]}" logs --no-color >e2e/test-results/compose.log 2>&1 || true
       if [ "$what" = examples ]; then
-        for service in example-fastapi example-go example-mcp example-nextjs example-express maturad keycloak; do
+        for service in example-fastapi example-go example-mcp example-nextjs example-express; do
           printf '\n--- the end of the log of %s\n' "$service"
           compose logs --no-color --no-log-prefix --tail 60 "$service" 2>&1 || true
         done
         compose ps -a || true
       fi
+      mkdir -p e2e/test-results
+      compose "${profiles[@]}" logs --no-color >e2e/test-results/compose.log 2>&1 || true
       echo "the stack's logs are in e2e/test-results/compose.log" >&2
     fi
     if [ -n "${E2E_KEEP:-}" ]; then
