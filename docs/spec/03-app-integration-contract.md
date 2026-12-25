@@ -711,6 +711,7 @@ that makes those calls too.
 | Stack | Provided |
 |---|---|
 | Python, TypeScript, Go | official SDKs. Ready integrations: FastAPI and Celery (Python); Express, Next.js and any handler of fetch's `Request` (TypeScript); `net/http` (Go). In another framework of these languages (Django, Flask, Fastify) call the verifier yourself |
+| Signing people in: the sign-in kit (§13) | **planned** in the three SDKs. Its behaviour, its test vectors (`docs/contract/signin-vectors.json`) and its checker (`matura-conformance signin`) are here, so any other language can have the same |
 | Java (Spring), .NET (ASP.NET Core) | **planned**: SDKs; until then the recipes above plus generated API clients |
 | Anything else (PHP, Ruby, Rust, Elixir, low-code) | recipes, OpenAPI-generated clients, contract SQL, test vectors; later the gateway (**planned**) |
 | Databases other than Postgres | contract tables for MySQL/MariaDB, SQL Server and SQLite (TS7e); no RLS there, so the app filters by `tenant_id` or uses schema or database mode |
@@ -829,3 +830,163 @@ come only in a new major version of the API under its own prefix (`/v2`), served
 operation or field is removed it is deprecated: marked `deprecated: true` in `api/openapi.yaml`, named in the
 CHANGELOG, and answered with a `Deprecation` header (RFC 9745) and, once the date is set, a `Sunset` header (RFC 8594)
 at least six months ahead.
+
+## 13. The sign-in kit
+
+What a web app's backend does to sign people in, the same in every language. The backend holds the tokens; the browser
+holds a cookie it cannot read. Numbers, names and codes here are normative (`matura.signin.v1`). The exact values are in
+`docs/contract/signin-vectors.json`, which every implementation's tests read; `matura-conformance signin`
+([guide](../guide/conformance.md#the-sign-in-kit)) proves a running app.
+
+### 13.1 Settings
+
+| Option | Environment | Meaning |
+|---|---|---|
+| `issuer` | `MATURA_ISSUER` | the realm's address, as in tokens; a trailing `/` is dropped |
+| `internal_issuer` | `MATURA_ISSUER_INTERNAL` | optional: where the backend reaches that realm |
+| `client_id` | `MATURA_CLIENT_ID`, else `MATURA_AUDIENCE` | the app's client |
+| `client_secret` | `MATURA_CLIENT_SECRET` | empty for a public client |
+| `app_url` | `MATURA_APP_URL` | the app's own origin, as the browser sees it |
+| `session_secret` | `MATURA_SESSION_SECRET` | base64 or base64url of 32 bytes or more; several separated by commas: the first seals, all open |
+| `matura_url` | `MATURA_URL` | optional: where the backend reaches maturad, for the list of organisations |
+| `portal_url` | `MATURA_PORTAL_URL` | the portal's address for the browser; default `<matura_url>/portal/`. Set it when `matura_url` is an internal address |
+| `prefix`, `after_sign_in`, `after_sign_out` | | `/auth`, `/`, `/` |
+| `sign_out` | | `everywhere` (default) or `app` (§13.6) |
+| `store`, `error_page` | | optional: a session store (§13.3); a function from error code to a response |
+| `revocations`, `role_permissions` | | optional: handed to the SDK's verifier (§2.2, `perms_ref`) |
+
+The kit refuses to start without `issuer`, `client_id`, `app_url` or `session_secret`, with a secret that is shorter or not
+base64, with an `app_url` that is more than an origin, and when `issuer` or `app_url` is `http://` on a host other than
+`localhost`, `*.localhost`, `127.0.0.1` and `[::1]`.
+
+It reads discovery at first use, not at start, and keeps it once it has succeeded; its `issuer` must equal the setting. With
+`internal_issuer`, discovery is read there; an address found that starts with either of the two and a `/` gets
+the internal one for the backend's calls (token, keys, revocation, logout) and the public one for the browser. Calls to the
+realm take 10 seconds at most and send `client_id` and, if there is one, `client_secret` as form fields.
+
+In the manifest: `auth.redirect_uris` has `<app_url>/auth/callback`, `auth.post_logout_redirect_uris` has
+`<app_url><after_sign_out>`, `auth.backchannel_logout_uri` is `<app_url>/auth/backchannel-logout` with a store, and
+`launch.url` is best `<app_url>/auth/sign-in` (§2.4).
+
+### 13.2 Routes, under `prefix`
+
+| Route | Does |
+|---|---|
+| `GET /sign-in` | Starts an authorisation request (§13.5). Query: `return_to`, `organisation` (→ `matura_tenant`), `step_up=1` (→ `acr_values=2`) |
+| `GET /callback` | Finishes it: starts the session, 303 to `return_to` |
+| `POST /sign-out` | §13.6 |
+| `POST /switch` | Fields `organisation`, `return_to`. A value with `@`: 303 to `/sign-in` with it. Otherwise a refresh with `matura_tenant` (§13.4), then 303 to `return_to` |
+| `GET /me` | `{"user": {"id", "email", "name"}, "organisation": {"id", "slug"}, "organisation_roles": […], "roles": […], "permissions": […], "step_up": bool, "portal_url": …}`, never a token. `portal_url` is null when not known. A token with `perms_ref` gives `"permissions_ref": true` in place of `permissions`. With `permission=<name>`, up to 20 times, also `"allowed": {"<name>": bool}`; more: 400 `too_many_permissions` |
+| `GET /organisations` | `{"organisations": [{"id", "slug", "name", "selectable", "reason", "requires_mfa", "current"}]}` from `GET /v1/me/tenants`; 404 without `matura_url` |
+| `POST /backchannel-logout` | With a store: verifies `logout_token` (§2, `sid`; without one it is refused) and deletes the sessions of that `sid`: 200, or 400. Without a store: 404. The cross-site rule does not apply: Keycloak calls it |
+
+`organisation` matches `[a-z0-9-]{1,63}` (an address name or id), or is `@choose` or `@last`; anything else is answered as
+`not_a_member`. `return_to` is accepted when it is a path of this app: 1 to 2,000 characters, all printable ASCII without
+space, the first `/`, the second neither `/` nor `\`. Otherwise it is `after_sign_in`. Every address the kit takes from a
+request and redirects to passes this rule, that of a protected page included.
+
+**Requests that change something** (`POST /sign-out`, `POST /switch`, and on protected routes every method but `GET`, `HEAD`
+and `OPTIONS`) are refused with 403 `cross_site` before anything else unless `Origin` equals `app_url`'s origin, or `Origin`
+is absent or `null` and `Sec-Fetch-Site` is `same-origin`. A link to `/sign-in?organisation=…` may come from anywhere, as a
+portal tile does: it can bring a person into another organisation they belong to, so show the current one on the page.
+
+**Pages and JSON.** A *navigation* is a `GET` whose `Accept` names `text/html` and whose `Sec-Fetch-Mode`, if sent, is
+`navigate`. `/sign-in`, `/callback`, navigations, and posts to `/switch` and `/sign-out` with those two headers get
+redirects and pages; other requests get JSON: a refusal is `{"error": "<code>"}` with the same status, plus `sign_in_url`
+where signing in helps; a finished `/switch` is 200 `{"organisation": {"id", "slug"}}`; a finished `/sign-out`, or `/switch`
+with `@`, is 200 `{"redirect": "<address to open>"}`. Redirects are 303, inside the app as a path.
+
+**Error page.** Codes, statuses and texts are in the vectors (`errors`). It is plain HTML with the text, the links "Choose
+another organisation" (`/sign-in?organisation=@choose`) and "Sign in again", and for `no_organisation` the portal. It shows
+nothing that came with the request, and may be framed by nobody. Every refusal, page or JSON, has the header
+`Matura-Error: <code>`. Answers under `prefix`, and every answer on which the kit sets a cookie, are `Cache-Control: no-store`.
+
+### 13.3 The session
+
+Contents, as compact JSON: `v` 1, `id` (16 random bytes), `iat` start, `end` start + 12 hours, `at` access token, `exp` its
+expiry, `rt` refresh token, `rexp` its expiry (now + `refresh_expires_in`; 0 when that is absent or 0), `sid` (the token's,
+or empty). Times are Unix seconds; random values are base64url without padding, as is all base64 below. A session is over
+at `end`, whatever the cookie's age, and when both tokens have expired. Every sign-in makes a new `id` and deletes the
+stored session the browser had.
+
+- **Cookies.** On https `__Host-matura`, `__Host-matura_signin` (pending sign-ins) and `__Host-matura_retry`, with `Secure`;
+  on http `matura_<port>`, `matura_signin_<port>` and `matura_retry_<port>`, because apps on one localhost share cookies. All
+  `HttpOnly; SameSite=Lax; Path=/`; the session's `Max-Age` runs to `end`.
+- **Sealing.** `v1.<key id>.<base64url(nonce ‖ ciphertext ‖ tag)>`: AES-256-GCM, a random 12-byte nonce, the cookie's name
+  without part number as associated data. Key: HKDF-SHA-256 of the secret, no salt, info `matura-session-v1` (pending
+  sign-ins: `matura-signin-v1`), 32 bytes. Key id: the first 8 hex digits of the key's SHA-256. JSON is written without
+  escapes it does not need.
+- **Size.** Over 3,800 characters the value is cut into `<name>.0`, `.1`, `.2`; an answer that sets the session clears the
+  names it does not use and the request had. Over three parts: `session_too_large`, and no session. Session cookies of more
+  than 12,000 characters together are not read. (A proxy in front must accept a `Cookie` header of that size.)
+- **Rotating the secret.** Any listed secret opens; every answer that changes the session seals with the first.
+- **What does not open** (unknown key, changed, cut, over) is signed out and cleared, with the same answer as no cookie.
+- **Store.** The cookie is `v1.s.<id>.<32 random bytes>` and stays the same until the next sign-in; the store holds the
+  contents plus `h`, the hex SHA-256 of the last part as text, compared in constant time, sealed as above with associated
+  data `matura-store:<id>`. Interface: `get(id)`, `set(id, sid, contents, ttl)`, `delete(id)`, `delete_by_sid(sid)`,
+  `lock(id)`, a short exclusive lock. The kit has one in memory, for tests and a single process.
+
+Without a store nothing can end a copied cookie before its access token does, at most 5 minutes after the sign-out.
+
+### 13.4 Protecting routes, and refreshing
+
+`require(permission?, step_up?, bearer?)`, in this order:
+
+1. With `bearer`, and an `Authorization: Bearer` header: the SDK's verifier decides (401 `invalid_token`), the cookie is not
+   looked at, no redirect is given and the cross-site rule does not apply. A token without `tid`: 403 `no_organisation`.
+2. The cross-site rule.
+3. The session. None: a navigation goes to `/sign-in?return_to=<path and query>`; else 401 `signed_out`.
+4. A refresh when it is due (below); then the SDK's verifier reads the access token, on every request, which also applies
+   revocations. A token it refuses is refreshed once; refused again: signed out. Keys or permissions not available: 503.
+5. A missing permission: 403 `forbidden`, in JSON with `permission`. `perms_ref` without `role_permissions`: 500
+   `permissions_not_expanded`, here and for `allowed`.
+6. `step_up` and the token has no second factor (the SDKs' `mfa`): a navigation goes to
+   `/sign-in?step_up=1&organisation=<tid>&return_to=…`; else 401 `step_up_required`.
+
+The handler gets the principal, the access token and its expiry. `/me` and `/organisations` do steps 3 and 4.
+
+**Refresh** when the access token has less than 30 seconds left, with `matura_tenant=<its tid>`. The new token must verify,
+for the same `sub` and the organisation asked for (its `tid` or `tenant`), else the session ends. A refresh token is used
+once, so one session is never refreshed twice at a time:
+
+- in a process a lock per session `id` covers refresh, switch and sign-out. Without a store, each result is kept for 15
+  seconds under the SHA-256 of the refresh token it used (at most 1,000), and a request with the old cookie gets the new
+  session from there; after a sign-out it finds "signed out". If that session is for another organisation than the
+  request's cookie, the outcome is `spent`: nothing runs in an organisation its sender did not see;
+- with a store, `lock(id)`, then read the record again before refreshing;
+- several processes without a store need sticky sessions.
+
+| Outcome (`token_errors` in the vectors) | Refresh | `/switch` |
+|---|---|---|
+| `spent` (`invalid_grant`) without a store | another request may have been first, so the cookies stay: a navigation gets one 303 to the same address and the retry cookie (5 seconds); with that cookie already there it is signed out and cleared. Else 401 `signed_out` | `/sign-in?organisation=<asked>` |
+| `spent` with a store | signed out | the same |
+| `session_expired` | signed out; a navigation goes to `/sign-in?organisation=<tid>&return_to=…` | the same, `<asked>` |
+| `mfa_required` | as step 6 | as step 6, with `organisation=<asked>` |
+| `not_a_member`, `app_not_enabled`, `tenant_suspended`, `tenant_pending_deletion`, `access_denied` | that error; the session stays | that error; the session stays in the old organisation |
+| `unavailable` | the old access token serves while it has not expired; else 503 with `Retry-After: 5`; the session stays | 503; the session stays |
+
+### 13.5 Starting and finishing a sign-in
+
+- `/sign-in` makes a state (32 random bytes) and a PKCE verifier (48), and seals them with what was asked into the pending
+  cookie (10 minutes): `{"v": 1, "p": [{"s": state, "c": verifier, "r": return_to, "o": organisation, "u": step_up, "n":
+  attempt, "t": time}]}`, the newest last. It drops those older than 600 seconds, then the oldest beyond three, then the
+  oldest until the sealed value has 3,800 characters or fewer.
+- The request has `response_type=code`, `client_id`, `redirect_uri`, `scope=openid`, `state`, `code_challenge`,
+  `code_challenge_method=S256` and what applies of `matura_tenant` and `acr_values=2`.
+- `/callback`: `state` must be a pending one (constant time), which is removed whatever follows; else `state`. An `iss` in the
+  answer must equal `issuer`, and must be there when discovery says `authorization_response_iss_parameter_supported`
+  (RFC 9207); else `state`. Then `error`, else the code is exchanged. `mfa_required` and `session_expired` start one more
+  request at once (`n` 1, the same `return_to`, the organisation asked for unless `@choose`, `step_up` added for the first).
+- The answer must have a refresh token and an access token that verifies for `client_id`, else `sign_in_failed`; a token
+  without `tid` is `no_organisation`; one without a second factor after `step_up` is `step_up_failed`, so that nothing goes
+  round in circles. The ID token is not used. A refused sign-in leaves an earlier session as it was.
+
+### 13.6 Signing out
+
+`everywhere`: `POST` to the realm's `end_session_endpoint` with the client's fields and `refresh_token`, which ends the
+person's Keycloak session, then clear the cookies and go to `after_sign_out`. If that is not answered 2xx, clear them and
+send the browser to the same address with `client_id` and `post_logout_redirect_uri=<app_url><after_sign_out>`. `app`:
+`POST` the refresh token to `revocation_endpoint` and clear the cookies; the portal and other apps stay signed in. Without
+a session: clear and go to `after_sign_out`. A sign-out never refreshes; it ends the newest session known for the cookie.
+
+Never logged: tokens, codes, states, cookies. A session shown as text names the person and organisation only.
