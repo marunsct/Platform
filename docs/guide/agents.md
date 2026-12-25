@@ -201,6 +201,41 @@ The record lands in the tenant's audit log, with the person as actor and the EU 
 (Art. 12, 14 and 26). A tenant with agents keeps its audit log at least six months. Readiness reports whether
 every agent has an owner and whether oversight is recorded.
 
+**Ask a person first.** When an agent may prepare something but a person decides, such as sending a mail or paying, have
+the app ask before it acts. Which actions need this is for your app's code to say:
+
+```python
+await api.request_approval(p.tenant_id, id=run.id, person=p.user_id, agent=p.actor.sub,
+                           permission="report.send", summary="Send the weekly report to the board")
+if await api.approved(p.tenant_id, run.id):      # waits for the answer, and uses it
+    send(report)
+```
+
+TypeScript: `requestApproval` and `approved`; Go: `RequestApproval` and `Approved`. Without an SDK:
+
+| Call under `/v1/apps/{app}/tenants/{tid}` | Answer |
+|---|---|
+| `POST /approvals` `{id, person_id, agent_id, permission, summary, expires_in}` | 201 with `state`, `expires_at` and `url`, where the person answers. The same `id` again: 200, as it is now |
+| `GET /approvals/{id}` | `state`: `pending`, `approved`, `refused`, `expired` or `used` |
+| `POST /approvals/{id}:use` | 200 once: act now. Otherwise 409 `approval-not-usable` with `state` |
+
+- **Who answers:** only the person named, signed in to the portal; not an admin in their place, and never the agent. They
+  need the permission themselves, in the whole organisation (a role in one workspace is not enough), and so does the agent.
+- **What they see:** "Report bot (agent) wants to use **report.send** in AgentCanvas, in Acme", and below it "AgentCanvas
+  says:" with your `summary`: one line of 200 characters, never a link. They find it under **My account**, by a line on
+  the pages where they land, and by mail when a mail server is set (one a minute at most). Show them `url` in your app too.
+- **How long:** `expires_in` is 60 to 86,400 seconds, 600 by default, for the answer and its use together. People away from
+  the browser take longer than ten minutes.
+- **Act only on a 200 from `:use`**, right before the action. Seeing `approved` is not enough: two workers may both see it. `:use`
+  also checks again that the person and the agent still hold the permission, so switching the agent off stops it. Without
+  an SDK, send no `Idempotency-Key` with `:use`, or a new one for each action: a repeated key repeats the first answer.
+- **The event** `matura.approval.decided` tells your app at once; the SDK helpers otherwise ask every 2 seconds.
+- **Limits:** 12 requests a minute for each app and organisation, 24 at once; 20 waiting for one person in an organisation.
+
+The answer is an oversight record as above, written by Matura: `answered_in` is `matura` in its data, which an app's own
+record cannot have. **It proves that this person approved these words, not what your app then did.** Matura cannot stop an
+app that acts without asking, and there is no record then.
+
 **Your app's own actions.** Matura records what happens at Matura. What people and agents do inside your app appears in
 the organisation's audit log when your app writes it there:
 
@@ -237,9 +272,13 @@ answer is the same. Set `"outcome": "refused"` for what your app refused.
 
 ## 7. Not built yet
 
-- Per-tool scopes (consent narrows by permission, not by MCP tool).
+- Per-tool scopes: consent and approvals name permissions, not MCP tools. Give a tool that matters a permission of its own.
+- Approvals answered inside your app's own page.
 - Client ID Metadata Documents and dynamic registration for MCP clients outside the installation.
 - Agent grants issued by a customer's identity provider.
 - SCIM provisioning of agents.
 - OpenFGA relations.
-- Step-up authentication.
+
+A route that needs a second factor (`step_up` in the sign-in kits) answers a token without one 401 and
+`WWW-Authenticate: Bearer error="insufficient_user_authentication", acr_values="2"`
+([RFC 9470](https://www.rfc-editor.org/rfc/rfc9470)). An agent cannot give a second factor: ask for an approval (§6).

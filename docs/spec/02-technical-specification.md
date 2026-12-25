@@ -298,7 +298,7 @@ operator roles for people later.
 | Role collections | `GET/POST /v1/tenants/{tid}/role-collections`, `GET/PATCH/DELETE …/{id}`, `GET/POST …/{id}/assignments`, `:bulk`, `DELETE …/assignments/{aid}` (§6.1) |
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
-| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight` (§20) |
+| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
 | Keys | `GET /v1/tenants/{tid}/keys`, `POST …/keys:rotate`, `PUT/DELETE …/keys/provider`; operators: `GET /admin/v1/keys`, `POST /admin/v1/keys:rewrap` (§9) |
@@ -3472,6 +3472,17 @@ idempotent (`agent_oversight`, migration 0022). Each record is an audit event `a
 person as actor and `data.eu_ai_act` naming what it evidences: Art. 12 (logging), Art. 14(4)(d) for approvals,
 rejections and overrides, Art. 14(4)(e) for interventions and stops, and Art. 26(5) (monitoring). The kill switch
 (deactivation, §20.1) and consent (§20.5) are the other oversight measures.
+
+**Approvals** (`approval`, migration 0118): an app asks one person before an agent acts, with `POST
+/v1/apps/{app}/tenants/{tid}/approvals`; the person answers with `POST /v1/me/approvals/{id}:approve` or `:refuse`; the
+app goes on after `POST …/approvals/{id}:use`, which answers 200 once. The person (an active human member) and the agent
+(active, not expired) must both hold the permission organisation-wide when it is asked for, approved and used. Only the
+person named may answer, and not through an agent's or a delegated token; the organisation's IP allow-list applies. The
+answer, in one transaction, sets the state, writes an oversight record (`approval` or `rejection`, with `answered_in:
+"matura"`, under an id made then, so that no record of the app's own can take its place) and queues
+`matura.approval.decided` for that app. A request past `expires_at` is `expired` to every reader at once; the purger
+writes it hourly and deletes requests after 90 days. An erased person's requests are deleted with them; their answers
+stay in the audit log by id. Matura writes every sentence but the app's `summary`, which is shown behind "<App> says:".
 
 A tenant with agents keeps its audit log at least 183 days (Art. 26(6)): `PUT …/retention` below that answers 422,
 and the purge (`matura_audit_purge`) keeps 183 days whatever the setting. Readiness has three tenant controls,

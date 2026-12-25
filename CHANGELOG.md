@@ -1046,6 +1046,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **An agent may prepare, and a person approves.** An app asks one person before an agent acts, they answer under **My
+  account**, and the app goes on once; the answer is in the organisation's audit log. SDKs: `request_approval` and
+  `approved` ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)). Migration 0118 adds a
+  table and breaks nothing.
+- **Sign-in kits: a step-up route tells a program what its token lacks**, with the `WWW-Authenticate` challenge of RFC 9470
+  beside the same 401 and body.
 - **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
   app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
