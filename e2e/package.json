@@ -6,12 +6,15 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
+    "typecheck": "tsc -p .",
     "test": "playwright test"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.66.1",
+    "@types/node": "24.19.5",
     "axe-core": "4.14.1",
-    "oidc-client-ts": "3.5.0"
+    "oidc-client-ts": "3.5.0",
+    "typescript": "7.1.2"
   }
 }

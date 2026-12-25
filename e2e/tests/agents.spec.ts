@@ -14,9 +14,9 @@ for (const role of ["owner", "admin"] as Role[]) {
     await page.getByRole("button", { name: "New agent" }).first().click();
     await page.getByRole("dialog").getByLabel("Name").fill(name);
     // a role in the request itself, where an app is enabled
-    const role = page.getByRole("dialog").getByRole("combobox", { name: /^Role in / }).first();
-    await expect(role.locator("option").nth(1)).toBeAttached();
-    await role.selectOption({ index: 1 });
+    const inApp = page.getByRole("dialog").getByRole("combobox", { name: /^Role in / }).first();
+    await expect(inApp.locator("option").nth(1)).toBeAttached();
+    await inApp.selectOption({ index: 1 });
     await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     const credentials = page.getByRole("dialog").filter({ hasText: `Credentials for ${name}` });
     await expect(credentials).toBeVisible();
