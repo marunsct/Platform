@@ -10,12 +10,12 @@ import { save } from "../app/save";
 import { LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { setSingleKeys, useSingleKeys } from "../app/shortcuts";
 import { SignInMethods } from "../app/SignInMethods";
-import { WaitingApprovals } from "../app/WaitingApprovals";
 import { ApiError } from "../lib/api";
 import type { MyTenant, User } from "../lib/types";
 import { Avatar, Badge, Button, Card, ConfirmDialog, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, useToast, type Column } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
+const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 const Approvals = lazy(() => import("./account/Approvals").then((m) => ({ default: m.Approvals })));
 
 const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
@@ -173,7 +173,11 @@ export function AccountPage() {
   return (
     <>
       <PageHeader title="My account" description="Your profile as Matura knows it, and the organisations you belong to." />
-      {approval ? null : <WaitingApprovals slug={slug} />}
+      {approval ? null : (
+        <Suspense fallback={null}>
+          <WaitingApprovals slug={slug} />
+        </Suspense>
+      )}
       <div className="flex flex-col gap-8">
         {approval ? (
           <Suspense fallback={<LoadingRows rows={2} />}>

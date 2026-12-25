@@ -2,7 +2,7 @@
 // An organisation's portal, /o/<name>: the apps the member may open, with the organisation's branding
 // (docs/review/2026-11-30-portals-roles-linking.md §1.2, screen U1). It reads the Portal API, as an organisation's
 // own portal does.
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ExternalLink } from "lucide-react";
@@ -14,10 +14,11 @@ import { findOrganisation } from "../app/organisations";
 import { PendingDeletion } from "../app/PendingDeletion";
 import { useTenants } from "../app/queries";
 import { ErrorState, Forbidden } from "../app/states";
-import { WaitingApprovals } from "../app/WaitingApprovals";
 import { ApiError } from "../lib/api";
 import type { PortalApp } from "../lib/types";
 import { Badge, EmptyState, Input, PageHeader, Skeleton } from "../ui";
+
+const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 
 /** Above this many apps, the grid has a search. */
 const SEARCH_APPS_ABOVE = 8;
@@ -130,7 +131,9 @@ export function OrgPortalPage() {
   return (
     <>
       <PageHeader title="Your apps" description={info.data?.organisation.welcome || undefined} />
-      <WaitingApprovals slug={slug} />
+      <Suspense fallback={null}>
+        <WaitingApprovals slug={slug} />
+      </Suspense>
       {!apps.data || !info.data ? (
         <Tiles />
       ) : apps.data.length ? (
