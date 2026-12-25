@@ -3366,8 +3366,7 @@ The mapper sends maturad the client id and, on an agent's client, the audience t
 - the tenant is the agent's; the app is the one named (by client id, or by a URL in its manifest's
   `auth.resources`; when no app answers to the name by those, by the slug of an app the agent holds a role in), else
   the only app the agent holds grants in (otherwise `audience_required`); the app's client id is added to the token's
-  `aud`. Naming maturad's own audience (`MATURA_AUDIENCE`) gives a token with tenant claims
-  and no app roles;
+  `aud`. Naming maturad's own audience (`MATURA_AUDIENCE`) gives a token with tenant claims and no app roles;
 - **own token** (the user is the agent's service account; client credentials): `sub` = agent, `kind` = agent or
   service, `troles: ["member"]`, the agent's roles and permissions;
 - **delegated token** (the user is a person; standard token exchange, or any other grant on the agent's client):

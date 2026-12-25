@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, KeyRound, Plus, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
@@ -13,6 +13,8 @@ import type { Agent, AgentWithSecret } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FilterBar, FormDialog, Input, Select, StatusBadge, useToast } from "../ui";
 import { chosenGrants, RolesPart, TokenPart, type RoleChoice } from "./agents/Extras";
 import { usePageSearch } from "./usePageSearch";
+
+const ChangeRoles = lazy(() => import("./agents/ChangeRoles").then((m) => ({ default: m.ChangeRoles })));
 
 /** The credentials, shown once: closing the dialog forgets them. */
 function SecretDialog({ tid, agent, onClose }: { tid: string; agent: AgentWithSecret | null; onClose: () => void }) {
@@ -76,7 +78,7 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       open={open}
       onClose={onClose}
       title="New service account or agent"
-      description="It becomes a member of this organisation. Give it the roles it needs now; later ones are given through the API."
+      description="It becomes a member of this organisation. Give it the roles it needs now, or later with Change roles."
       submitLabel="Create"
       loading={create.isPending}
       error={error || undefined}
@@ -126,7 +128,9 @@ function AgentsContent() {
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [rotating, setRotating] = useState<Agent | null>(null);
+  const [changing, setChanging] = useState<string | null>(null);
   const agents = useQuery(queries.agents(ep, tid));
+  const roled = agents.data?.find((a) => a.id === changing);
   useCommand({ id: "agent.new", label: "New agent", run: () => setCreating(true), when: canManage });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.agents(tid) });
   const toggle = useMutation({
@@ -242,12 +246,13 @@ function AgentsContent() {
                   { id: "expires", header: "Expires", className: "text-fg-muted", cell: (a) => formatDate(a.expires_at) },
                   { id: "rotated", header: "Secret rotated", className: "text-fg-muted", cell: (a) => formatDate(a.secret_rotated_at) },
                 ]}
-                inlineActions={3}
+                inlineActions={4}
                 actions={!canManage ? undefined : (a) => {
-                  const changing = toggle.isPending && toggle.variables?.id === a.id;
+                  const toggling = toggle.isPending && toggle.variables?.id === a.id;
                   return [
+                    { label: "Change roles", onSelect: () => setChanging(a.id) },
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
-                    { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: changing, onSelect: () => toggle.mutate(a) },
+                    { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: toggling, onSelect: () => toggle.mutate(a) },
                     {
                       label: "Delete",
                       danger: true,
@@ -264,6 +269,11 @@ function AgentsContent() {
         }}
       </QueryView>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
+      {roled ? (
+        <Suspense fallback={null}>
+          <ChangeRoles key={roled.id} tid={tid} agent={roled} onClose={() => setChanging(null)} />
+        </Suspense>
+      ) : null}
       <SecretDialog tid={tid} agent={secret} onClose={() => setSecret(null)} />
       <ConfirmDialog
         open={rotating !== null}

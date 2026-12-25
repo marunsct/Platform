@@ -120,8 +120,7 @@ describe("the roles of a new agent", () => {
 });
 
 describe("the request that gets a token", () => {
-  // without matura_app maturad takes the one app the agent has roles in
-  const block = (named = "") => `curl -s ${TOKEN_URL} \\\n  -d grant_type=client_credentials \\\n  -d client_id=agent-3f9c \\\n  -d client_secret=${SECRET}${named && ` \\\n  -d matura_app=${named}`}`;
+  const block = (slug: string) => `curl -s ${TOKEN_URL} \\\n  -d grant_type=client_credentials \\\n  -d client_id=agent-3f9c \\\n  -d client_secret=${SECRET} \\\n  -d matura_app=${slug}`;
 
   it("is filled in with the new agent's values, and copied whole", async () => {
     const writeText = vi.fn(async () => {});
@@ -133,32 +132,24 @@ describe("the request that gets a token", () => {
       fireEvent.click(dialog.getByRole("button", { name: "Create" }));
       const shown = await credentials();
       const code = await shown.findByLabelText("Token request");
-      expect(code.textContent).toBe(block());
+      expect(code.textContent).toBe(block("canvas"));
       expect(shown.getByText(/It contains the secret\./)).toBeTruthy();
       expect(shown.getByText(/Authorization: Bearer/)).toBeTruthy();
       fireEvent.click(shown.getByRole("button", { name: "Copy the token request" }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith(block()));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(block("canvas")));
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
   });
 
-  it("names the app by its client id where that is known, and leaves nothing in it to the shell", async () => {
-    const { dialog } = await rotate([grant("notes", "reader")], { "GET /v1/apps": items({ ...app("notes", "Notes"), client_id: "https://notes.test/$(id)'&x" }) });
-    expect((await dialog.findByLabelText("Token request")).textContent).toBe(block("https%3A%2F%2Fnotes.test%2F%24%28id%29%27%26x"));
-    expect(dialog.queryByText(/unknown_audience/)).toBeNull();
-  });
-
   it("is there after the secret was rotated, for an app that is enabled here", async () => {
     const { dialog } = await rotate([grant("wiki", "reader"), grant("notes", "reader")]); // wiki is disabled
     expect((await dialog.findByLabelText("Token request")).textContent).toBe(block("notes"));
-    // people who are not operators are not told an app's client id, which need not be its slug
-    expect(dialog.getByText(/unknown_audience/)).toBeTruthy();
   });
 
   it("is not offered to an agent without a role", async () => {
     const { dialog } = await rotate([]);
-    expect(await dialog.findByText("It has no role yet, so a token would open nothing. Give it a role through the API, or delete it and create it again with one.")).toBeTruthy();
+    expect(await dialog.findByText("It has no role yet, so a token would open nothing. Give it one with Change roles.")).toBeTruthy();
     expect(dialog.queryByLabelText("Token request")).toBeNull();
   });
 
@@ -166,5 +157,144 @@ describe("the request that gets a token", () => {
     const { dialog } = await rotate([grant("wiki", "reader")]);
     expect(await dialog.findByText(/Its roles are in apps that are not enabled/)).toBeTruthy();
     expect(dialog.queryByLabelText("Token request")).toBeNull();
+  });
+});
+
+describe("changing an agent's roles", () => {
+  const FIRST = "GET /v1/tenants/t1/agents";
+  /** A maturad that keeps the agent's grants; fail refuses a call by its method and what it is about. */
+  function keeping(start: ReturnType<typeof grant>[], fail: Record<string, Reply> = {}, over: Routes = {}) {
+    let held = start;
+    const done: string[] = [];
+    const call = (key: string, then: () => Reply): Reply => (done.push(key), fail[key] ?? then());
+    const revokes = Object.fromEntries(start.map((g) => [`DELETE /v1/tenants/t1/grants/${g.id}`, () => call(`revoke ${g.app}:${g.role}`, () => ((held = held.filter((x) => x.id !== g.id)), { status: 204 }))]));
+    const made = renderPortal("/t/t1/agents", routes({
+      [FIRST]: () => items(agent(held)),
+      "GET /v1/tenants/t1/workspaces": items({ id: "w1", tenant_id: "t1", name: "Sales", status: "active", version: 1 }),
+      "POST /v1/tenants/t1/grants": (body) => {
+        const g = body as { app: string; user_id: string; role: string };
+        expect(g).toEqual({ app: g.app, user_id: "a1", role: g.role });
+        return call(`grant ${g.app}:${g.role}`, () => {
+          const row = grant(g.app, g.role, { id: `new-${g.app}` });
+          held = [...held, row];
+          return { status: 201, body: row };
+        });
+      },
+      ...revokes,
+      ...over,
+    }));
+    return { ...made, done, fail };
+  }
+  async function change() {
+    fireEvent.click(await screen.findByRole("button", { name: "Change roles" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Roles of Report bot" }));
+    await dialog.findByRole("option", { name: "keeper" });
+    await dialog.findByRole("option", { name: "everything" });
+    return { dialog, canvas: dialog.getByRole("combobox", { name: "Role in Canvas" }) as HTMLSelectElement, notes: dialog.getByRole("combobox", { name: "Role in Notes" }) as HTMLSelectElement };
+  }
+  const save = (dialog: ReturnType<typeof within>) => fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  const closed = () => waitFor(() => expect(screen.queryByRole("dialog", { name: "Roles of Report bot" })).toBeNull());
+
+  it("starts from what it holds, gives the new role before it takes the old one, and leaves the rest", async () => {
+    const { done } = keeping([grant("canvas", "runner")]);
+    const { dialog, canvas, notes } = await change();
+    expect([canvas.value, notes.value]).toEqual(["runner", ""]);
+    expect((dialog.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true); // nothing to save
+    choose(canvas, "keeper");
+    expect(dialog.getByText("holds every permission")).toBeTruthy();
+    choose(notes, "reader");
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["grant canvas:keeper", "revoke canvas:runner", "grant notes:reader"]);
+    expect(await screen.findByText("Roles of Report bot changed")).toBeTruthy();
+    expect(await screen.findByText("canvas: keeper")).toBeTruthy();
+    expect(screen.queryByText("canvas: runner")).toBeNull();
+  });
+
+  it("takes a role away with No role", async () => {
+    const { done } = keeping([grant("canvas", "runner")]);
+    const { dialog, canvas } = await change();
+    choose(canvas, "");
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["revoke canvas:runner"]);
+  });
+
+  it("shows several roles in one app as they are, and replaces them only when another is chosen", async () => {
+    const { done } = keeping([grant("canvas", "runner"), grant("canvas", "keeper", { id: "g-2" })]);
+    const { dialog, canvas, notes } = await change();
+    expect(canvas.selectedOptions[0]!.textContent).toBe("runner and keeper");
+    choose(notes, "reader");
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["grant notes:reader"]);
+    const again = await change();
+    choose(again.canvas, "keeper"); // one it holds already
+    save(again.dialog);
+    await closed();
+    expect(done.slice(1)).toEqual(["revoke canvas:runner"]);
+  });
+
+  it("shows roles in one workspace and in apps that are not enabled, and leaves them alone", async () => {
+    const { done } = keeping([grant("canvas", "runner", { workspace_id: "w1" }), grant("wiki", "reader")]);
+    const { dialog, canvas } = await change();
+    expect(canvas.value).toBe("");
+    expect(await dialog.findByText("Also runner in the workspace Sales. It stays as it is.")).toBeTruthy();
+    expect(dialog.getByText("It also holds reader in Wiki, which is not enabled here. That stays as it is.")).toBeTruthy();
+    choose(canvas, "keeper");
+    choose(canvas, "");
+    expect((dialog.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    choose(canvas, "runner"); // for the whole organisation, beside the one for the workspace
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["grant canvas:runner"]);
+  });
+
+  it("leaves an app alone that was not touched, though its role changed meanwhile", async () => {
+    let held = [grant("notes", "reader")];
+    const { done, qc } = keeping([grant("notes", "reader")], {}, { [FIRST]: () => items(agent(held)) });
+    const { dialog, canvas, notes } = await change();
+    choose(canvas, "runner");
+    held = [grant("notes", "everything", { id: "g-other" })]; // someone else changed it
+    await qc.invalidateQueries({ queryKey: ["tenant", "t1", "agents"] });
+    await waitFor(() => expect(notes.value).toBe("everything"));
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["grant canvas:runner"]);
+  });
+
+  it("says what was saved and what was not, and saves only the rest when asked again", async () => {
+    const { done, fail } = keeping([grant("canvas", "runner"), grant("notes", "reader")], {
+      "grant canvas:keeper": problem(403, "forbidden", "You cannot give the role keeper."),
+    });
+    const { dialog, canvas, notes } = await change();
+    choose(canvas, "keeper");
+    choose(notes, "everything");
+    save(dialog);
+    const alert = await dialog.findByRole("alert");
+    expect(alert.textContent).toContain("Not everything was saved");
+    expect(alert.textContent).toContain("Not saved: keeper in Canvas was not given: You cannot give the role keeper.");
+    expect(alert.textContent).toContain("Saved: everything in Notes given; reader in Notes taken away.");
+    // the old role is kept while the new one could not be given
+    expect(done).toEqual(["grant canvas:keeper", "grant notes:everything", "revoke notes:reader"]);
+    expect([canvas.value, notes.value]).toEqual(["keeper", "everything"]);
+    delete fail["grant canvas:keeper"];
+    save(dialog);
+    await closed();
+    expect(done.slice(3)).toEqual(["grant canvas:keeper", "revoke canvas:runner"]);
+  });
+
+  it("says that the old role is still held when only taking it away failed", async () => {
+    const { done, fail } = keeping([grant("canvas", "runner")], { "revoke canvas:runner": problem(503, "unavailable", "Try again later.") });
+    const { dialog, canvas } = await change();
+    choose(canvas, "keeper");
+    save(dialog);
+    const alert = await dialog.findByRole("alert");
+    expect(alert.textContent).toContain("runner in Canvas was not taken away: Try again later.");
+    expect(alert.textContent).toContain("Saved: keeper in Canvas given.");
+    delete fail["revoke canvas:runner"];
+    save(dialog);
+    await closed();
+    expect(done).toEqual(["grant canvas:keeper", "revoke canvas:runner", "revoke canvas:runner"]);
   });
 });

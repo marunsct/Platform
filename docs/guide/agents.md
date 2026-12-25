@@ -33,7 +33,8 @@ curl -X POST "$MATURA/v1/tenants/$TID/agents" -H "Authorization: Bearer $TOKEN" 
 - **The secret is shown once.** Store it in the agent's secret store. Matura does not keep a copy.
 - `owner_id` is the person responsible for the agent. The default is you.
 - After `expires_at`, no token is issued for the agent or on its behalf.
-- Add or remove roles later on the portal's **Agents** page (**Change roles**), or with `POST /v1/tenants/{tid}/grants` (`user_id` = the agent's `id`) and `DELETE …/grants/{id}`.
+- Add or remove roles later on the portal's **Agents** page (**Change roles**), or with
+  `POST /v1/tenants/{tid}/grants` (`user_id` = the agent's `id`) and `DELETE …/grants/{id}`.
 - The plan's `max_agents` limits how many agents and service accounts a tenant has. Agents do not count as members.
 
 Manage it:

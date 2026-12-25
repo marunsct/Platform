@@ -1041,8 +1041,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   target and the data are in the opened event, and the filter offers kinds of events instead of a code to type. In the
   API, `include=names` adds the names of a page's ids, and `action` takes up to ten starts of actions. Exports, streaming
   and the hash chain are as they were.
-- **An agent gets its roles as it is created:** the portal's **New agent** has a role per enabled app. The credentials,
-  also after **Rotate**, come with the request that gets a token, filled in and ready to copy.
+- **An agent gets its roles as it is created:** the portal's **New agent** has a role per enabled app, and **Change roles**
+  changes them later. The credentials, also after **Rotate**, come with the request that gets a token, ready to copy.
+- **An agent's token request may name the app by its slug** (`matura_app=notes`) when the agent has a role in it. Client
+  ids and resources go first, so a name that worked means what it meant ([guide](docs/guide/agents.md#2-the-agents-own-token)).
 - **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`

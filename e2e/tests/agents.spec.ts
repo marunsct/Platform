@@ -30,6 +30,7 @@ for (const role of ["owner", "admin"] as Role[]) {
     const fields = [...(await request.innerText()).matchAll(/-d (\S+)/g)].map((m) => m[1]).join("&");
     const answer = await fetch(`${REALM}/protocol/openid-connect/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: fields });
     expect(answer.status, "the copied request").toBe(200);
+    await expect(request).toContainText(/-d matura_app=\S+/);
     await clickBackdrop(page); // the secret is shown once: a stray click must not lose it, nor Escape, however often
     for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
     await expect(credentials).toBeVisible();
@@ -58,6 +59,15 @@ for (const role of ["owner", "admin"] as Role[]) {
     await credentials.getByRole("button", { name: "Done" }).click();
     expect(await clientCredentials(clientId, first), "the old secret").toBe(401);
     expect(await clientCredentials(clientId, second), "the new secret").toBe(200);
+
+    await row.getByRole("button", { name: "Change roles" }).click();
+    const roles = page.getByRole("dialog").filter({ hasText: `Roles of ${name}` });
+    const held = roles.getByRole("combobox", { name: /^Role in / }).first();
+    await expect(held).not.toHaveValue("");
+    await held.selectOption({ label: "No role" });
+    await roles.getByRole("button", { name: "Save" }).click();
+    await expect(roles).toBeHidden();
+    await expect(row.getByText("—").first()).toBeVisible();
 
     await row.getByRole("button", { name: "Deactivate" }).click();
     await expect(row.getByText("deactivated")).toBeVisible();
