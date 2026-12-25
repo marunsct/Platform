@@ -576,7 +576,7 @@ func checkIdPURL(field, raw string) (string, error) {
 // idpServerURLs are the settings of an imported identity provider that Keycloak itself calls, or would with single
 // logout between servers.
 var idpServerURLs = []string{"tokenUrl", "jwksUrl", "userInfoUrl", "logoutUrl", "tokenIntrospectionUrl",
-	"artifactResolutionServiceUrl", "metadataDescriptorUrl", "singleLogoutServiceUrl"}
+	"artifactResolutionServiceUrl", "metadataDescriptorUrl"}
 
 // checkIdPTarget refuses an address a tenant may not have Keycloak call (§9.5). A refusal reads like a document
 // Keycloak could not read.

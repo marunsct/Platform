@@ -126,7 +126,7 @@ func TestMetadataFileRefusals(t *testing.T) {
 // organisation may name, whether the metadata came from a file or an address.
 func TestMetadataEndpointsAreChecked(t *testing.T) {
 	alice, fake, base := samlOrg(t, nil)
-	for _, key := range []string{"artifactResolutionServiceUrl", "singleLogoutServiceUrl"} {
+	for _, key := range []string{"artifactResolutionServiceUrl"} {
 		settings := samlSettings(t, time.Now().Add(time.Hour))
 		settings[key] = "http://10.0.0.5/"
 		fake.Lock()

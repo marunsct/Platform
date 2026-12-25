@@ -311,9 +311,6 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
-- **Single sign-on:** the single logout address in SAML metadata is checked like the other addresses Keycloak may call: it
-  must be public or in `MATURA_OUTBOUND_ALLOW` when a connection is made, changed or refreshed; existing connections keep
-  working. Two changes of one connection at the same moment: the second answers 409.
 - **Apps that declared nothing about isolation:** their tile and `GET /v1/portal/{org}/apps` have no `isolation`; every
   declared level is shown as before. Admins still read *Not declared*, with whom to ask.
 - **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`

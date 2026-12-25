@@ -100,7 +100,7 @@ jq -n --rawfile xml metadata.xml '{protocol: "saml", metadata_xml: $xml}' |
 ```
 
 The file is UTF-8, at most 256 kB, without a document type declaration. Matura keeps its hash and the time, not the file.
-Endpoints it names that Keycloak may call (artifact resolution, single logout) must be public addresses, as above.
+The artifact resolution endpoint it names, which Keycloak may call, must be a public address, as above.
 
 `GET /v1/tenants/$TID/sso` shows the connection again; `DELETE` removes it (and the links between accounts and the IdP).
 
