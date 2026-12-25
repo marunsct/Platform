@@ -1,0 +1,17 @@
+# The server's manifest: `matura app apply examples/mcp/matura.yaml` registers it (--dry-run first says what would change).
+slug: notes-mcp
+name: "Notes (MCP)"
+auth:
+  redirect_uris: [] # nobody signs in to it in a browser: agents bring tokens
+  public_client: true # so it has no secret either; it verifies tokens with the realm's public keys
+  resources: ["http://localhost:6012/mcp"] # the server's address (MCP_RESOURCE), which clients may ask a token for
+permissions:
+  - name: note.read
+  - name: note.write
+roles:
+  - name: writer
+    permissions: [note.read, note.write]
+  - name: reader
+    permissions: [note.read]
+default_role: reader # offered for everyone when an organisation enables the app
+owner_role: writer # what an organisation's owners hold

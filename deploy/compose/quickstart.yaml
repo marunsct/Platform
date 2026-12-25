@@ -49,6 +49,14 @@ services:
     build: { context: ../.., dockerfile: examples/fastapi/Dockerfile }
     # in Keycloak's network, so that http://localhost:6002, the issuer, is the same address for the app and the browser
     network_mode: "service:keycloak"
+    # a session secret of its own at every start, which signs people out of the sample: none is kept in this repository
+    command:
+      - sh
+      - -c
+      - |
+        MATURA_SESSION_SECRET=$$(python -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')
+        export MATURA_SESSION_SECRET
+        exec uvicorn app:app --host 0.0.0.0 --port 6010 --log-level warning
     environment:
       MATURA_APP_URL: http://localhost:${MATURA_QUICKSTART_APP_PORT:-6010}
       MATURA_ISSUER: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
