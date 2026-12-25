@@ -51,6 +51,8 @@ type Server struct {
 	Sessions     map[string][]Session    // by user id
 	Credentials  map[string][]Credential // by user id
 	RealmRoles   map[string][]string     // realm role names by user id
+	Roles        []string                // the realm's roles that may be given to people (roleRep)
+	RefuseRoles  bool                    // answer 403 to role changes, as to a service account without manage-users
 	RolesDown    bool                    // answer 503 to role-mapping reads only
 	IdPs         map[string]map[string]any
 	Mappers      map[string][]map[string]any
@@ -80,8 +82,8 @@ type Server struct {
 // New starts a fake Keycloak for the realm Realm, closed when the test ends.
 func New(t testing.TB) *Server {
 	f := &Server{Sessions: map[string][]Session{}, Credentials: map[string][]Credential{},
-		RealmRoles: map[string][]string{},
-		IdPs:       map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
+		RealmRoles: map[string][]string{}, Roles: []string{"matura-operator", "offline_access"},
+		IdPs: map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
 		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
 		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
 		Federated: map[string][]FederatedIdentity{},
@@ -319,9 +321,52 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		out := []map[string]any{}
 		for _, name := range f.RealmRoles[parts[1]] {
-			out = append(out, map[string]any{"id": name, "name": name})
+			out = append(out, roleRep(name))
 		}
 		writeJSON(w, http.StatusOK, out)
+	case "GET users/*/role-mappings/realm", "GET users/*/role-mappings/realm/available":
+		if _, ok := f.Accounts[parts[1]]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		out, held := []map[string]any{}, f.RealmRoles[parts[1]]
+		if parts[len(parts)-1] == "available" {
+			for _, name := range f.Roles {
+				if !slices.Contains(held, name) {
+					out = append(out, roleRep(name))
+				}
+			}
+		} else {
+			for _, name := range held {
+				out = append(out, roleRep(name))
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	case "POST users/*/role-mappings/realm", "DELETE users/*/role-mappings/realm":
+		if _, ok := f.Accounts[parts[1]]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		if f.RefuseRoles {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "HTTP 403 Forbidden"})
+			return
+		}
+		var roles []struct{ ID, Name string }
+		_ = json.NewDecoder(r.Body).Decode(&roles)
+		for _, role := range roles {
+			if !slices.Contains(f.Roles, role.Name) || roleRep(role.Name)["id"] != role.ID {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "Role not found"})
+				return
+			}
+		}
+		for _, role := range roles {
+			held := slices.DeleteFunc(slices.Clone(f.RealmRoles[parts[1]]), func(n string) bool { return n == role.Name })
+			if r.Method == http.MethodPost {
+				held = append(held, role.Name)
+			}
+			f.RealmRoles[parts[1]] = held
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case "GET users/*/sessions":
 		writeJSON(w, http.StatusOK, orEmpty(f.Sessions[parts[1]]))
 	case "POST users/*/logout":
@@ -564,6 +609,7 @@ func pattern(parts []string) []string {
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
 		"service-account-user": true, "client-secret": true, "protocol-mappers": true, "models": true, "execute-actions-email": true,
 		"authentication": true, "flows": true, "role-mappings": true, "realm": true, "composite": true,
+		"available":          true,
 		"federated-identity": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
@@ -575,6 +621,9 @@ func pattern(parts []string) []string {
 	}
 	return out
 }
+
+// roleRep is a realm role as the role-mapping calls show it. Its id is not its name, as in Keycloak.
+func roleRep(name string) map[string]any { return map[string]any{"id": "role-" + name, "name": name} }
 
 func orEmpty[T any](list []T) []T {
 	if list == nil {

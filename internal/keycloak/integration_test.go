@@ -100,6 +100,27 @@ func TestAgainstKeycloak(t *testing.T) {
 		t.Fatalf("reset: %d %v", n, err)
 	}
 
+	// `maturad operator add` and `remove`: an account, a realm role that is no administrator's, and back
+	adm.call(t, "POST", "/admin/realms/"+realm+"/roles", map[string]any{"name": "matura-operator"}, nil, http.StatusCreated)
+	oid, err := c.CreateAccount(ctx, keycloak.Account{Username: "olu@acme.test", Email: "olu@acme.test",
+		EmailVerified: true, Enabled: true, RequiredActions: []string{"UPDATE_PASSWORD"},
+		Credentials: []keycloak.PasswordCredential{{Type: "password", Value: "Olu-first-pass-1", Temporary: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddRealmRole(ctx, oid, "matura-operator"); err != nil {
+		t.Fatalf("give the operator role: %v", err)
+	}
+	if held, err := c.HasRealmRole(ctx, oid, "matura-operator"); err != nil || !held {
+		t.Fatalf("after giving it: %v %v", held, err)
+	}
+	if err := c.RemoveRealmRole(ctx, oid, "matura-operator"); err != nil {
+		t.Fatalf("take the operator role away: %v", err)
+	}
+	if held, err := c.HasRealmRole(ctx, oid, "matura-operator"); err != nil || held {
+		t.Fatalf("after taking it away: %v %v", held, err)
+	}
+
 	// identity providers, with configuration read by Keycloak from this realm's own discovery and SAML metadata
 	oidc, err := c.ImportConfig(ctx, "oidc", base+"/realms/"+realm+"/.well-known/openid-configuration")
 	if err != nil || oidc["tokenUrl"] == "" {

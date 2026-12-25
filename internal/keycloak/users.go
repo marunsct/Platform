@@ -4,6 +4,7 @@ package keycloak
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -124,6 +125,40 @@ func (c *Client) HasRealmRole(ctx context.Context, userID, role string) (bool, e
 		}
 	}
 	return false, nil
+}
+
+// realmRole is a realm role as Keycloak's role-mapping calls take it: by id and name.
+type realmRole struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AddRealmRole gives the account the realm role. ErrNotFound when the realm has no such role to give, or the account
+// already holds it (ask HasRealmRole first).
+func (c *Client) AddRealmRole(ctx context.Context, userID, role string) error {
+	return c.changeRealmRole(ctx, http.MethodPost, userID, "/available", role, "is not one this account can be given")
+}
+
+// RemoveRealmRole takes the realm role from the account. ErrNotFound when the role is not assigned to the account
+// itself; one that a group or a composite role gives stays.
+func (c *Client) RemoveRealmRole(ctx context.Context, userID, role string) error {
+	return c.changeRealmRole(ctx, http.MethodDelete, userID, "", role, "is not assigned to this account")
+}
+
+// changeRealmRole finds the role in one of the account's lists, which maturad may read without a right to the realm's
+// roles, and adds or removes it.
+func (c *Client) changeRealmRole(ctx context.Context, method, userID, list, role, missing string) error {
+	path := "users/" + url.PathEscape(userID) + "/role-mappings/realm"
+	var roles []realmRole
+	if err := c.do(ctx, http.MethodGet, path+list, nil, &roles); err != nil {
+		return err
+	}
+	for _, r := range roles {
+		if r.Name == role {
+			return c.do(ctx, method, path, []realmRole{r}, nil)
+		}
+	}
+	return fmt.Errorf("%w: the realm role %q %s", ErrNotFound, role, missing)
 }
 
 // DeleteCredential removes one credential of the user.
