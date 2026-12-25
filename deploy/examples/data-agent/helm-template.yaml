@@ -45,7 +45,7 @@ spec:
           env:
             - { name: MATURA_URL, value: {{ .Values.dataAgent.maturaUrl | quote }} }
             - { name: MATURA_APP, value: {{ .Values.dataAgent.app | quote }} }
-            - name: MATURA_CLIENT_SECRET
+            - name: MATURA_APP_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.dataAgent.clientSecret.existingSecret }}

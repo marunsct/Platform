@@ -1040,6 +1040,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Matura on one small server.** `scripts/matura-compose` runs a production Compose file with TLS and passwords of its own:
+  `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
   and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from

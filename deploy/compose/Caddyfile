@@ -1,0 +1,40 @@
+# The proxy in front of Matura on one machine (compose.prod.yaml): it ends TLS and decides what is published.
+# tls.caddy, which scripts/matura-compose writes, says where the certificates come from.
+{
+	admin off
+	persist_config off
+	skip_install_trust
+	servers {
+		# no trusted_proxies: this is the edge, and X-Forwarded-For is the address the connection came from
+		protocols h1 h2
+	}
+}
+
+{$MATURA_HOST} {
+	import /etc/caddy/tls.caddy
+
+	# the operator API and pages, only from the addresses of MATURA_OPERATOR_ADDRESSES (everywhere, when it is empty)
+	@operators_elsewhere {
+		path /admin /admin/* /portal/operator*
+		not remote_ip {$MATURA_OPERATOR_ADDRESSES}
+	}
+	handle @operators_elsewhere {
+		respond "Not from this address." 403
+	}
+	handle {
+		reverse_proxy maturad:6001
+	}
+}
+
+{$MATURA_LOGIN_HOST} {
+	import /etc/caddy/tls.caddy
+
+	# only what signing in needs, as the chart's ingress: not the administrator's realm (master), not /admin
+	@signin path /realms/matura /realms/matura/* /resources/*
+	handle @signin {
+		reverse_proxy keycloak:6002
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,1020 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Runs Matura for real on one machine, with Docker Compose (docs/guide/single-server.md).
+#
+#   matura-compose init                  ask for the settings, make every password and key, write ~/matura/prod.env
+#   matura-compose up                    check the settings, start everything, wait until people can sign in
+#   matura-compose status                what runs, certificate, disk, backups; status 1 when something is wrong
+#   matura-compose operator add <email>  make yourself an operator (and: operator remove <email>)
+#   matura-compose backup                back up the databases to ~/matura/backups, and remove old backups
+#   matura-compose restore-test [dir]    restore the newest (or the given) backup into throwaway databases
+#   matura-compose restore <dir> --yes-replace-the-data [--repair]
+#                                        put a backup in the place of the data that is there, and
+#                                        compare it with Keycloak (--repair: and repair what can be)
+#   matura-compose upgrade [--check] [--to <commit or tag>]
+#                                        back up, test the backup, build the new version, start it, check the result
+#   matura-compose rollback [--yes-replace-the-data]
+#                                        return to the version before the last upgrade (with the option: and to its data)
+#   matura-compose logs [service]        the last lines of the logs
+#   matura-compose ca                    the root certificate to install on your devices (--tls internal)
+#   matura-compose down                  stop everything; the data stays
+#
+# init asks, or takes: --host --login-host --tls acme|internal|files --cert --key --acme-email --smtp-host --smtp-port
+#   --smtp-from --smtp-user --smtp-security starttls|tls --openfga on|off --operator-addresses --subnet 172.30.250
+#   --project; the mail password from MATURA_SMTP_PASSWORD. --force asks again and keeps every password and key.
+#
+# MATURA_HOME (default ~/matura) holds the settings, backups, logs and what an upgrade needs to be taken back. Only
+# prod.env and maturad.env there decide: other MATURA_ variables of the shell are ignored. No command deletes a volume.
+set -euo pipefail
+
+say() { printf '\n== %s\n' "$*"; }
+ok() { printf '   ok  %s\n' "$*"; }
+note() { printf '   --  %s\n' "$*"; }
+die() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '4,/^set -euo/{/^set -euo/!s/^# \{0,1\}//p;}' "$self"; exit "${1:-2}"; }
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+repo=$(dirname "$(dirname "$self")")
+file=$repo/deploy/compose/compose.prod.yaml
+home=$(realpath -m -- "${MATURA_HOME:-$HOME/matura}")
+env=$home/prod.env more=$home/maturad.env backups=$home/backups state=$home/state
+last=$state/last-upgrade.env deployed=$state/deployed unfinished=$state/unfinished-restore
+smtp_password_given=${MATURA_SMTP_PASSWORD-}
+identity=${MATURA_BACKUP_IDENTITY:-}
+umask 077
+# Compose takes a variable of the shell before the one of the file: a development stack's must not get in here
+for name in $(compgen -e); do
+  case "$name" in MATURA_* | KEYCLOAK_* | KC_* | OPENFGA_* | POSTGRES_* | COMPOSE_*) unset "$name" ;; esac
+done
+
+declare -A conf=()
+project="" tag="" installation="" undo_to="" tee_pid="" temp=""
+profiles=()
+dbs=(matura keycloak openfga)
+declare -A owner=([matura]=matura_owner [keycloak]=keycloak [openfga]=openfga)
+declare -A owner_password=([matura]=MATURA_DB_OWNER_PASSWORD [keycloak]=KEYCLOAK_DB_PASSWORD [openfga]=OPENFGA_DB_PASSWORD)
+# what init makes: hexadecimal, so that none needs escaping in a database address
+hex_secrets=(MATURA_DB_SUPERUSER_PASSWORD MATURA_DB_OWNER_PASSWORD MATURA_DB_APP_PASSWORD KEYCLOAK_DB_PASSWORD
+  OPENFGA_DB_PASSWORD KC_BOOTSTRAP_ADMIN_PASSWORD MATURA_INTERNAL_TOKEN MATURA_KEYCLOAK_CLIENT_SECRET MATURA_OPENFGA_KEY)
+
+on_exit() {
+  local status=$?
+  trap '' INT TERM
+  [ -z "$temp" ] || rm -rf -- "$temp"
+  if [ -n "$undo_to" ]; then
+    if (move_checkout reset -q --keep "$undo_to"); then echo "The checkout is back at ${undo_to:0:12}. What ran before still runs."
+    else echo "The checkout could not be put back. Do it with: git -C $repo reset --keep $undo_to"; fi
+  fi
+  if [ -n "$tee_pid" ]; then
+    exec >&3 2>&4
+    wait "$tee_pid" 2>/dev/null || true
+  fi
+  exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- settings ---------------------------------------------------------------------------------------------------------
+
+# read_settings <file>: its KEY=value lines into conf, without their quotes. The file is never run.
+read_settings() {
+  local line value
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    value=${BASH_REMATCH[2]}
+    if [[ $value =~ ^\'(.*)\'$ ]] || [[ $value =~ ^\"(.*)\"$ ]]; then value=${BASH_REMATCH[1]}; fi
+    [[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]
+    conf[${BASH_REMATCH[1]}]=$value
+  done <"$1"
+}
+
+# field <file> <KEY>: one value of a file under state/, which this script writes
+field() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+
+# replace <file> <mode>: its new content from standard input, in one step
+replace() {
+  local new
+  new=$(mktemp "$1.XXXXXX")
+  if cat >"$new" && chmod "$2" "$new" && mv -f -- "$new" "$1"; then return 0; fi
+  rm -f -- "$new"
+  die "could not write $1"
+}
+
+line() { # line <KEY>: the setting as prod.env holds it. Compose takes a value in single quotes as it is
+  local value=${conf[$1]:-}
+  if [[ $value =~ ^[A-Za-z0-9._:/@,+=-]*$ ]]; then printf '%s=%s\n' "$1" "$value"; else printf "%s='%s'\n" "$1" "$value"; fi
+}
+
+is_host() { # a host name with a dot, in small letters, and no IP address
+  [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && [ "${#1}" -le 253 ] &&
+    [[ $1 != *.localhost ]]
+}
+
+check_project() {
+  [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "the project name '$project' must be small letters, digits, - and _"
+  case "$project" in
+  matura | matura-quickstart | matura-e2e*)
+    die "the project name $project belongs to a development stack: choose another (MATURA_PROJECT, for example matura-prod)" ;;
+  esac
+}
+
+# check_answers: what a person chose, in init and at every start
+check_answers() {
+  local byte='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' host=${conf[MATURA_HOST]:-} login=${conf[MATURA_LOGIN_HOST]:-} name a
+  for name in "$host" "$login"; do
+    is_host "$name" || die "'$name' is not a host name such as id.example.com (small letters, with a dot, no address, not localhost)"
+  done
+  [ "$host" != "$login" ] || die "Matura and sign-in need two different names, such as id.example.com and login.example.com"
+  case "${conf[MATURA_TLS]:-}" in
+  acme)
+    for name in "$host" "$login"; do
+      case "$name" in *.local | *.lan | *.internal | *.home.arpa | *.test | *.example | *.invalid)
+        die "no public authority gives a certificate for $name: use --tls internal or --tls files" ;;
+      esac
+    done
+    [[ ${conf[MATURA_ACME_EMAIL]:-} =~ ^([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)?$ ]] || die "the address for certificate notices (--acme-email) is not an email address" ;;
+  internal) ;;
+  files) check_certificate ;;
+  *) die "choose where certificates come from: --tls acme, internal or files" ;;
+  esac
+  [[ ${conf[MATURA_SUBNET_PREFIX]:-} =~ ^(10\.$byte|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$byte$ ]] ||
+    die "the network (--subnet, MATURA_SUBNET_PREFIX) is the first three numbers of a private range, such as 172.30.250"
+  for a in ${conf[MATURA_OPERATOR_ADDRESSES]:-}; do
+    [[ $a =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] ||
+      die "'$a' is not an IPv4 address or range (--operator-addresses \"203.0.113.0/24 198.51.100.7\")"
+  done
+  if [ -n "${conf[MATURA_SMTP_HOST]:-}" ]; then
+    is_host "${conf[MATURA_SMTP_HOST]}" || [[ ${conf[MATURA_SMTP_HOST]} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] ||
+      die "the mail server '${conf[MATURA_SMTP_HOST]}' is not a host name or address"
+    [[ ${conf[MATURA_SMTP_PORT]:-} =~ ^[0-9]{1,5}$ ]] || die "the mail server's port must be a number"
+    [[ ${conf[MATURA_SMTP_FROM]:-} =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ ]] || die "the sender of mail (--smtp-from) must be an address such as no-reply@example.com"
+    case "${conf[MATURA_SMTP_SECURITY]:-}" in starttls | tls) ;; *) die "--smtp-security is starttls or tls" ;; esac
+    [ -z "${conf[MATURA_SMTP_USER]:-}" ] || [ -n "${conf[MATURA_SMTP_PASSWORD]:-}" ] ||
+      die "the mail server's user has no password: give it in MATURA_SMTP_PASSWORD"
+  fi
+  case "${conf[MATURA_OPENFGA]:-}" in on | off) ;; *) die "--openfga is on or off" ;; esac
+  for name in MATURA_SMTP_USER MATURA_SMTP_PASSWORD; do # neither prod.env nor Keycloak's realm import can take these
+    case "${conf[$name]:-}" in *[\'\"\\[:cntrl:]]* | *'${'*)
+      die "$name holds a quote, a backslash, a control character or \"\${\", which cannot be passed on: use another password" ;;
+    esac
+  done
+}
+
+check_certificate() {
+  local cert=${conf[MATURA_TLS_CERT]:-} key=${conf[MATURA_TLS_KEY]:-} name
+  for name in "$cert" "$key"; do
+    [[ $name = /* ]] && [[ $name != *[:\'\"\$]* ]] || die "--tls files needs --cert and --key, each the full path of a file"
+    [ -f "$name" ] && [ -r "$name" ] || die "the certificate file $name is not there, or you may not read it"
+  done
+  case "$(stat -L -c %a "$key")" in 600 | 400) ;; *) die "others may read the certificate's key: chmod 600 $key" ;; esac
+  for name in "${conf[MATURA_HOST]}" "${conf[MATURA_LOGIN_HOST]}"; do # openssl's exit status does not tell
+    [[ $(openssl x509 -in "$cert" -noout -checkhost "$name" 2>/dev/null) = *"does match certificate"* ]] ||
+      die "the certificate $cert does not name $name: it must name both ${conf[MATURA_HOST]} and ${conf[MATURA_LOGIN_HOST]}"
+  done
+  openssl x509 -in "$cert" -noout -checkend 0 >/dev/null || die "the certificate $cert has expired"
+  [ "$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$key" -pubout -passin pass: 2>/dev/null)" ] ||
+    die "$key is not the key of the certificate $cert (or it has a passphrase)"
+}
+
+kek_id() { printf %s "$1" | openssl base64 -d -A 2>/dev/null | sha256sum | cut -c1-16; } # of random bytes: says nothing about them
+
+# check_published: no password or key in conf is one of those the repository publishes for development
+check_published() {
+  local name word value=()
+  local -A published=()
+  # their words are read from the development files themselves, so this list cannot fall behind
+  while IFS= read -r word; do [ -z "$word" ] || published[$word]=1; done < <(
+    cat "$repo"/deploy/compose/{compose.yaml,init-db.sql,quickstart-seed.json} | tr -s "[:space:]\"',:@{}[]()" '\n')
+  [ "${#published[@]}" -gt 50 ] || die "$repo/deploy/compose is not complete"
+  for name in "${!conf[@]}"; do
+    case "$name" in *PASSWORD* | *TOKEN* | *SECRET* | *KEK* | MATURA_OPENFGA_KEY) ;; *) continue ;; esac
+    IFS=, read -r -a value <<<"${conf[$name]}"
+    for word in "${value[@]}"; do
+      [ -z "$word" ] || [ -z "${published[$word]:-}" ] ||
+        die "$name has a value that is published in Matura's repository for development. Put one of your own in its place (openssl rand -hex 32)"
+    done
+  done
+}
+
+# check_secrets: every password and key is there, long enough, and none is a published one
+check_secrets() {
+  local name
+  for name in "${hex_secrets[@]}" MATURA_KEK MATURA_INSTALLATION_ID; do
+    [ -n "${conf[$name]:-}" ] || die "$name is missing from $env. Bring back your copy of that file"
+  done
+  check_published
+  for name in "${hex_secrets[@]}"; do
+    [[ ${conf[$name]} =~ ^[A-Za-z0-9_-]{32,}$ ]] || die "$name must be at least 32 letters and digits (openssl rand -hex 32)"
+  done
+  [ "$(printf %s "${conf[MATURA_KEK]}" | openssl base64 -d -A 2>/dev/null | wc -c)" = 32 ] ||
+    die "MATURA_KEK is not 32 bytes in base64. Bring back the key this installation was made with: another one cannot open its data"
+}
+
+need() { local c; for c in "$@"; do command -v "$c" >/dev/null || die "$c is not installed"; done; }
+need_docker() {
+  need docker openssl curl git flock realpath
+  docker info >/dev/null 2>&1 || die "Docker does not answer. Start it, or run this as a user who may use it"
+  docker compose version >/dev/null 2>&1 || die "Docker has no Compose plugin (docker compose version)"
+}
+
+private_file() { # belongs to the caller, and nobody else may read it
+  [ -O "$1" ] || die "$1 belongs to somebody else: run this as its owner"
+  [ "$(stat -c %a "$1")" = 600 ] || die "others may read $1: chmod 600 $1"
+}
+
+# load: the settings, checked. Every command but init starts with it.
+load() {
+  [ -f "$env" ] || die "there is no $env yet. Make it with: $self init (or bring back your copy of it)"
+  [ -f "$more" ] || die "$more is missing. If you never used it: touch $more && chmod 600 $more"
+  private_file "$env"; private_file "$more"
+  read_settings "$more"
+  check_published
+  conf=()
+  read_settings "$env"
+  project=${conf[MATURA_PROJECT]:-} installation=${conf[MATURA_INSTALLATION_ID]:-}
+  check_project
+  check_secrets
+  check_answers
+  profiles=()
+  [ "${conf[MATURA_OPENFGA]}" != on ] || profiles=(--profile openfga)
+  need_docker
+  check_ours
+}
+
+# check_ours: what carries this project's name in Docker was made with this prod.env
+check_ours() {
+  local id kind name found
+  while read -r id; do
+    [ -z "$id" ] || ours "$(docker inspect -f '{{index .Config.Labels "dev.matura.installation"}}' "$id")" "a container"
+  done <<<"$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
+  for name in "volume ${project}_prod_pgdata" "volume ${project}_prod_caddy_data" "volume ${project}_prod_caddy_config" \
+    "network ${project}_default"; do
+    kind=${name%% *} name=${name#* }
+    if found=$(docker "$kind" inspect -f '{{index .Labels "dev.matura.installation"}}' "$name" 2>/dev/null); then
+      ours "$found" "the $kind $name"
+    fi
+  done
+}
+ours() {
+  [ "$1" = "$installation" ] ||
+    die "$2 of the project $project was not made with $env. Nothing was touched. Use the prod.env it was made with, or another project name"
+}
+
+one_at_a_time() { # one_at_a_time [seconds]: waits for another command of this installation
+  exec 9>"$home/.lock"
+  flock -w "${1:-10}" 9 || die "another matura-compose command is at work (a backup, perhaps). Try again when it is done"
+}
+
+log_to() { # log_to <name>: what this command says goes to a file too
+  mkdir -p "$home/log"
+  exec 3>&1 4>&2
+  exec > >(trap '' INT TERM; exec 9>&-; exec tee -a "$home/log/$1.log") 2>&1
+  tee_pid=$!
+  printf '\n---- %s  %s\n' "$(date -u +%FT%TZ)" "$1"
+}
+
+# --- Docker -----------------------------------------------------------------------------------------------------------
+
+compose() {
+  MATURA_HOME=$home MATURA_IMAGE_TAG=$tag MATURA_PROXY_CONFIG=$(proxy_config) COMPOSE_PARALLEL_LIMIT=${parallel:-4} \
+    docker compose -p "$project" --env-file "$env" -f "$file" "${profiles[@]}" "$@" </dev/null 9>&-
+}
+
+# proxy_config: changes when the proxy's files do, which makes `up` replace it
+proxy_config() {
+  cat "$repo/deploy/compose/Caddyfile" "$home/tls.caddy" ${conf[MATURA_TLS_CERT]:+"${conf[MATURA_TLS_CERT]}"} 2>/dev/null |
+    sha256sum | cut -c1-16
+}
+
+container() { compose ps -aq "$1" | head -n 1; }
+running() {
+  local id
+  id=$(compose ps -q "$1" | head -n 1)
+  [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Running}}' "$id")" = true ]
+}
+sql() { compose exec -T postgres psql -X -q -At -v ON_ERROR_STOP=1 -U postgres "$@"; }
+move_checkout() { (umask 022; git -C "$repo" "$@"); } # the containers must be able to read what it writes
+head_commit() { git -C "$repo" rev-parse --verify -q HEAD || die "$repo is not a Git checkout of Matura"; }
+clean_checkout() {
+  [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] ||
+    { git -C "$repo" status --short --untracked-files=no; die "$repo has changes that are not committed. Commit them or take them back"; }
+}
+have_images() {
+  docker image inspect "$project-maturad:$1" >/dev/null 2>&1 && docker image inspect "$project-keycloak:$1" >/dev/null 2>&1
+}
+build() { clean_checkout; parallel=1 compose build; } # one after the other: 4 GB of memory
+counts() {
+  local t
+  for t in tenant app_user membership role_grant app tenant_app workspace invitation; do
+    printf '%s %s\n' "$t" "$(sql -d matura -c "select count(*) from $t")"
+  done
+}
+
+# web <host> <path> [curl options…]: a request to this machine's proxy, whatever the name resolves to
+web() {
+  local host=$1 path=$2 trust=(); shift 2
+  case "${conf[MATURA_TLS]}" in
+  internal)
+    root_certificate || return 1
+    trust=(--cacert "$home/matura-root.crt") ;;
+  files) trust=(-k) ;; # checked with openssl already; its authority may be your own
+  esac
+  curl -s -m 10 --noproxy '*' --resolve "$host:443:127.0.0.1" "${trust[@]}" "$@" "https://$host$path"
+}
+root_certificate() {
+  compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$home/matura-root.crt.new" >/dev/null 2>&1 &&
+    mv -f -- "$home/matura-root.crt.new" "$home/matura-root.crt"
+}
+is_ready() { [[ $(web "${conf[MATURA_HOST]}" /healthz/ready -o /dev/null -w '%{http_code}') = 2* ]]; }
+signs_in() { web "${conf[MATURA_LOGIN_HOST]}" /realms/matura/.well-known/openid-configuration -f -o /dev/null; }
+wait_for() { # wait_for <seconds> <command…>
+  local until=$((SECONDS + $1)); shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 2
+  done
+}
+trouble() { # trouble <what> <service…>: stops, with what helps to find the cause
+  local what=$1 s; shift
+  compose ps -a --format '{{.Service}}: {{.Status}}' || true
+  for s in "$@"; do printf '\n--- the last lines of %s\n' "$s"; compose logs --no-log-prefix --tail 40 "$s" || true; done
+  if [ -f "$last" ]; then what="$what. To return to the version before the last upgrade: $self rollback"; fi
+  die "$what"
+}
+
+check_ports() {
+  local p
+  running caddy && return 0
+  for p in 80 443; do
+    if (exec 5<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+      die "another program has port $p, which Matura's proxy needs. Stop it (sudo ss -ltnp 'sport = :$p' names it)"
+    fi
+  done
+}
+
+check_files() { # the containers read these as other users
+  local closed
+  closed=$(find "$repo/keycloak/realm" "$repo"/keycloak/*.py "$repo/deploy/compose/Caddyfile" "$repo/deploy/compose/init-db.prod.sh" \
+    ! -perm -004 | head -n 1)
+  [ -z "$closed" ] || die "the containers may not read $closed: chmod -R o+rX $repo/keycloak $repo/deploy"
+}
+
+start_postgres() {
+  compose up -d --wait postgres || trouble "PostgreSQL did not start" postgres
+  # completes a first start that was interrupted; changes nothing otherwise
+  compose exec -T postgres bash /docker-entrypoint-initdb.d/init-db.prod.sh || trouble "the databases could not be prepared" postgres
+}
+
+# bring_up: starts everything at $tag and waits until people can sign in
+bring_up() {
+  local id
+  [ ! -f "$unfinished" ] || die "a restore was interrupted. Finish it first: $self restore $(cat "$unfinished") --yes-replace-the-data"
+  start_postgres
+  if [ "${conf[MATURA_OPENFGA]}" != on ]; then compose --profile openfga rm -sf openfga openfga-migrate >/dev/null 2>&1 || true; fi
+  compose up -d --no-build || trouble "not everything started" migrate maturad keycloak keycloak-realm-update caddy
+  wait_for 180 is_ready || trouble "Matura does not answer at https://${conf[MATURA_HOST]}" maturad caddy
+  ok "Matura answers"
+  wait_for 180 signs_in || trouble "sign-in does not answer at https://${conf[MATURA_LOGIN_HOST]}" keycloak caddy
+  ok "sign-in answers"
+  id=$(container keycloak-realm-update)
+  [ -n "$id" ] && [ "$(timeout 300 docker wait "$id")" = 0 ] || trouble "the realm could not be brought up to date" keycloak-realm-update
+  ok "the sign-in realm is up to date"
+}
+
+# --- commands ---------------------------------------------------------------------------------------------------------
+
+declare -A asked=([MATURA_HOST]="--host" [MATURA_LOGIN_HOST]="--login-host" [MATURA_TLS]="--tls")
+# ask <KEY> <question> [default]: the flag's value, else a person's answer, else what the file had or the default
+ask() {
+  local key=$1 answer default=${conf[$1]:-${3:-}}
+  if [ -n "${flag[$key]+given}" ]; then conf[$key]=${flag[$key]}; return 0; fi
+  if [ -t 0 ]; then
+    read -r -p "$2${default:+ [$default]}: " answer || die "nothing was written"
+    [ "$answer" != - ] || default="" answer="" # takes an earlier answer away
+    conf[$key]=${answer:-$default}
+  else
+    conf[$key]=$default
+    [ -n "$default" ] || [ -z "${asked[$key]:-}" ] || die "init needs ${asked[$key]} when nobody can be asked"
+  fi
+}
+
+command_init() {
+  local force="" key value had_host had_login data=""
+  local -A flag=() names=([--host]=MATURA_HOST [--login-host]=MATURA_LOGIN_HOST [--tls]=MATURA_TLS [--cert]=MATURA_TLS_CERT
+    [--key]=MATURA_TLS_KEY [--acme-email]=MATURA_ACME_EMAIL [--smtp-host]=MATURA_SMTP_HOST [--smtp-port]=MATURA_SMTP_PORT
+    [--smtp-from]=MATURA_SMTP_FROM [--smtp-user]=MATURA_SMTP_USER [--smtp-security]=MATURA_SMTP_SECURITY
+    [--openfga]=MATURA_OPENFGA [--operator-addresses]=MATURA_OPERATOR_ADDRESSES [--subnet]=MATURA_SUBNET_PREFIX
+    [--project]=MATURA_PROJECT)
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --force) force=yes; shift; continue ;;
+    --*=*) key=${1%%=*} value=${1#*=}; shift ;;
+    --*) key=$1; [ $# -gt 1 ] || die "$1 needs a value"; value=$2; shift 2 ;;
+    *) usage ;;
+    esac
+    [ -n "${names[$key]:-}" ] || die "unknown option $key (matura-compose help)"
+    flag[${names[$key]}]=$value
+  done
+  [[ $home != *[:\'\"\$]* ]] || die "MATURA_HOME cannot hold a colon, a quote or a dollar sign: $home"
+  need_docker
+  mkdir -p "$home"
+  one_at_a_time
+  if [ -e "$env" ]; then
+    [ -n "$force" ] || die "$env exists already. To answer the questions again and keep every password and key: init --force"
+    private_file "$env"
+    read_settings "$env"
+  fi
+  had_host=${conf[MATURA_HOST]:-} had_login=${conf[MATURA_LOGIN_HOST]:-}
+  project=${flag[MATURA_PROJECT]:-${conf[MATURA_PROJECT]:-matura-prod}}
+  [ -z "${conf[MATURA_PROJECT]:-}" ] || [ "$project" = "${conf[MATURA_PROJECT]}" ] || die "the project name cannot be changed: its volumes carry it"
+  conf[MATURA_PROJECT]=$project
+  check_project
+  if docker volume inspect "${project}_prod_pgdata" >/dev/null 2>&1; then
+    data=yes
+    [ -n "${conf[MATURA_INSTALLATION_ID]:-}" ] || die "Docker has the data of an installation named $project, and $env is missing. \
+Bring back your copy of that file: new keys cannot open that data. (Or take another name: --project)"
+    installation=${conf[MATURA_INSTALLATION_ID]}
+    check_ours
+  fi
+
+  ask MATURA_HOST "Name under which people reach Matura, such as id.example.com"
+  ask MATURA_LOGIN_HOST "Name of the sign-in pages, such as login.example.com"
+  if [ -n "$data" ] && [ "$had_host $had_login" != "${conf[MATURA_HOST]} ${conf[MATURA_LOGIN_HOST]}" ]; then
+    die "the names cannot be changed any more: Keycloak's realm, passkeys and every app hold them (now $had_host and $had_login)"
+  fi
+  ask MATURA_TLS "Certificates: acme (public names that the internet reaches), internal (an authority of its own) or files (yours)"
+  case "${conf[MATURA_TLS]}" in
+  files)
+    ask MATURA_TLS_CERT "Certificate file (PEM, with the chain, for both names)"
+    ask MATURA_TLS_KEY "Its key file"
+    conf[MATURA_ACME_EMAIL]="" ;;
+  acme)
+    ask MATURA_ACME_EMAIL "Address for notices about certificates (may stay empty)"
+    conf[MATURA_TLS_CERT]="" conf[MATURA_TLS_KEY]="" ;;
+  *) conf[MATURA_TLS_CERT]="" conf[MATURA_TLS_KEY]="" conf[MATURA_ACME_EMAIL]="" ;;
+  esac
+  ask MATURA_SMTP_HOST "Mail server (may stay empty)"
+  if [ -n "${conf[MATURA_SMTP_HOST]}" ]; then
+    ask MATURA_SMTP_SECURITY "Its encryption: starttls or tls" starttls
+    if [ "${conf[MATURA_SMTP_SECURITY]}" = tls ]; then value=465; else value=587; fi
+    ask MATURA_SMTP_PORT "Its port" "$value"
+    ask MATURA_SMTP_FROM "Sender of Matura's mail, such as no-reply@example.com"
+    ask MATURA_SMTP_USER "Its user (may stay empty)"
+    if [ -z "${conf[MATURA_SMTP_USER]}" ]; then conf[MATURA_SMTP_PASSWORD]=""
+    elif [ -n "$smtp_password_given" ]; then conf[MATURA_SMTP_PASSWORD]=$smtp_password_given
+    elif [ -t 0 ]; then
+      read -rs -p "Its password (not shown${conf[MATURA_SMTP_PASSWORD]:+; empty keeps the present one}): " value || die "nothing was written"
+      echo
+      conf[MATURA_SMTP_PASSWORD]=${value:-${conf[MATURA_SMTP_PASSWORD]:-}}
+    fi
+    conf[MATURA_SMTP_ADDR]=${conf[MATURA_SMTP_HOST]}:${conf[MATURA_SMTP_PORT]}
+  else
+    for key in ADDR PORT FROM USER PASSWORD; do conf[MATURA_SMTP_$key]=""; done
+    conf[MATURA_SMTP_SECURITY]=starttls
+  fi
+  conf[MATURA_KEYCLOAK_SMTP_STARTTLS]=true conf[MATURA_KEYCLOAK_SMTP_SSL]=false
+  if [ "${conf[MATURA_SMTP_SECURITY]}" = tls ]; then conf[MATURA_KEYCLOAK_SMTP_STARTTLS]=false conf[MATURA_KEYCLOAK_SMTP_SSL]=true; fi
+  ask MATURA_OPENFGA "Fine-grained permissions with OpenFGA, for apps that ask for them: on or off" off
+  conf[MATURA_OPENFGA_URL]=""
+  [ "${conf[MATURA_OPENFGA]}" != on ] || conf[MATURA_OPENFGA_URL]=http://openfga:6004
+  ask MATURA_OPERATOR_ADDRESSES "Addresses operators work from, such as 203.0.113.0/24 (empty: everywhere)"
+  if [ -n "${flag[MATURA_SUBNET_PREFIX]:-}" ]; then conf[MATURA_SUBNET_PREFIX]=${flag[MATURA_SUBNET_PREFIX]}
+  else conf[MATURA_SUBNET_PREFIX]=${conf[MATURA_SUBNET_PREFIX]:-172.30.250}; fi
+  conf[MATURA_BACKUP_KEEP_DAYS]=${conf[MATURA_BACKUP_KEEP_DAYS]:-14}
+  for key in MATURA_HOST MATURA_LOGIN_HOST MATURA_SMTP_HOST; do conf[$key]=${conf[$key],,}; done
+  check_answers
+
+  for key in MATURA_INSTALLATION_ID "${hex_secrets[@]}" MATURA_KEK; do
+    [ -z "${conf[$key]:-}" ] || continue
+    [ -z "$data" ] || die "$key is missing from $env, and the data that is there was made with it. Bring back your copy of that file"
+    case "$key" in
+    MATURA_KEK) conf[$key]=$(openssl rand -base64 32) ;;
+    MATURA_INSTALLATION_ID) conf[$key]=$(openssl rand -hex 8) ;;
+    *) conf[$key]=$(openssl rand -hex 32) ;;
+    esac
+    [ -n "${conf[$key]}" ] || die "openssl made no random value"
+  done
+  check_secrets
+
+  local known=" "
+  put() { for key in "$@"; do line "$key"; known="$known$key "; done; }
+  [ -e "$more" ] || replace "$more" 600 <<'MORE'
+# Any other setting of maturad, one NAME=value on a line, for example MATURA_TENANT_SIGNUP=operators
+# (docs/spec/02-technical-specification.md, section 4). prod.env and compose.prod.yaml win. Then: matura-compose up
+MORE
+  {
+    echo "# Matura on this machine (scripts/matura-compose). KEEP A COPY ELSEWHERE: MATURA_KEK opens every stored secret."
+    put MATURA_PROJECT MATURA_INSTALLATION_ID MATURA_HOST MATURA_LOGIN_HOST
+    printf '\n# certificates: acme, internal or files\n'
+    put MATURA_TLS MATURA_ACME_EMAIL MATURA_TLS_CERT MATURA_TLS_KEY
+    printf '\n# who reaches the operator API and pages: IPv4 addresses and ranges with a space between them; empty: everybody\n'
+    put MATURA_OPERATOR_ADDRESSES
+    printf '\n# the first three numbers of the containers'"'"' network\n'
+    put MATURA_SUBNET_PREFIX
+    printf '\n# mail (change it with init --force)\n'
+    put MATURA_SMTP_ADDR MATURA_SMTP_HOST MATURA_SMTP_PORT MATURA_SMTP_SECURITY MATURA_SMTP_FROM MATURA_SMTP_USER \
+      MATURA_SMTP_PASSWORD MATURA_KEYCLOAK_SMTP_STARTTLS MATURA_KEYCLOAK_SMTP_SSL
+    printf '\n# fine-grained permissions (change it with init --force)\n'
+    put MATURA_OPENFGA MATURA_OPENFGA_URL
+    printf '\n# backups: days to keep them; a file with an armored GPG public key to encrypt them to\n'
+    put MATURA_BACKUP_KEEP_DAYS MATURA_BACKUP_RECIPIENT
+    printf '\n# made by init: do not change these by hand\n'
+    put "${hex_secrets[@]}" MATURA_KEK
+    printf '\n'
+    for key in "${!conf[@]}"; do [[ $known = *" $key "* ]] || line "$key"; done
+  } >"$env.new.$$" || { rm -f -- "$env.new.$$"; die "could not write $env"; }
+  case "${conf[MATURA_TLS]}" in
+  acme) [ -z "${conf[MATURA_ACME_EMAIL]}" ] || value="tls ${conf[MATURA_ACME_EMAIL]}"
+    [ -n "${conf[MATURA_ACME_EMAIL]}" ] || value="# certificates from a public authority" ;;
+  internal) value="tls internal" ;;
+  files) value="tls /certs/cert.pem /certs/key.pem" ;;
+  esac
+  printf '%s\n' "$value" | replace "$home/tls.caddy" 644
+  mv -f -- "$env.new.$$" "$env"
+
+  cat <<TEXT
+
+Settings written to $env (only you can read it).
+Keep a copy of this file somewhere else, now. It holds the key that every stored secret is sealed with:
+without it a backup cannot be used.
+TEXT
+  [ -n "${conf[MATURA_SMTP_HOST]}" ] || cat <<'TEXT'
+
+No mail server: Matura sends no invitation and no password mail. Admins pass invitation links on themselves, and
+nobody can reset a forgotten password by mail.
+TEXT
+  cat <<TEXT
+
+Next:  $self up
+       $self operator add you@example.com
+TEXT
+}
+
+command_up() {
+  [ $# = 0 ] || usage
+  load; one_at_a_time; log_to up
+  local head was=""
+  head=$(head_commit)
+  tag=${head:0:12}
+  say "Checking"
+  check_files; check_ports
+  [ ! -f "$deployed" ] || was=$(cat "$deployed")
+  if [ -n "$was" ] && [ "$was" != "$head" ]; then
+    if git -C "$repo" merge-base --is-ancestor "$was" "$head" 2>/dev/null; then
+      die "the checkout is at ${head:0:12} and this installation runs ${was:0:12}. Finish the step to the newer version: $self upgrade --to $head
+Or put the checkout back: git -C $repo reset --keep $was"
+    elif [ -f "$last" ] && [ "$(field "$last" OLD)" = "$head" ]; then
+      die "a rollback to ${head:0:12} was interrupted. Finish it with: $self rollback"
+    fi
+    die "the checkout is at ${head:0:12} and this installation runs ${was:0:12}. Put it back: git -C $repo checkout $was"
+  fi
+  compose config -q || die "the settings do not fit this version"
+  ok "settings, ports and files"
+  if ! have_images "$tag"; then
+    say "Building Matura (a few minutes)"
+    build || die "the build failed. Nothing was started"
+  fi
+  say "Starting"
+  mkdir -p "$state"
+  echo "$head" | replace "$deployed" 600
+  bring_up
+  say "Matura runs at https://${conf[MATURA_HOST]}/portal/"
+  if [ "${conf[MATURA_TLS]}" = internal ]; then echo "   Its certificate is from an authority of its own. For your devices: $self ca"; fi
+}
+
+# at: the version that was last started. Commands that work on the running stack need it.
+at() {
+  [ -f "$deployed" ] || die "this installation was never started: $self up"
+  local commit
+  commit=$(cat "$deployed")
+  tag=${commit:0:12}
+}
+
+command_status() {
+  [ $# = 0 ] || usage
+  load; at
+  local wrong=0 s id is out days free newest age errors services=(postgres keycloak maturad caddy)
+  bad() { printf '   !!  %s\n' "$*"; wrong=1; }
+  [ "${conf[MATURA_OPENFGA]}" != on ] || services+=(openfga)
+  say "Containers of $project"
+  for s in "${services[@]}"; do
+    id=$(container "$s")
+    if [ -z "$id" ]; then bad "$s: not there"; continue; fi
+    is=$(docker inspect -f '{{.State.Status}}{{if .State.Health}} {{.State.Health.Status}}{{end}}{{if .State.OOMKilled}} (ran out of memory){{end}}, started again {{.RestartCount}} times' "$id")
+    case "$is" in "running,"* | "running healthy,"*) ok "$s: $is" ;; *) bad "$s: $is" ;; esac
+  done
+  say "Matura"
+  note "version ${tag}: $(compose exec -T maturad /maturad version 2>/dev/null || echo unknown)"
+  if is_ready; then ok "https://${conf[MATURA_HOST]} is ready"; else bad "https://${conf[MATURA_HOST]} is not ready"; fi
+  if signs_in; then ok "https://${conf[MATURA_LOGIN_HOST]} answers"; else bad "https://${conf[MATURA_LOGIN_HOST]} does not answer"; fi
+  if out=$(sql -d matura -c "select (select count(*) from tenant) || ' organisations, ' || (select count(*) from app_user) || ' people'" 2>/dev/null); then
+    note "$out"
+  else bad "the database does not answer"; fi
+  errors=$(compose logs --no-log-prefix --since 1h maturad 2>/dev/null | grep -c '"level":"ERROR"' || true)
+  note "$errors error lines in maturad's log in the last hour ($self logs maturad)"
+  say "Certificates"
+  days=7
+  [ "${conf[MATURA_TLS]}" != internal ] || days=0 # these last hours, and the proxy renews them
+  for s in "${conf[MATURA_HOST]}" "${conf[MATURA_LOGIN_HOST]}"; do
+    if ! out=$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$s" </dev/null 2>/dev/null | openssl x509 2>/dev/null); then
+      bad "$s: no certificate"
+    elif is=$(openssl x509 -noout -enddate <<<"$out") && openssl x509 -noout -checkend $((days * 86400)) <<<"$out" >/dev/null; then
+      ok "$s: until ${is#notAfter=}"
+    else bad "$s: ends ${is#notAfter=}"; fi
+  done
+  say "Disk and backups"
+  free=$(free_space)
+  if [ -z "$free" ]; then note "free space unknown"
+  elif [ "$free" -ge 3 ]; then ok "$free GB free"; else bad "only $free GB free"; fi
+  if newest=$(bash "$repo/scripts/backup.sh" latest "$backups" 2>/dev/null); then
+    age=$((($(date +%s) - $(stat -c %Y "$newest/SHA256SUMS")) / 3600))
+    if [ "$age" -le 48 ]; then ok "newest backup: $newest, $age hours old"; else bad "newest backup: $newest, $age hours old. Do backups still run?"; fi
+  else bad "no backup yet: $self backup"; fi
+  if [ -f "$unfinished" ]; then bad "a restore was interrupted: $self restore $(cat "$unfinished") --yes-replace-the-data"; fi
+  [ "$wrong" = 0 ] || { printf '\nSomething is wrong (!!).\n'; return 1; }
+  printf '\nAll is well.\n'
+}
+
+free_space() { # whole GB where Docker keeps its data; nothing when that cannot be told
+  local root
+  root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || return 0
+  df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }' || true
+}
+
+command_operator() {
+  load; at
+  running maturad || die "Matura does not run: $self up"
+  compose exec -T maturad /maturad operator "$@" # its output, a first password, goes to you and to no file
+}
+
+command_logs() {
+  load; at
+  compose logs --tail 100 "$@"
+}
+
+command_ca() {
+  [ $# = 0 ] || usage
+  load; at
+  [ "${conf[MATURA_TLS]}" = internal ] || die "only --tls internal has a root certificate of its own"
+  root_certificate || die "the proxy has no root certificate yet: $self up"
+  chmod 644 "$home/matura-root.crt"
+  cat <<TEXT
+The root certificate is $home/matura-root.crt
+Install it as a trusted authority on every device that signs in, and in every app that checks Matura's certificate:
+  Debian, Ubuntu   sudo cp matura-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
+  macOS            open it in Keychain Access, and set "Always Trust"
+  Windows          open it, Install Certificate, Local Machine, Trusted Root Certification Authorities
+  iPhone, Android  send the file to the device, and install it in the settings as a CA certificate
+  Firefox          Settings, Certificates, Authorities, Import
+Check its fingerprint there:
+  $(openssl x509 -in "$home/matura-root.crt" -noout -fingerprint -sha256)
+Give away this file only. Its key stays in the proxy's volume: whoever has it can pose as any site to these devices.
+TEXT
+}
+
+command_down() {
+  [ $# = 0 ] || usage
+  load; one_at_a_time; at
+  profiles=(--profile openfga)
+  compose down
+  echo "Stopped. The data stays in Docker's volumes. To start again: $self up"
+}
+
+# --- backups ----------------------------------------------------------------------------------------------------------
+
+# tool <directory> <user> <password> <backup.sh arguments…>: scripts/backup.sh in a container beside the database, with
+# the directory as /backup. The address is passed on by name, so that no process list shows the password.
+tool() {
+  local dir=$1 user=$2 password=$3 keys=() image recipient=${conf[MATURA_BACKUP_RECIPIENT]:-}; shift 3
+  image=$(docker inspect -f '{{.Config.Image}}' "$(container postgres)")
+  [ -z "$recipient" ] || keys+=(-v "$recipient:/keys/recipient:ro" -e MATURA_BACKUP_RECIPIENT=/keys/recipient)
+  [ -z "$identity" ] || keys+=(-v "$(realpath -- "$identity"):/keys/identity:ro" -e MATURA_BACKUP_IDENTITY=/keys/identity)
+  MATURA_BACKUP_URL="postgres://$user:$password@postgres:5432" docker run --rm --init \
+    --network "${project}_default" --label "dev.matura.installation=$installation" --user "$(id -u):$(id -g)" \
+    -v "$repo/scripts:/tools:ro" -v "$dir:/backup" "${keys[@]}" -e MATURA_BACKUP_URL "$image" \
+    bash /tools/backup.sh "$@" </dev/null 9>&-
+}
+super() { local dir=$1; shift; tool "$dir" postgres "${conf[MATURA_DB_SUPERUSER_PASSWORD]}" "$@"; }
+
+check_recipient() {
+  local r=${conf[MATURA_BACKUP_RECIPIENT]:-}
+  [ -z "$r" ] || { [[ $r = /* ]] && [ -f "$r" ] && grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$r"; } ||
+    die "MATURA_BACKUP_RECIPIENT must be the full path of a file with an armored GPG public key (gpg --armor --export)"
+  [ -z "$identity" ] || [ -f "$identity" ] || die "MATURA_BACKUP_IDENTITY: there is no file $identity"
+}
+encrypted() { compgen -G "$1/*.dump.gpg" >/dev/null || compgen -G "$1/*.dump.age" >/dev/null; }
+
+repair=""
+made="" # the directory of the backup make_backup made
+make_backup() {
+  local dir recipient=${conf[MATURA_BACKUP_RECIPIENT]:-} image
+  dir=$backups/$(date -u +%Y-%m-%dT%H%M%SZ)
+  mkdir -p "$backups"
+  mkdir "$dir" || die "could not make $dir"
+  if ! super "$dir" backup /backup || ! super "$dir" verify /backup; then
+    rmdir "$dir" 2>/dev/null || true
+    die "the backup failed"
+  fi
+  printf 'COMMIT=%s\nKEK_ID=%s\n' "$(cat "$deployed" 2>/dev/null || true)" "$(kek_id "${conf[MATURA_KEK]}")" >"$dir/matura.info"
+  if [ -n "$recipient" ]; then
+    image=$(docker inspect -f '{{.Config.Image}}' "$(container postgres)")
+    # shellcheck disable=SC2016 # for the shell in the container
+    docker run --rm --init --network none --user "$(id -u):$(id -g)" -v "$env:/env/prod.env:ro" \
+      -v "$more:/env/maturad.env:ro" -v "$recipient:/recipient:ro" \
+      -v "$dir:/backup" "$image" bash -ec 'umask 077; h=$(mktemp -d); cd /env
+        for f in prod.env maturad.env; do
+          gpg --homedir "$h" --batch --quiet --trust-model always --recipient-file /recipient --output "/backup/$f.gpg" --encrypt "$f"
+        done' </dev/null 9>&- || die "prod.env could not be encrypted into the backup"
+    ok "prod.env and maturad.env are in it, encrypted"
+  elif [ ! -f "$state/reminded" ]; then
+    note "prod.env is NOT in the backup, and without it the backup cannot be used. Keep a copy of it elsewhere"
+    mkdir -p "$state"; : >"$state/reminded"
+  fi
+  made=$dir
+  ok "backup: $dir"
+}
+
+command_backup() {
+  [ $# = 0 ] || usage
+  load; one_at_a_time 3600; log_to backup; at
+  local days=${conf[MATURA_BACKUP_KEEP_DAYS]:-14}
+  [[ $days =~ ^[1-9][0-9]*$ ]] || die "MATURA_BACKUP_KEEP_DAYS must be a number of days"
+  check_recipient
+  running postgres || die "the database does not run: $self up"
+  make_backup
+  bash "$repo/scripts/backup.sh" prune "$backups" "$days"
+}
+
+given_backup() { # given_backup [dir]: its full path; without one, the newest
+  local dir=${1:-}
+  if [ -z "$dir" ]; then dir=$(bash "$repo/scripts/backup.sh" latest "$backups") || exit 1
+  elif [ ! -d "$dir" ] && [ -d "$backups/$dir" ]; then dir=$backups/$dir; fi
+  [ -f "$dir/SHA256SUMS" ] || { echo "$dir is not a complete backup" >&2; exit 1; }
+  realpath -- "$dir"
+}
+may_open() { # may_open <dir>: its key is at hand, when it is encrypted
+  ! encrypted "$1" || [ -n "$identity" ] ||
+    die "$1 is encrypted: name the file with the GPG secret key, MATURA_BACKUP_IDENTITY=<file> $self …"
+}
+
+command_restore_test() {
+  [ $# -le 1 ] || usage
+  load; one_at_a_time 3600; log_to restore-test; at
+  local dir
+  check_recipient
+  dir=$(given_backup "$@") || die "nothing to test"
+  may_open "$dir"
+  running postgres || die "the database does not run: $self up"
+  super "$dir" restore-test /backup || die "the backup $dir cannot be restored"
+  ok "$dir can be restored"
+}
+
+command_restore() {
+  local dir="" yes=""
+  while [ $# -gt 0 ]; do
+    case "$1" in --yes-replace-the-data) yes=1 ;; --repair) repair=1 ;; -*) usage ;; *) [ -z "$dir" ] || usage; dir=$1 ;; esac
+    shift
+  done
+  [ -n "$dir" ] || usage
+  load; one_at_a_time; log_to restore
+  check_recipient
+  dir=$(given_backup "$dir") || die "nothing was changed"
+  [ -n "$yes" ] || die "this replaces everything Matura holds now by $dir. If you mean it, add --yes-replace-the-data"
+  local head
+  head=$(head_commit)
+  tag=${head:0:12}
+  check_files; check_ports
+  if [ -f "$deployed" ]; then
+    [ "$(cat "$deployed")" = "$head" ] || die "an upgrade or rollback is not finished. Run: $self up, which says how to go on"
+  fi
+  have_images "$tag" || { say "Building Matura"; build || die "the build failed. Nothing was changed"; }
+  mkdir -p "$state"
+  echo "$head" | replace "$deployed" 600
+  restore_data "$dir"
+  bring_up
+  say "Restored from $dir. What was there before is in $made"
+}
+
+# restore_data <dir>: puts the backup in the place of the databases. It is loaded beside them first; until all three
+# change places in one transaction, an interruption leaves the present data as it is.
+restore_data() {
+  local dir=$1 db id key status swap=()
+  may_open "$dir"
+  id=$(field "$dir/matura.info" KEK_ID 2>/dev/null || true)
+  if [ -n "$id" ]; then
+    status=1
+    IFS=, read -r -a key <<<"${conf[MATURA_KEK]},${conf[MATURA_KEK_PREVIOUS]:-}"
+    for db in "${key[@]}"; do [ -z "$db" ] || [ "$(kek_id "$db")" != "$id" ] || status=0; done
+    [ "$status" = 0 ] || die "this backup was made with another MATURA_KEK than the one in $env, which cannot open its secrets. \
+Bring back the prod.env of that time, or add that key as MATURA_KEK_PREVIOUS"
+  else note "the backup does not say with which key it was made: it must be the MATURA_KEK (or MATURA_KEK_PREVIOUS) of $env"; fi
+  start_postgres
+  super "$dir" verify /backup || die "the backup is damaged. Nothing was changed"
+  say "Backing up what is there now"
+  make_backup
+  say "Stopping Matura and sign-in"
+  compose --profile openfga stop caddy maturad migrate keycloak-realm-update keycloak openfga openfga-migrate
+  say "Loading the backup"
+  for db in "${dbs[@]}"; do
+    sql -d postgres -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS ${db}_restoring WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)" \
+      -c "CREATE DATABASE ${db}_restoring OWNER ${owner[$db]}"
+    if compgen -G "$dir/$db.dump*" >/dev/null; then
+      tool "$dir" "${owner[$db]}" "${conf[${owner_password[$db]}]}" restore /backup "$db" "${db}_restoring" ||
+        die "$db could not be loaded. The present data is as it was: $self up"
+    elif [ "$db" = openfga ]; then note "the backup has no openfga database: it starts empty"
+    else die "the backup has no $db database. The present data is as it was: $self up"; fi
+    swap+=(-c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db'"
+      -c "ALTER DATABASE $db RENAME TO ${db}_replaced" -c "ALTER DATABASE ${db}_restoring RENAME TO $db")
+  done
+  echo "$dir" | replace "$unfinished" 600 # until the steps below are done, nothing serves
+  sql -1 -o /dev/null -d postgres "${swap[@]}" || { rm -f "$unfinished"; die "the databases could not change places. The present data is as it was: $self up"; }
+  ok "the restored databases are in place"
+  compose run --rm --no-deps migrate || trouble "the restored database could not be migrated" postgres
+  say "Comparing with Keycloak"
+  compose up -d --no-build --wait keycloak || trouble "Keycloak did not start" keycloak
+  status=0
+  compose run --rm --no-deps maturad reconcile --after-restore ${repair:+--repair} || status=$?
+  case "$status" in
+  0) ok "everything agrees" ;;
+  2) note "read the list above (docs/guide/backup.md, \"Reconcile after a restore\")${repair:+: this is what is left}"
+    [ -n "$repair" ] || note "to repair what can be repaired without losing anything, run the same command again with --repair" ;;
+  *) die "the comparison failed. Finish the restore by running the same command again" ;;
+  esac
+  for db in "${dbs[@]}"; do sql -d postgres -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)"; done
+  rm -f "$unfinished"
+}
+
+# --- versions ---------------------------------------------------------------------------------------------------------
+
+image_version() { # image_version <commit> <file> <image name>: the version in its first line that names the image
+  git -C "$repo" show "$1:$2" 2>/dev/null | sed -nE "s#^( *image:|FROM) (.*[ /])?$3:([^@ ]*).*#\3#p" | head -n 1
+}
+
+command_upgrade() {
+  local check="" to="" old new start before after out status needs="" reason="" p was now
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --check) check=1; shift ;;
+    --to) [ $# -gt 1 ] || usage; to=$2; shift 2 ;;
+    --to=*) to=${1#--to=}; shift ;;
+    *) usage ;;
+    esac
+  done
+  load; one_at_a_time; log_to upgrade; at
+  say "Checking before anything changes"
+  [ ! -f "$unfinished" ] || die "a restore was interrupted. Finish it first: $self restore $(cat "$unfinished") --yes-replace-the-data"
+  check_files; check_recipient
+  [ -z "${conf[MATURA_BACKUP_RECIPIENT]:-}" ] || [ -n "$identity" ] || [ -n "$check" ] ||
+    die "backups are encrypted, and an upgrade restores one as a test: MATURA_BACKUP_IDENTITY=<file with the GPG secret key> $self upgrade"
+  for p in postgres keycloak maturad caddy; do running "$p" || die "$p does not run. Start Matura first: $self up"; done
+  is_ready || die "Matura is not ready now. Look at it first: $self status"
+  start=$(head_commit) old=$(cat "$deployed")
+  clean_checkout
+  git -C "$repo" fetch -q --tags origin +refs/heads/main:refs/remotes/origin/main || die "could not fetch the new version from the repository's origin"
+  if [ -n "$to" ]; then
+    new=$(git -C "$repo" rev-parse --verify -q --end-of-options "$to^{commit}") || die "there is no commit or tag $to"
+    git -C "$repo" merge-base --is-ancestor "$new" origin/main || [ -n "$(git -C "$repo" tag --points-at "$new")" ] ||
+      die "$to is neither on the main branch nor a tag"
+  else new=$(git -C "$repo" rev-parse --verify origin/main); fi
+  if [ "$new" = "$old" ] && [ "$start" = "$old" ]; then say "${new:0:12} runs already. There is nothing to do."; return 0; fi
+  git -C "$repo" merge-base --is-ancestor "$old" "$new" || die "${new:0:12} does not follow ${old:0:12}, which runs now. To go back: $self rollback"
+  git -C "$repo" merge-base --is-ancestor "$start" "$new" || die "the checkout has commits that ${new:0:12} does not have: it cannot simply move forward"
+  git -C "$repo" cat-file -e "$new:deploy/compose/compose.prod.yaml" 2>/dev/null || die "${new:0:12} has no production Compose file"
+  ok "from ${old:0:12} to $(git -C "$repo" log -1 --format='%h (%cs)' "$new"), $(git -C "$repo" rev-list --count "$old..$new") commits"
+  was=$(image_version "$old" deploy/compose/compose.prod.yaml postgres) now=$(image_version "$new" deploy/compose/compose.prod.yaml postgres)
+  [ "${was%%.*}" = "${now%%.*}" ] || die "the new version uses PostgreSQL $now, which cannot read the files of PostgreSQL $was. Read docs/guide/upgrade.md of that version"
+  # these change their own databases when they start, and an earlier version does not run on the result
+  was=$(image_version "$old" keycloak/Dockerfile keycloak) now=$(image_version "$new" keycloak/Dockerfile keycloak)
+  [ "$was" = "$now" ] || { needs=1 reason="Keycloak goes from $was to $now"; note "$reason"; }
+  if [ "${conf[MATURA_OPENFGA]}" = on ]; then
+    was=$(image_version "$old" deploy/compose/compose.prod.yaml openfga) now=$(image_version "$new" deploy/compose/compose.prod.yaml openfga)
+    [ "$was" = "$now" ] || { needs=1 reason="${reason:+$reason, }OpenFGA goes from $was to $now"; note "OpenFGA goes from $was to $now"; }
+  fi
+  p=$(free_space)
+  [ -z "$p" ] || { [ "$p" -ge 8 ] || die "only $p GB free where Docker keeps its data; the build needs about 8"; ok "$p GB free for the build"; }
+  before=$(counts)
+  printf '%s\n' "$before" | sed 's/^/       /'
+  if [ -n "$check" ]; then say "Nothing was changed. To upgrade: $self upgrade${to:+ --to $to}"; return 0; fi
+
+  say "Backing up"
+  make_backup
+  super "$made" restore-test /backup || die "the backup cannot be restored. Nothing was changed"
+  ok "the backup was restored once, as a test"
+
+  say "Building ${new:0:12} (the present version keeps running)"
+  undo_to=$start # from here to the start of the new version, whatever ends this puts the checkout back
+  move_checkout merge -q --ff-only "$new" || die "the checkout could not move to ${new:0:12}"
+  tag=${new:0:12}
+  compose config -q || die "the settings do not fit the new version"
+  build || die "the build failed"
+  say "What the new version changes in the database"
+  status=0
+  out=$(compose run --rm --no-deps migrate migrate --check) || status=$?
+  printf '%s\n' "$out" | sed 's/^/       /'
+  case "$status" in
+  0) ;;
+  2) needs=1 reason="${reason:+$reason, }the database changes in a way the present version cannot work with" ;;
+  *) die "the new version could not look at the database" ;;
+  esac
+  [ -z "$needs" ] || note "a way back from this upgrade needs the backup: $reason"
+  mkdir -p "$state"
+  printf 'OLD=%s\nNEW=%s\nBACKUP=%s\nSTATUS=%s\nNEEDS_BACKUP=%s\nREASON=%s\nPENDING=%s\n' "$old" "$new" "$made" "$status" \
+    "$needs" "$reason" "$(sed -n 's/^pending  \([^ ]*\).*/\1/p' <<<"$out" | tr '\n' ' ')" | replace "$last" 600
+
+  say "Starting it (sign-in is away for a minute or two)"
+  echo "$new" | replace "$deployed" 600
+  undo_to=""
+  if [ "$status" = 2 ]; then compose stop maturad; fi
+  bring_up
+
+  say "Checking the result"
+  after=$(counts)
+  if [ "$before" = "$after" ]; then ok "organisations, people, memberships, roles and apps: all as before"
+  else
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true
+    note "the counts differ. That is expected only if somebody used Matura meanwhile"
+  fi
+  p=$(compose logs --no-log-prefix --since 5m maturad 2>/dev/null | grep -c '"level":"ERROR"' || true)
+  if [ "$p" = 0 ]; then ok "no errors in maturad's log"; else note "$p error lines in maturad's log: $self logs maturad"; fi
+  remove_images "${old:0:12}" "${new:0:12}"
+  say "Done: ${new:0:12} runs. To go back: $self rollback"
+}
+
+# remove_images <tag> <tag>: this installation's images of versions other than these two
+remove_images() {
+  local image
+  while read -r image; do
+    [[ $image =~ ^"$project"-(maturad|keycloak):[0-9a-f]{12}$ ]] || continue
+    case "${image##*:}" in "$1" | "$2") ;; *) docker image rm "$image" >/dev/null 2>&1 || true ;; esac
+  done < <(docker image ls --format '{{.Repository}}:{{.Tag}}')
+}
+
+command_rollback() {
+  local yes="" old new head backup dir="" why=""
+  while [ $# -gt 0 ]; do
+    case "$1" in --yes-replace-the-data) yes=1 ;; *) usage ;; esac
+    shift
+  done
+  load; one_at_a_time; log_to rollback; at
+  [ -f "$last" ] || die "no upgrade is on record that could be taken back"
+  old=$(field "$last" OLD) new=$(field "$last" NEW) backup=$(field "$last" BACKUP)
+  head=$(head_commit)
+  [ "$head" = "$old" ] || [ "$head" = "$new" ] || die "the checkout is at ${head:0:12}, which is neither side of the last upgrade (${old:0:12} to ${new:0:12})"
+  clean_checkout
+  if [ "$(cat "$deployed")" = "$old" ]; then # the upgrade ended before the new version started
+    [ "$head" = "$old" ] || move_checkout reset -q --keep "$old" || die "the checkout could not go back"
+    say "${old:0:12} is what this installation runs. There was nothing to take back. If something is stopped: $self up"
+    return 0
+  fi
+  check_files; check_ports; check_recipient
+  if [ -f "$unfinished" ] && [ -z "$yes" ]; then die "a restore was interrupted. Finish it: $self rollback --yes-replace-the-data"; fi
+  say "Going back from ${new:0:12} to ${old:0:12}"
+  if [ -n "$(field "$last" NEEDS_BACKUP)" ]; then why=$(field "$last" REASON)
+  elif [ -z "$yes" ]; then # the record is not trusted alone: the old version looks at the database itself
+    start_postgres
+    if have_images "${old:0:12}"; then
+      (tag=${old:0:12}; compose run --rm --no-deps migrate migrate --check) || why="the earlier version cannot work with the database as it is now"
+    fi
+  fi
+  if [ -z "$yes" ] && [ -n "$why" ]; then
+    die "the earlier version needs the data from before the upgrade: $why.
+Everything written since then would be lost: people, roles, audit records. Nothing was changed. If you mean it:
+  $self rollback --yes-replace-the-data
+It restores $backup, and first backs up what is there now"
+  fi
+  if [ -n "$yes" ]; then dir=$(given_backup "$backup") || die "the backup from before the upgrade is gone. Nothing was changed"; may_open "$dir"; fi
+  move_checkout reset -q --keep "$old" || die "the checkout could not go back"
+  tag=${old:0:12}
+  have_images "$tag" || { say "Building ${old:0:12} again"; build || die "the build failed. Run this again"; }
+  if [ -n "$yes" ]; then restore_data "$dir"; fi
+  echo "$old" | replace "$deployed" 600
+  bring_up
+  counts | sed 's/^/       /'
+  mv -f -- "$last" "$state/taken-back.env"
+  say "${old:0:12} runs again."
+  if [ -n "$yes" ]; then echo "   The data is that of $backup. What was there until now is in $made"
+  else echo "   The database keeps its newer tables, which this version ignores."; fi
+}
+
+main() {
+  local command=${1:-}
+  [ $# = 0 ] || shift
+  case "$command" in
+  init) command_init "$@" ;;
+  up) command_up "$@" ;;
+  status) command_status "$@" ;;
+  operator) command_operator "$@" ;;
+  logs) command_logs "$@" ;;
+  ca) command_ca "$@" ;;
+  down) command_down "$@" ;;
+  backup) command_backup "$@" ;;
+  restore-test) command_restore_test "$@" ;;
+  restore) command_restore "$@" ;;
+  upgrade) command_upgrade "$@" ;;
+  rollback) command_rollback "$@" ;;
+  help | --help | -h) usage 0 ;;
+  *) usage ;;
+  esac
+}
+main "$@"; exit # on one line: an upgrade replaces this file while it runs
