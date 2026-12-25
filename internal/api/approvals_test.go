@@ -26,16 +26,16 @@ import (
 // approvals is an organisation, Acme, whose member Ana may send notes, as its agent may; Ben may only write them, and
 // Olga owns it.
 type approvals struct {
-	t             *testing.T
-	srv           *httptest.Server
-	pool          *pgxpool.Pool
-	st            *store.Store
-	op            client
-	olga, ana     client
-	ben           client
-	app, other    appClient
-	tid, agent    string
-	path, tenants string
+	t          *testing.T
+	srv        *httptest.Server
+	pool       *pgxpool.Pool
+	st         *store.Store
+	op         client
+	olga, ana  client
+	ben        client
+	app, other appClient
+	tid, agent string
+	path       string
 }
 
 var senderManifest = map[string]any{

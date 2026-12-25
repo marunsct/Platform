@@ -17,7 +17,8 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | `helm rollback` apart from the one below | **Untested** |
 | Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two replicas each: the two-step path refused none of 180 password grants; one plain `helm upgrade` 22 of 121, `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
-| The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate`; the Job that updates the realm after an upgrade | **Untested** |
+| The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
+| The Job that updates the realm after an install and an upgrade | Run on a small cluster in every CI run |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
 | Migrations 0100 to 0118 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |

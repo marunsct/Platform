@@ -231,7 +231,7 @@ keycloak:
   # After every install and upgrade a Job runs keycloak/update_realm.py: it adds what this release's realm file has and
   # the sign-in realm lacks, and leaves everything else (docs/guide/kubernetes.md, "Updating an existing realm"). A
   # realm that importRealm does not make is updated after upgrades only. If the Job fails, helm reports a failed
-  # release while the new pods serve. false: run the script by hand. **Not yet run on a cluster.**
+  # release while the new pods serve. false: run the script by hand.
   realmUpdate:
     enabled: true
     adminSecret: ""                     # keys: username, password of an administrator in Keycloak's master realm who

@@ -1203,5 +1203,5 @@ pull with `helm template … | grep 'image:'`. The cluster, PostgreSQL, the mail
 - `metrics.prometheusRule.enabled` adds alert rules and `metrics.grafanaDashboard.enabled` a Grafana dashboard, both
   off by default ([monitoring](alerts.md)).
 
-`deploy/test.sh` checks the chart. It has not yet been installed on a real cluster as part of release testing.
+`deploy/test.sh` checks the chart, and `scripts/ci/chart-cluster.sh` installs and upgrades it on a small cluster in every CI run.
 Backups: [backup.md](backup.md).

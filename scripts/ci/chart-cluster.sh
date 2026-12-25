@@ -273,7 +273,7 @@ step "a wrong administrator: the release fails, the new pods serve"
 if release upgrade --set keycloak.realmUpdate.adminSecret=keycloak-nobody --set-string maturad.podAnnotations.ci=four; then
   fail "helm upgrade succeeded"
 fi
-joblog; says "could not sign in as the administrator: 401"
+joblog; says 'could not sign in as the administrator: 400 {"error":"invalid_grant"'
 deployed failed
 settle; serves
 [ "$(kubectl get deployment matura -o 'jsonpath={.spec.template.metadata.annotations.ci}')" = four ] || fail "the pods are not the new ones"
