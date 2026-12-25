@@ -353,6 +353,18 @@ class MaturaClientTest {
         assertTrue(lastBody.get().contains("\"session_last_use\":1700000060000"));
     }
 
+    /** Ending what a person allowed an outside client holds from the next token on. */
+    @Test
+    void answersForOutsideClientsAreNotKept() throws Exception {
+        MaturaClient c = client();
+        MaturaClient.Request req = new MaturaClient.Request("u", "u@x", true, "U", "", "https://claude.example.test/c.json",
+                null, null);
+        c.tokenContext(req);
+        c.tokenContext(req);
+        assertEquals(2, calls.get());
+        assertEquals(0, c.cached());
+    }
+
     @Test
     void agentAudienceIsSentAndKeyed() throws Exception {
         MaturaClient c = client();

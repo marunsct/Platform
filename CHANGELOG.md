@@ -30,6 +30,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
 - **Migration 0117** (API keys: a new table, two columns on `security_policy`) breaks nothing. **API keys are allowed in
   every organisation** until an owner or admin turns them off ([upgrade guide](docs/guide/upgrade.md#api-keys-migration-0117)).
+- **Migration 0120** (outside MCP clients: a new table, a column on `security_policy`) breaks nothing, and lets nothing in
+  by itself ([upgrade guide](docs/guide/upgrade.md#outside-mcp-clients-migration-0120)).
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
@@ -1061,6 +1063,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   **Single sign-on**, or sends it as `metadata_xml` (`POST` and `PUT /v1/tenants/{tid}/sso`). The page shows the upload's date
   and when the signing certificate expires; `…/sso:refresh` answers 409 `metadata-uploaded` for such a connection
   ([guide](docs/guide/sso.md#saml-20-adfs-ping-onelogin-jumpcloud)).
+- **Members can connect AI assistants to apps.** A program that nobody registered, known by the `https://` address of the
+  document that describes it (an MCP client ID metadata document), sends a person to sign in; a page there asks what it may
+  do for them, in which organisation and for how long, and its token holds that and no more. Off until an operator names the
+  hosts such programs may come from (`MATURA_MCP_CLIENT_HOSTS`, chart: `maturad.mcpClientHosts`) and an organisation's owner
+  turns it on. The SDKs' `actor.kind` can be `client` ([guide](docs/guide/mcp-clients.md)).
 - **API keys for scripts.** A person makes a key for one app under **My account**, an owner or admin one for a service
   account under **Agents**: with permissions they choose, never more than its holder has at that moment, for 90 days or up
   to 365. An organisation may forbid keys or shorten their life. The three SDKs verify them (`ApiKeys`, `apiKeys`,

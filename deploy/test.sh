@@ -205,7 +205,7 @@ if command -v docker >/dev/null; then
     --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587
     --set smtp.existingSecret=mail-login --set maturad.operatorSecondFactor=off
     --set keycloak.socialProviders.google.existingSecret=g --set keycloak.socialProviders.github.existingSecret=gh
-    --set assistant.enabled=false)
+    --set 'maturad.mcpClientHosts={claude.ai}' --set assistant.enabled=false)
   rendered=$(mktemp -d)
   for t in maturad migrate keycloak openfga realm-update; do
     render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
@@ -631,6 +631,12 @@ done
 has "RU which still has the realm file to compare with" '^  matura-realm.json: ' --set keycloak.importRealm=false
 only "RU while Keycloak does not import it" keycloak.yaml lacks 'import-realm|data/import' --set keycloak.importRealm=false
 off='component: realm-update|scripts/update_realm|keycloak-update'
+only "MCP no outside client by itself" $ru has '^ +- "--mcp-hosts="$'
+only "MCP nor in maturad" maturad.yaml lacks MATURA_MCP_CLIENT_HOSTS
+hosts=(--set 'maturad.mcpClientHosts={claude.ai,*.example.com}')
+only "MCP the hosts reach the realm update" $ru has '^ +- "--mcp-hosts=claude\.ai,\*\.example\.com"$' "${hosts[@]}"
+only "MCP and maturad" maturad.yaml has 'MATURA_MCP_CLIENT_HOSTS, value: "claude\.ai,\*\.example\.com"' "${hosts[@]}"
+refuses "MCP a host is a name" "mcpClientHosts" --set 'maturad.mcpClientHosts={localhost}'
 lacks "RU not when turned off" "$off" --set keycloak.realmUpdate.enabled=false
 lacks "RU nor in drop-in mode" "$off" "${dropin[@]}" --set networkPolicy.egress.enabled=true
 lacks "RU nor while a restore is compared" "$off" --set restore.reconcile.enabled=true

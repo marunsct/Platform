@@ -495,9 +495,13 @@ func (s *Store) RevokeGrant(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 	})
 }
 
-// revokeGrantsOf ends what someone leaving the organisation holds there: their API keys and their roles.
+// revokeGrantsOf ends what someone leaving the organisation holds there: their API keys, what they allowed outside
+// clients, and their roles.
 func revokeGrantsOf(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
 	if err := revokeAPIKeysOf(ctx, tx, tenantID, userID); err != nil {
+		return err
+	}
+	if err := endOutsideConsentsOf(ctx, tx, tenantID, userID); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id

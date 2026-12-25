@@ -750,6 +750,54 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/me/client-consents:
+    get:
+      operationId: listMyClientConsents
+      x-stability: preview
+      summary: Outside programs I let act for me
+      description: |
+        People only. What the caller allows outside MCP clients (programs nobody registered, such as an AI assistant) now,
+        in every organisation, newest first. A person allows one in its sign-in, not through this API.
+      tags: [me]
+      responses:
+        '200':
+          description: What works now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ClientConsent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/me/client-consents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: withdrawMyClientConsent
+      x-stability: preview
+      summary: Disconnect an outside program
+      description: People only. The program gets no more tokens for the caller, and the ones it holds are revoked.
+      tags: [me]
+      responses:
+        '204':
+          description: Disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/api-keys:
     get:
       operationId: listMyAPIKeys
@@ -2468,6 +2516,64 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/client-consents:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listClientConsents
+      x-stability: preview
+      summary: Outside programs members let act for them
+      description: Owners and admins. What works now, newest first.
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ClientConsent'
+                  next_cursor:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/client-consents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: withdrawClientConsent
+      x-stability: preview
+      summary: Disconnect a member's outside program
+      description: Owners and admins. The program gets no more tokens for the member, and the ones it holds are revoked.
+      tags: [agents]
+      responses:
+        '204':
+          description: Disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/agents/{id}/consents:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3442,7 +3548,7 @@ paths:
         that turns it from true to false is 403; admins may turn it on. `require_mfa`,
         `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
         app token (`mfa_required`). `api_keys` and `api_key_max_days` stay as they are when left out; allowing keys
-        again after `off` is the owners' decision.
+        again after `off`, and turning `outside_clients` on, are the owners' decisions.
       tags: [security]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -3478,6 +3584,12 @@ paths:
                   minimum: 1
                   maximum: 365
                   description: The longest a new API key may live; null is 365.
+                outside_clients:
+                  type: string
+                  enum: ['on', 'off']
+                  description: |
+                    Whether members may let outside MCP clients use the organisation's apps for them (off until an owner turns
+                    it on; stays as it is when left out).
                 ip_allowlist:
                   type: array
                   description: Addresses or CIDR ranges.
@@ -11589,6 +11701,153 @@ paths:
           $ref: '#/components/responses/PermissionsUnavailable'
         default:
           $ref: '#/components/responses/Problem'
+  /internal/v1/outside-client:
+    post:
+      operationId: getOutsideClientRequest
+      x-stability: preview
+      summary: What to ask a person about an outside MCP client, for Keycloak's sign-in
+      description: |
+        Refused with 403 `access_denied` and a reason in `error_description`: `outside_clients_off`, `host_not_allowed`,
+        `unknown_client`, `resource_required`, `unknown_resource` or `no_organisation`. It grants nothing. Served only when
+        `MATURA_INTERNAL_TOKEN` is set.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, client_id]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                client_id:
+                  type: string
+                  description: The https address of the program's client metadata document.
+                resource:
+                  type: string
+                  description: What the sign-in named (RFC 8707); an address of an app's `auth.resources`.
+      responses:
+        '200':
+          description: The question; with `consent` `present` the person allowed the program already.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [consent, client_host, app, app_name, organisations, days]
+                properties:
+                  consent:
+                    type: string
+                    enum: [needed, present]
+                  client_host:
+                    type: string
+                  app:
+                    type: string
+                  app_name:
+                    type: string
+                  organisations:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, permissions]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        name:
+                          type: string
+                        permissions:
+                          type: array
+                          items:
+                            type: object
+                            required: [name]
+                            properties:
+                              name:
+                                type: string
+                              description:
+                                type: string
+                  days:
+                    type: array
+                    items:
+                      type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Refused, and why.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefusal'
+        default:
+          $ref: '#/components/responses/Problem'
+  /internal/v1/outside-consent:
+    post:
+      operationId: grantOutsideConsent
+      x-stability: preview
+      summary: Record what a person allows an outside MCP client, for Keycloak's sign-in
+      description: |
+        Everything of `outside-client` is asked again. It replaces what the person allowed the program in the app before.
+        `invalid_answer` refuses permissions the person does not hold, none, and other days. Audited as
+        `outside_client.consent_granted`.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, client_id, resource, tenant_id, permissions, days]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                client_id:
+                  type: string
+                  description: The https address of the program's client metadata document.
+                resource:
+                  type: string
+                  description: What the sign-in named (RFC 8707); an address of an app's `auth.resources`.
+                client_name:
+                  type: string
+                  description: What the program calls itself.
+                tenant_id:
+                  type: [string, 'null']
+                  format: uuid
+                permissions:
+                  type: array
+                  items:
+                    type: string
+                days:
+                  type: integer
+                  description: 1, 7, 30 or 90.
+      responses:
+        '200':
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientConsent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Refused, and why.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefusal'
+        default:
+          $ref: '#/components/responses/Problem'
   /internal/v1/tenant-choices:
     post:
       operationId: getTenantChoices
@@ -19667,7 +19926,7 @@ components:
     SecurityPolicy:
       type: object
       required: [tenant_id, require_mfa, session_max_age, idle_timeout, allowed_email_domains, ip_allowlist, api_keys,
-        api_key_max_days, version, updated_at]
+        api_key_max_days, outside_clients, version, updated_at]
       properties:
         tenant_id:
           type: string
@@ -19694,10 +19953,61 @@ components:
           enum: ['on', 'off']
         api_key_max_days:
           type: [integer, 'null']
+        outside_clients:
+          type: string
+          enum: ['on', 'off']
         version:
           type: integer
           format: int64
         updated_at:
+          type: [string, 'null']
+          format: date-time
+    ClientConsent:
+      type: object
+      required: [id, tenant_id, tenant_name, client_id, client_name, client_host, user_id, user_name, app, app_name,
+        permissions, granted_at, expires_at, last_used_at, withdrawn_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        tenant_name:
+          type: string
+        client_id:
+          type: string
+          description: The https address of the program's client metadata document.
+        client_name:
+          type: string
+          description: What the program calls itself; nobody checked it.
+        client_host:
+          type: string
+          description: The host of `client_id`, where the program comes from.
+        user_id:
+          type: string
+          format: uuid
+        user_name:
+          type: string
+        app:
+          type: string
+        app_name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+        granted_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the program last got a token, to within five minutes.
+        withdrawn_at:
           type: [string, 'null']
           format: date-time
     APIKey:
@@ -20483,6 +20793,11 @@ components:
           description: The user's API keys, without the keys.
           items:
             $ref: '#/components/schemas/APIKey'
+        client_consents:
+          type: array
+          description: What the user allows outside programs now.
+          items:
+            $ref: '#/components/schemas/ClientConsent'
         approvals:
           type: array
           description: What apps asked the user to approve for an agent in the last 90 days.

@@ -336,6 +336,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Info("social sign-in", "google", cfg.Social.Google(), "github", cfg.Social.GitHub())
 	}
 	server.AllowOperatorServiceAccounts(cfg.OperatorServiceAccounts)
+	server.SetMCPClientHosts(cfg.MCPClientHosts)
 	secondFactor, err := operatorSecondFactor(ctx, st, cfg.OperatorSecondFactor, log)
 	if err != nil {
 		return err

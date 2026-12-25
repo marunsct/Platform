@@ -58,6 +58,8 @@ type Store struct {
 	// readyGrace is how long a binding of legacy shared storage waits for its app before it is assumed ready
 	// (SetReadyGrace); 0: never
 	readyGrace time.Duration
+	// mcpClientHosts are the hosts outside MCP clients may come from (SetMCPClientHosts); none: off
+	mcpClientHosts []string
 	// limits on the request pool's statements and lock waits (SetDatabaseLimits); 0: none
 	statementTimeout, lockTimeout time.Duration
 	// self-service organisations (SetSelfServiceTenants): their plan, and how many one account may own (0: any)

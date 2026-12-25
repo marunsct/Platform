@@ -175,6 +175,8 @@ type policyIO struct {
 	// what an API key may be here; left out, each stays as it is (a client written before them does not know them)
 	APIKeys       json.RawMessage `json:"api_keys"`
 	APIKeyMaxDays json.RawMessage `json:"api_key_max_days"` // null removes the organisation's limit
+	// whether members may let outside MCP clients in; left out, it stays as it is
+	OutsideClients json.RawMessage `json:"outside_clients"`
 }
 
 func (s *Server) getSecurityPolicy(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +238,10 @@ func (s *Server) putSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.APIKeys != nil && (json.Unmarshal(in.APIKeys, &p.APIKeys) != nil || p.APIKeys == "") {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "api_keys must be on or off")
+		return
+	}
+	if in.OutsideClients != nil && (json.Unmarshal(in.OutsideClients, &p.OutsideClients) != nil || p.OutsideClients == "") {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "outside_clients must be on or off")
 		return
 	}
 	p.KeepAPIKeyMaxDays = in.APIKeyMaxDays == nil

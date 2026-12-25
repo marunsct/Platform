@@ -585,12 +585,14 @@ export interface SecurityPolicy {
   /** Absent from a server older than API keys. */
   api_keys?: "on" | "off";
   api_key_max_days?: number | null; // null: 365
+  /** Whether members may connect outside programs; absent from a server older than them. */
+  outside_clients?: "on" | "off";
   version: number;
   updated_at: string | null;
 }
 
 /** A policy as PUT takes it: the whole of it. */
-export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist" | "api_keys" | "api_key_max_days">;
+export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist" | "api_keys" | "api_key_max_days" | "outside_clients">;
 
 /** A Keycloak session of a member (spec §16.3). */
 export interface Session {
