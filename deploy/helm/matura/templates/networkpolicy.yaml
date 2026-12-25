@@ -86,6 +86,9 @@ spec:
     {{- if ((.Values.restore).reconcile).enabled }}
     {{- $from = append $from (dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "restore") | fromYaml))) }}
     {{- end }}
+    {{- if include "matura.realmUpdate" . }}
+    {{- $from = append $from (dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "realm-update") | fromYaml))) }}
+    {{- end }}
     - from: {{- toYaml $from | nindent 8 }}
       ports: [{ port: 6002 }]
     {{- else }}
@@ -111,6 +114,23 @@ spec:
     {{- end }}
     - to: {{- toYaml $public | nindent 8 }}        # public addresses: the mail server and identity providers
   {{- end }}
+{{- end }}
+{{- if and $egress.enabled (include "matura.realmUpdate" .) }}
+---
+# The Job that updates the realm holds Keycloak's administrator and needs nothing but Keycloak.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname | trunc 50 | trimSuffix "-" }}-realm-update
+  labels: {{- include "matura.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "matura.selector" (dict "root" . "component" "realm-update") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]       # DNS
+    - to: {{- toYaml (list $keycloakPods) | nindent 8 }}
+      ports: [{ port: 6002 }]
 {{- end }}
 {{- if .Values.openfga.enabled }}
 ---

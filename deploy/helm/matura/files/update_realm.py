@@ -1,0 +1,1 @@
+../../../../keycloak/update_realm.py

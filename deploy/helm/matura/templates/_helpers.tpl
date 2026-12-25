@@ -226,3 +226,16 @@ way (Argo CD, a Flux dry run), see names only: there a reloader restarts the pod
 {{- define "matura.keycloakMetricsService" -}}
 {{- include "matura.fullname" . | trunc 46 | trimSuffix "-" }}-keycloak-metrics
 {{- end }}
+
+{{/* Whether the release has the Job that brings the realm up to date (realm-update.yaml): "true" or nothing. */}}
+{{- define "matura.realmUpdate" -}}
+{{- if and .Values.keycloak.enabled (.Values.keycloak.realmUpdate).enabled (not ((.Values.restore).reconcile).enabled) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/* A label of Keycloak's pods that changes with their image, by which the realm update finds the new ones. */}}
+{{- define "matura.keycloakImageLabel" -}}
+{{- $image := include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) -}}
+matura.dev/keycloak-image: {{ $image | sha256sum | trunc 16 | quote }}
+{{- end }}

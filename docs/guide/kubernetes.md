@@ -29,7 +29,7 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role, direct connection), `workerUrl` (optional) |
    | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`), `keycloakClientSecret` (`openssl rand -hex 32`: the secret of the realm's `matura-admin` client, which can manage users, clients and identity providers) |
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
-   | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
+   | `keycloak.adminSecret` | `username`, `password` (bootstrap admin, whom the [realm update](#updating-an-existing-realm) signs in as too; replace the account [after installing](#after-installing)) |
    | `smtp.existingSecret` (when the mail server asks for a login) | `user`, `password` ([outgoing email](#outgoing-email)) |
 
    For example (the same names as in the install command below):
@@ -351,7 +351,26 @@ A plan forbids it with `"features": {"external_portal": false}`; an operator tur
 ### Updating an existing realm
 
 `keycloak/update_realm.py` brings a realm that an earlier version imported up to date with the realm file, for what
-Keycloak's import cannot do. It needs Python 3 only, and a Keycloak that runs Matura's image of this release:
+Keycloak's import cannot do. **The chart runs it** after every install and upgrade, in the Job `matura-realm-update`
+(`keycloak.realmUpdate`, on by default), once a Keycloak pod of the release is ready. `helm` waits for it: pass
+`--timeout 15m` where Keycloak starts slowly. Read what it changed:
+
+```sh
+kubectl logs job/matura-realm-update --all-containers
+```
+
+It updates the sign-in realm (`keycloak.issuer`); one that the chart does not import, after upgrades only. It does not run
+in drop-in mode or while [a restore](backup.md) is compared. If it fails, `helm` reports a failed release although the
+new pods serve (do not combine it with `--atomic`, which would roll them back). Fix the cause and upgrade again:
+
+- **"could not sign in as the administrator"**: the account in `keycloak.adminSecret` was replaced. Name a Secret
+  (`username`, `password`) of another one in `keycloak.realmUpdate.adminSecret`: an administrator in Keycloak's `master`
+  realm, for this Job alone, with a long password and no second factor, which the script cannot give.
+- **The Python image cannot be pulled**: mirror it, or set `keycloak.realmUpdate.image`.
+- Or set `keycloak.realmUpdate.enabled: false` and run the script by hand.
+
+The Job has not yet been run on a cluster. **By hand** the script needs Python 3 only, and a Keycloak that runs Matura's
+image of this release:
 
 ```sh
 KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <keycloak admin URL>
@@ -398,9 +417,9 @@ The chart does not set annotations on its Deployments, and this has not been tri
 ### The names on this page
 
 The chart names its objects after the release, adding `-matura` unless the release name already contains `matura`.
-For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal`, `matura-metrics` and the Job
-`matura-migrate`; for a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal`,
-`prod-matura-metrics` and `prod-matura-migrate`.
+For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal`, `matura-metrics` and the Jobs
+`matura-migrate` and `matura-realm-update`; for a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal`,
+`prod-matura-metrics`, `prod-matura-migrate` and `prod-matura-realm-update`.
 Commands below use the release `matura`.
 
 ## Outgoing email
@@ -586,7 +605,8 @@ spec:
    operators need a [second factor](#a-second-factor-for-operators), and the first sign-in sets it up. Narrow where the
    operator API can be [reached from](#keeping-the-operator-api-to-your-own-network).
    Then replace Keycloak's bootstrap administrator with a personal one
-   ([inside the Keycloak pod](#reaching-keycloaks-administration)).
+   ([inside the Keycloak pod](#reaching-keycloaks-administration)), and give the realm update an account
+   ([how](#updating-an-existing-realm)), or the next upgrade fails at it.
 2. Check `<publicURL>/healthz/ready` (204) and sign in at `<publicURL>/portal/`.
 3. Run `matura check` with an operator's access token ([readiness](readiness.md)) and work through the gaps.
 4. Set up [backups](backup.md) and [monitoring](alerts.md).
@@ -1115,7 +1135,7 @@ may reach DNS (port 53), each other, maturad the chart's OpenFGA, public address
 everything outside `networkPolicy.egress.privateCIDRs`: the private (RFC 1918 and `fc00::/7`), carrier-grade and
 link-local ranges. If your cluster's pod or service ranges lie outside those, add them (the value replaces the list, so
 repeat the defaults). So a tenant's identity provider or webhook cannot lead into your network or to a cloud metadata
-address. The migration Job and OpenFGA are not limited.
+address. The realm update's Job then reaches DNS and Keycloak only. The migration Job and OpenFGA are not limited.
 
 ```yaml
 networkPolicy:
@@ -1145,27 +1165,28 @@ name it with a `namespaceSelector` (and `podSelector`).
 
 `imagePullSecrets` (for example `[{ name: regcred }]`) goes to every pod and the migration Job.
 `global.imageRegistry` points every image at a mirror: it replaces the registry in each repository, or is put before one
-that names none. The chart pulls three images:
+that names none. The chart pulls four images:
 
 | Image | Value | Mirrored as, with `global.imageRegistry: mirror.example.com` |
 |---|---|---|
 | maturad (also the migration Job) | `image` | `mirror.example.com/marunsct/maturad` |
 | Keycloak with Matura's extension | `keycloak.image` | `mirror.example.com/marunsct/matura-keycloak` |
 | OpenFGA (only with `openfga.enabled`) | `openfga.image` | `mirror.example.com/openfga/openfga` |
+| Python, for the [realm update](#updating-an-existing-realm) | `keycloak.realmUpdate.image` | `mirror.example.com/python` |
 
-OpenFGA's tag in `values.yaml` carries its digest; copy it with a tool that keeps digests (`skopeo copy --all`,
+The tags of OpenFGA and Python in `values.yaml` carry their digests; copy them with a tool that keeps digests (`skopeo copy --all`,
 `crane copy`). maturad and Keycloak have no published digests before a release: build them
 ([above](#before-you-install)), push them, and pin yours as `tag: "<tag>@sha256:<digest>"`. Check what a release would
 pull with `helm template … | grep 'image:'`. The cluster, PostgreSQL, the mail server and any key service are yours.
 
 ## What the chart sets up
 
-- Pods (maturad, the migration Job, Keycloak and OpenFGA) run as non-root with a read-only root filesystem, no
+- Pods (maturad, the Jobs, Keycloak and OpenFGA) run as non-root with a read-only root filesystem, no
   capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
 - maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and zones
   (where it can: `ScheduleAnyway`) and have a pod disruption budget that lets a drain take one pod at a time
   (`podDisruptionBudget.maxUnavailable`; `minAvailable` instead blocks drains when it equals the replica count).
-- `priorityClassName` applies to every pod; `maturad`, `keycloak`, `openfga` and `database.migrate` take `podLabels`
+- `priorityClassName` applies to every pod; `maturad`, `keycloak`, `openfga`, `database.migrate` and `keycloak.realmUpdate` take `podLabels`
   and `podAnnotations`; `keycloak.extraEnv`, `keycloak.extraArgs`, `keycloak.affinity` and `openfga.extraEnv` add to
   those components. `nodeSelector` and `tolerations` apply to all, `affinity` to maturad and the migration Job.
 - The chart refuses setting names it does not know, and values of the wrong kind (`values.schema.json`).

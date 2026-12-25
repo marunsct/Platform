@@ -7,6 +7,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **The chart updates the realm itself.** After every install and upgrade a Job runs `keycloak/update_realm.py --apply`;
+  "run the realm update" below is for installations without the chart. **If you replaced Keycloak's first administrator**,
+  set `keycloak.realmUpdate.adminSecret`, or `keycloak.realmUpdate.enabled=false`, before you upgrade: otherwise the Job
+  fails and `helm` reports a failed release, though the new pods serve
+  ([guide](docs/guide/kubernetes.md#updating-an-existing-realm)).
 - **Run `keycloak/update_realm.py --apply` once** for `matura login`: it adds the client `matura-cli` to an existing realm.
   The id is now Matura's own: an app that uses it as its `client_id` must take another.
 - **The Compose stack's ports now also listen on IPv6.** Each of the four ports (6001 to 6004) is published on
