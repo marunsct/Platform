@@ -95,7 +95,6 @@ tail -n 5 "$work/first.log"
 
 step "up"
 "$mc" up
-echo "The proxy's image, to pin: $(docker image inspect -f '{{join .RepoDigests " "}}' caddy:2 2>/dev/null || echo pinned)"
 "$mc" ca | head -n 1
 
 step "the realm, as a production start made it"
@@ -186,5 +185,4 @@ step "down"
 "$mc" down
 docker volume inspect matura-prod_prod_pgdata >/dev/null || fail "down took the data"
 [ -z "$(docker ps -aq --filter label=com.docker.compose.project=matura-prod)" ] || fail "down left containers"
-echo "The proxy's image, to pin: $(docker image inspect -f '{{join .RepoDigests " "}}' caddy:2 2>/dev/null || echo 'pinned')" | tee -a "$summary"
 echo "all steps passed" | tee -a "$summary"
