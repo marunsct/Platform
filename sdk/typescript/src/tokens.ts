@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Access-token verification against the Matura realm's signing keys (contract §2, level 1). */
 
-import { constants, createPublicKey, verify as cryptoVerify, type JsonWebKey, type KeyObject } from "node:crypto";
+// WebCrypto and no node: module at run time, so that a token is also checked where Next.js runs its middleware.
+import type { webcrypto } from "node:crypto";
 
+import { text, unb64url, utf8, type Bytes } from "./bytes.js";
 import { Principal, type Claims } from "./principal.js";
 import type { Revocations } from "./revocations.js";
 
@@ -50,7 +52,7 @@ export class PermissionsUnavailable extends Error {
 /** Returns the permissions of an app's roles, all of them together, in any order. */
 export type RolePermissions = (roles: readonly string[]) => readonly string[] | Promise<readonly string[]>;
 
-export interface Jwk extends JsonWebKey {
+export interface Jwk extends webcrypto.JsonWebKey {
   kid?: string;
   alg?: string;
   use?: string;
@@ -100,16 +102,23 @@ export interface VerifierOptions {
 }
 
 const HASH: Record<Algorithm, string> = {
-  RS256: "sha256", RS384: "sha384", RS512: "sha512", PS256: "sha256", ES256: "sha256", ES384: "sha384",
+  RS256: "SHA-256", RS384: "SHA-384", RS512: "SHA-512", PS256: "SHA-256", ES256: "SHA-256", ES384: "SHA-384",
 };
 const CURVE: Partial<Record<Algorithm, string>> = { ES256: "P-256", ES384: "P-384" };
-const EC_SIG_BYTES: Partial<Record<Algorithm, number>> = { ES256: 64, ES384: 96 };
+
+/** The public part of `jwk` for one algorithm: a JWK may say things (`use`, `key_ops`) that WebCrypto trips over. */
+function importKey(jwk: Jwk, alg: Algorithm): Promise<webcrypto.CryptoKey> {
+  const [key, params] = alg.startsWith("ES")
+    ? [{ kty: "EC", crv: jwk.crv, x: jwk.x, y: jwk.y }, { name: "ECDSA", namedCurve: CURVE[alg]! }]
+    : [{ kty: "RSA", n: jwk.n, e: jwk.e },
+      { name: alg.startsWith("PS") ? "RSA-PSS" : "RSASSA-PKCS1-v1_5", hash: HASH[alg] }];
+  return crypto.subtle.importKey("jwk", key as webcrypto.JsonWebKey, params, false, ["verify"]);
+}
 
 function b64urlJson(part: string): Record<string, unknown> {
-  if (!/^[A-Za-z0-9_-]*$/.test(part)) throw new InvalidToken("malformed token");
   let v: unknown;
   try {
-    v = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+    v = JSON.parse(text(unb64url(part)!));
   } catch {
     throw new InvalidToken("malformed token");
   }
@@ -131,6 +140,8 @@ function keyFits(jwk: Jwk, alg: Algorithm): boolean {
 function isNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
+
+const LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout";
 
 const ACCESS_HEADER_TYPES: readonly string[] = ["jwt", "at+jwt", "application/at+jwt"];
 
@@ -181,7 +192,7 @@ export class Verifier {
   private triedAt = -Infinity; // last finished attempt
   private inflight: Promise<void> | null = null;
   private lastError = "";
-  private readonly keyObjects = new WeakMap<Jwk, KeyObject>();
+  private readonly imported = new WeakMap<Jwk, Map<Algorithm, webcrypto.CryptoKey>>();
 
   constructor(opts: VerifierOptions) {
     this.issuer = opts.issuer.replace(/\/+$/, "");
@@ -205,22 +216,7 @@ export class Verifier {
    * signing key could be loaded, or {@link PermissionsUnavailable} when `rolePermissions` failed.
    */
   async verify(token: string): Promise<Principal> {
-    if (typeof token !== "string") throw new InvalidToken("malformed token");
-    const parts = token.split(".");
-    if (parts.length !== 3) throw new InvalidToken("malformed token");
-    const [h, p, s] = parts as [string, string, string];
-    const header = b64urlJson(h);
-    const alg = header["alg"];
-    if (!isAlgorithm(alg)) throw new InvalidToken(`invalid token: the algorithm ${String(alg)} is not allowed`);
-    const kid = typeof header["kid"] === "string" ? header["kid"] : undefined;
-    const claims = b64urlJson(p);
-    if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new InvalidToken("malformed token");
-    const sig = Buffer.from(s, "base64url");
-
-    const key = await this.key(kid, alg);
-    if (!this.signatureOk(alg, key, Buffer.from(`${h}.${p}`, "ascii"), sig)) {
-      throw new InvalidToken("invalid token: signature verification failed");
-    }
+    const { header, claims } = await this.signed(token);
     this.checkClaims(claims);
     checkAccessToken(header, claims);
     if (this.revocations) {
@@ -236,18 +232,56 @@ export class Verifier {
     }
   }
 
-  private signatureOk(alg: Algorithm, key: KeyObject, data: Buffer, sig: Buffer): boolean {
+  /**
+   * Verify a back-channel logout token (contract §2) and return its `sid`, the Keycloak session that ended. A token
+   * without `sid` is refused. Throws as {@link verify} does.
+   */
+  async verifyLogoutToken(token: string): Promise<string> {
+    const { header, claims } = await this.signed(token);
+    const refuse = (why: string): never => {
+      throw new InvalidToken(`invalid logout token: ${why}`);
+    };
+    const h = header["typ"];
+    if (h !== undefined && !(typeof h === "string" && ["logout+jwt", "jwt"].includes(h.toLowerCase()))) refuse("header typ");
+    if (claims["typ"] !== undefined && claims["typ"] !== "Logout") refuse("typ");
+    const events = claims["events"];
+    const event = events && typeof events === "object" ? (events as Record<string, unknown>)[LOGOUT_EVENT] : undefined;
+    if (!event || typeof event !== "object" || Array.isArray(event)) refuse("it does not say that a session ended");
+    if ("nonce" in claims) refuse("it has a nonce");
+    const { iat, exp, sid } = claims;
+    if (!isNumber(iat)) return refuse("no iat");
+    this.checkTimes(claims);
+    if (exp === undefined && iat < this.clock() - 300 - this.leewaySeconds) refuse("too old");
+    this.checkParties(claims);
+    if (typeof sid !== "string" || !sid) return refuse("no sid");
+    return sid;
+  }
+
+  /** The header and claims of a token whose signature is good. */
+  private async signed(token: string): Promise<{ header: Record<string, unknown>; claims: Record<string, unknown> }> {
+    if (typeof token !== "string") throw new InvalidToken("malformed token");
+    const parts = token.split(".");
+    if (parts.length !== 3) throw new InvalidToken("malformed token");
+    const [h, p, s] = parts as [string, string, string];
+    const header = b64urlJson(h);
+    const alg = header["alg"];
+    if (!isAlgorithm(alg)) throw new InvalidToken(`invalid token: the algorithm ${String(alg)} is not allowed`);
+    const kid = typeof header["kid"] === "string" ? header["kid"] : undefined;
+    const claims = b64urlJson(p);
+    const sig = unb64url(s);
+    if (!sig?.length) throw new InvalidToken("malformed token");
+    const key = await this.key(kid, alg);
+    if (!(await this.signatureOk(alg, key, utf8(`${h}.${p}`), sig))) {
+      throw new InvalidToken("invalid token: signature verification failed");
+    }
+    return { header, claims };
+  }
+
+  private async signatureOk(alg: Algorithm, key: webcrypto.CryptoKey, data: Bytes, sig: Bytes): Promise<boolean> {
+    // the salt is as long as the hash; the other algorithms do not look at it
+    const params = { name: key.algorithm.name, hash: HASH[alg], saltLength: 32 };
     try {
-      if (alg.startsWith("ES")) {
-        if (sig.length !== EC_SIG_BYTES[alg]) return false;
-        return cryptoVerify(HASH[alg], data, { key, dsaEncoding: "ieee-p1363" }, sig);
-      }
-      if (alg.startsWith("PS")) {
-        return cryptoVerify(HASH[alg], data, {
-          key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: constants.RSA_PSS_SALTLEN_DIGEST,
-        }, sig);
-      }
-      return cryptoVerify(HASH[alg], data, key, sig);
+      return await crypto.subtle.verify(params, key, sig, data);
     } catch {
       return false;
     }
@@ -259,10 +293,16 @@ export class Verifier {
         throw new InvalidToken(`invalid token: Token is missing the "${name}" claim`);
       }
     }
+    this.checkTimes(c);
+    this.checkParties(c);
+    if (typeof c["sub"] !== "string" || c["sub"] === "") throw new InvalidToken("invalid token: sub must be a string");
+  }
+
+  private checkTimes(c: Record<string, unknown>): void {
     const now = this.clock();
     const exp = c["exp"];
-    if (!isNumber(exp)) throw new InvalidToken("invalid token: exp must be a number");
-    if (exp <= now - this.leewaySeconds) throw new InvalidToken("token expired");
+    if (exp !== undefined && !isNumber(exp)) throw new InvalidToken("invalid token: exp must be a number");
+    if (exp !== undefined && exp <= now - this.leewaySeconds) throw new InvalidToken("token expired");
     const nbf = c["nbf"];
     if (nbf !== undefined) {
       if (!isNumber(nbf)) throw new InvalidToken("invalid token: nbf must be a number");
@@ -273,20 +313,22 @@ export class Verifier {
     if (iat !== undefined && iat > now + this.leewaySeconds) {
       throw new InvalidToken("invalid token: the token is issued in the future (iat)");
     }
+  }
+
+  private checkParties(c: Record<string, unknown>): void {
     if (c["iss"] !== this.issuer) throw new InvalidToken("invalid token: invalid issuer");
     const aud = c["aud"];
     const auds = Array.isArray(aud) ? aud : [aud];
     if (!auds.every((a) => typeof a === "string") || !auds.includes(this.audience)) {
       throw new InvalidToken("invalid token: audience doesn't match");
     }
-    if (typeof c["sub"] !== "string" || c["sub"] === "") throw new InvalidToken("invalid token: sub must be a string");
   }
 
   private find(kid: string | undefined, alg: Algorithm): Jwk | undefined {
     return this.keys.find((k) => (kid === undefined || k.kid === kid) && keyFits(k, alg));
   }
 
-  private async key(kid: string | undefined, alg: Algorithm): Promise<KeyObject> {
+  private async key(kid: string | undefined, alg: Algorithm): Promise<webcrypto.CryptoKey> {
     let jwk: Jwk | undefined;
     if (this.isStatic) {
       jwk = this.find(kid, alg);
@@ -307,16 +349,18 @@ export class Verifier {
       }
     }
     if (!jwk) throw new InvalidToken("token signed with an unknown key");
-    let ko = this.keyObjects.get(jwk);
-    if (!ko) {
+    const held = this.imported.get(jwk) ?? new Map<Algorithm, webcrypto.CryptoKey>();
+    this.imported.set(jwk, held);
+    let key = held.get(alg);
+    if (!key) {
       try {
-        ko = createPublicKey({ key: jwk, format: "jwk" });
+        key = await importKey(jwk, alg);
       } catch {
         throw new InvalidToken("token signed with an unusable key");
       }
-      this.keyObjects.set(jwk, ko);
+      held.set(alg, key);
     }
-    return ko;
+    return key;
   }
 
   /** Whether the last attempt, successful or not, is long enough ago to ask the endpoint again. */
