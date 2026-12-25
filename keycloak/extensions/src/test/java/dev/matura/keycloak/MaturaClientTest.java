@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test;
 import org.keycloak.representations.AccessToken;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -234,6 +237,39 @@ class MaturaClientTest {
         status = 500;
         answer = "{}";
         assertThrows(IOException.class, () -> client().tokenContext(req("acme")));
+    }
+
+    /** maturad was restarted: the connection fails, and the same question is asked once more. An answer is final. */
+    @Test
+    void aFailedConnectionIsTriedOnceMore() throws Exception {
+        try (ServerSocket maturad = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
+            AtomicInteger connections = new AtomicInteger();
+            Thread restarting = new Thread(() -> {
+                try {
+                    while (true) {
+                        try (Socket s = maturad.accept()) {
+                            if (connections.incrementAndGet() % 2 == 1) {
+                                continue; // closed without a word
+                            }
+                            s.getInputStream().read(new byte[8192]);
+                            s.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 17\r\n\r\n"
+                                    + "{\"required\":true}").getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
+                } catch (IOException closed) {
+                    // the test is over
+                }
+            });
+            restarting.start();
+            MaturaClient client = new MaturaClient("http://127.0.0.1:" + maturad.getLocalPort(), "secret-token",
+                    Duration.ofSeconds(5), Clock.systemUTC());
+            assertTrue(client.mfaRequired("u1"));
+            assertEquals(2, connections.get());
+        }
+        status = 500;
+        answer = "{}";
+        assertThrows(IOException.class, () -> client().tokenContext(req("acme")));
+        assertEquals(1, calls.get(), "an answer is not asked for again");
     }
 
     /** Why maturad could not be asked is logged, at most once a minute, and never with the internal token. */
