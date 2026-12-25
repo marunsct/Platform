@@ -15562,8 +15562,8 @@ components:
                   also `tables_added` and `tables_removed`. `integration` on a change of `integration.profile`: it
                   changes what people are told about how the app is protected. `webhook` on a change of
                   `events.webhook_url`: applying makes or changes the app's webhook endpoint (see `webhook`).
-                  `claims` on a change of `auth.claims`: the app's tokens carry roles or permissions under another
-                  name. `logout` on a change of `auth.backchannel_logout_uri`: the client's back-channel logout
+                  `claims` on a change of `auth.claims` or `auth.delegation`: the app's tokens carry roles or
+                  permissions under another name, or name agents in `aud`. `logout` on a change of `auth.backchannel_logout_uri`: the client's back-channel logout
                   address changes.
         roles:
           type: array
@@ -15710,6 +15710,13 @@ components:
                 name, password or fragment; maturad also refuses (422) an address that is not public unless the
                 operator allows it (`MATURA_OUTBOUND_ALLOW`), because Keycloak makes the call. Left out, the next apply
                 clears it on the client.
+            delegation:
+              type: string
+              enum: [organisation_agents]
+              description: |
+                `organisation_agents`: AI agents of a person's organisation that hold a role in this app may exchange
+                the person's token for one in their name. The token's `aud` is then an array with those agents' client
+                ids (the 20 oldest) beside the app's. Left out: no agent is named.
         permissions:
           type: array
           description: The permission catalogue; derived from roles when empty.

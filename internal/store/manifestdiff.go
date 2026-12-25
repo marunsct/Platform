@@ -53,7 +53,7 @@ const EffectErasure = "erasure"
 const (
 	EffectIntegration = "integration"
 	EffectWebhook     = "webhook"
-	// EffectClaims: the claims an app's tokens carry change; EffectLogout: the back-channel logout address of the app's
+	// EffectClaims: the claims an app's tokens carry change (auth.claims, auth.delegation); EffectLogout: the back-channel logout address of the app's
 	// client changes (P5).
 	EffectClaims = "claims"
 	EffectLogout = "logout"
@@ -66,7 +66,7 @@ func effectOf(path string) string {
 		return EffectIntegration
 	case path == "events" || strings.HasPrefix(path, "events."):
 		return EffectWebhook
-	case path == "auth.claims" || strings.HasPrefix(path, "auth.claims."):
+	case path == "auth.claims" || strings.HasPrefix(path, "auth.claims.") || path == "auth.delegation":
 		return EffectClaims
 	case path == "auth.backchannel_logout_uri":
 		return EffectLogout

@@ -63,6 +63,10 @@ type TokenContext struct {
 	// Audience is the app a token is for, to be added to its aud: of an agent's token, and of a token for a client
 	// maturad made.
 	Audience string `json:"aud,omitempty"`
+	// AudAlso are the client ids of the agents that may exchange a person's token (auth.delegation; delegation.go),
+	// added to its aud; AudLeftOut says that more agents hold a role in the app than a token names.
+	AudAlso    []string `json:"aud_also,omitempty"`
+	AudLeftOut bool     `json:"aud_left_out,omitempty"`
 	// Extra are the claims the app's manifest asks for under names of its own (auth.claims, P5). Keycloak's mapper
 	// adds only names that are valid and not reserved.
 	Extra map[string]any `json:"x,omitempty"`
@@ -227,6 +231,11 @@ func appTokenContext(ctx context.Context, tx pgx.Tx, u User, req TokenRequest) (
 		out.Perms = perms
 	}
 	out.Extra = app.Manifest.ExtraClaims(roles, perms)
+	if app.Manifest.Auth.Delegation == DelegationOrganisationAgents {
+		if out.AudAlso, out.AudLeftOut, err = delegates(ctx, tx, t.ID, app.ID); err != nil {
+			return out, err
+		}
+	}
 	out.Versions["m"], out.Versions["t"] = m.Version, t.Version
 	if mode != nil {
 		out.PlaceMode = *mode

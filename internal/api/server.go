@@ -49,7 +49,9 @@ type Server struct {
 	// signInFailures is how often a failed sign-in Keycloak reports is written to the audit log, per account and, for
 	// unknown accounts, per address and in all (signinevents.go)
 	signInFailures *ratelimit.Limiter
-	requestTimeout time.Duration // how long an ordinary request may take; 0: requestTimeout
+	// delegatesLeftOut is how often the log says that a token could not name every agent (warnDelegatesLeftOut)
+	delegatesLeftOut *ratelimit.Limiter
+	requestTimeout   time.Duration // how long an ordinary request may take; 0: requestTimeout
 
 	source         string      // CloudEvents source of this installation
 	internalRoutes []route     // /internal/v1 routes for Keycloak (TS5)
@@ -179,7 +181,9 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"},
 		denied:         ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst}),
 		appAudit:       ratelimit.New(ratelimit.Limit{Rate: appAuditRate, Burst: appAuditBurst}),
-		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst})}
+		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst}),
+
+		delegatesLeftOut: ratelimit.New(perHour(1))}
 }
 
 // SetPostgresExtensions sets the extensions an app's manifest may list (MATURA_POSTGRES_EXTENSIONS); none by default.
