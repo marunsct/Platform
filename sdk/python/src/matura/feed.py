@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .audit import AuditEvent, audit_request
 from .contract import PRUNE_BATCH, Contract, InvalidEvent, _maybe, listed_in
 from .entitlements import Quota, TenantEntitlements, Usage, usage_body, usage_results
 from .errors import DEFAULT_RETRIES, MaturaAPIError, send, send_sync
@@ -272,6 +273,16 @@ class MaturaAPI:
         path = self._tenant_path(tenant) + "/quota:consume"
         return Quota.from_response(await self._send("POST", path, usage_body(usage), safe=True))
 
+    # --- the app's own actions in the audit log (technical specification §13.5; see matura.audit) ---
+
+    async def record_audit(self, tenant: str, events: Iterable[AuditEvent | Mapping[str, Any]]) -> int:
+        """Write the app's own actions into the organisation's audit log: 1 to 50 events, all or none. Returns how many
+        were recorded. The same events sent again within 24 hours are recorded once. :class:`matura.AuditQueue` sends
+        them beside the request."""
+        body, headers = audit_request(tenant, events)
+        r = await self._request("POST", self._tenant_path(tenant) + "/audit", body=body, headers=headers)
+        return int(_checked(r)["recorded"])
+
     # --- data keys for field encryption (technical specification §9.2; matura.fields uses these) ---
 
     async def new_data_key(self, tenant: str) -> dict[str, Any]:
@@ -458,6 +469,12 @@ class SyncMaturaAPI:
 
     def entitlements(self, tenant: str) -> TenantEntitlements:
         return TenantEntitlements.from_response(self._send("GET", self._tenant_path(tenant) + "/entitlements"))
+
+    def record_audit(self, tenant: str, events: Iterable[AuditEvent | Mapping[str, Any]]) -> int:
+        """:meth:`MaturaAPI.record_audit`."""
+        body, headers = audit_request(tenant, events)
+        r = self._request("POST", self._tenant_path(tenant) + "/audit", body=body, headers=headers)
+        return int(_checked(r)["recorded"])
 
     def record_usage(self, tenant: str, events: list[Usage | Mapping[str, Any]]) -> dict[str, str]:
         body = {"events": [usage_body(e) for e in events]}
