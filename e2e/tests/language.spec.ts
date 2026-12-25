@@ -3,7 +3,7 @@
 // Matura's and the portal's, and every other browser sees English.
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { authorize } from "../support/app";
+import { APP, authorize } from "../support/app";
 import { MATURA } from "../support/env";
 import { personWith } from "../support/people";
 import { expect, signIn, test } from "../support/portal";
@@ -16,7 +16,8 @@ async function accessible(page: Page) {
 
 test("in a Japanese browser: sign-in, the chooser, the portal, and the way to English and back", async ({ browser }) => {
   test.setTimeout(120_000);
-  const { email } = await personWith(browser, "nihongo", ["Sakura", "Fuji"]);
+  const { email, orgs, api } = await personWith(browser, "nihongo", ["Sakura", "Fuji"]);
+  for (const o of orgs) await api("PUT", `/v1/tenants/${o.id}/apps/${APP}`); // the chooser offers those with the app
   const context = await browser.newContext({ baseURL: MATURA, locale: "ja-JP" });
   const page = await context.newPage();
 
