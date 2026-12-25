@@ -126,6 +126,10 @@ helm show chart "$tmp/out/matura-1.2.0-rc.1.tgz" 2>/dev/null | grep -qx 'version
     pass "the chart has the release's version" || fail "the chart has the release's version"
 tar -xzOf "$tmp/out/matura-1.2.0-rc.1.tgz" matura/files/matura-realm.json 2>/dev/null |
     cmp -s - "$repo/keycloak/realm/matura-realm.json" && pass "the package holds the realm" || fail "the package holds the realm"
+for script in update_realm.py require_operator_second_factor.py; do
+    tar -xzOf "$tmp/out/matura-1.2.0-rc.1.tgz" "matura/files/$script" 2>/dev/null | cmp -s - "$repo/keycloak/$script" &&
+        pass "the package holds $script" || fail "the package holds $script"
+done
 [ "$(ls -A "$tmp/out")" = matura-1.2.0-rc.1.tgz ] && pass "only the package is left behind" || fail "only the package is left behind"
 
 [ $failed -eq 0 ] && echo "all release checks passed" || echo "some release checks failed"

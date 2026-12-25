@@ -174,6 +174,7 @@ if command -v docker >/dev/null; then
     --set 'networkPolicy.egress.maturadTo[0].ipBlock.cidr=10.20.0.0/24'
     --set 'networkPolicy.egress.keycloakTo[0].ipBlock.cidr=10.30.0.0/24')
   check "E1 E9 kubeconform: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  check "RU kubeconform: a realm the chart does not make" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}") --is-upgrade --set keycloak.importRealm=false | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
   check "S27 kubeconform: after a restore" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}" --set restore.reconcile.enabled=true) | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
   check "E1 E9 kube-score: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
@@ -204,17 +205,16 @@ if command -v docker >/dev/null; then
     --set keycloak.socialProviders.google.existingSecret=g --set keycloak.socialProviders.github.existingSecret=gh
     --set assistant.enabled=false)
   rendered=$(mktemp -d)
-  for t in maturad migrate keycloak openfga; do
+  for t in maturad migrate keycloak openfga realm-update; do
     render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
   done
   if out=$(docker compose --env-file /dev/null -f deploy/compose/compose.yaml config --format json | python3 -I -c '
 import json, re, sys
 # compose service: the chart templates that run it
 runs = {"maturad": ["maturad", "migrate"], "keycloak": ["keycloak"], "openfga": ["openfga"],
-        "openfga-migrate": ["openfga"]}
+        "openfga-migrate": ["openfga"], "keycloak-realm-update": ["realm-update"]}
 # services that only a development stack has: the chart ships neither a database, a mail server nor Valkey
-development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup", "sign-in-mode-check",
-               "keycloak-realm-update"}  # with the chart, keycloak/update_realm.py is run by hand, once (upgrade.md)
+development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup", "sign-in-mode-check"}
 exempt = {("keycloak", "KC_HTTP_HOST"): "only start-dev listens on localhost by default",
           ("keycloak", "KC_DB"): "fixed in the image (keycloak/Dockerfile)"}
 services = json.load(sys.stdin)["services"]
@@ -415,7 +415,7 @@ def rules(name, direction):
 ingress = lambda n: rules(n, "ingress")
 egress = lambda n: rules(n, "egress")
 port = lambda rs, p: [r for r in rs if re.search(rf"port: {p} ", r)]
-peers = lambda r: re.findall(r"component: (\w+)", r)
+peers = lambda r: re.findall(r"component: ([\w-]+)", r)
 exec(sys.argv[1])
 ' "$code"; then pass "$what"; else fail "$what"; fi; }
 policy "E9 by default every pod reaches 6001 and 6002, and nothing limits egress" '
@@ -427,7 +427,7 @@ policy "E9 ingressFrom limits maturad, which Keycloak still reaches" '
 assert r.startswith("from:") and "team: edge" in r and peers(r) == ["keycloak"], r' "${from[@]}"
 policy "E9 and Keycloak, which maturad and Keycloak still reach" '
 [r] = port(ingress("matura-keycloak"), 6002)
-assert r.startswith("from:") and "team: edge" in r and sorted(peers(r)) == ["keycloak", "maturad"], r' "${from[@]}"
+assert r.startswith("from:") and "team: edge" in r and sorted(peers(r)) == ["keycloak", "maturad", "realm-update"], r' "${from[@]}"
 policy "E9 drop-in: only the peers named reach maturad" '
 [r] = port(ingress("matura"), 6001)
 assert "team: edge" in r and peers(r) == [], r' "${from[@]}" "${dropin[@]}"
@@ -465,7 +465,7 @@ for t in maturad:1 migrate:1 keycloak:1 openfga:1; do
 done
 check "E12 a mirror replaces the registry of every image" bash -c "set -o pipefail
   images=\$(helm template matura $chart ${base[*]} ${all[*]} --set global.imageRegistry=mirror.example.com:5000/ | grep -E '^ +image: ')
-  [ \$(wc -l <<<\"\$images\") = 7 ] && ! grep -vE 'image: \"mirror.example.com:5000/(marunsct/matura|openfga/openfga:)' <<<\"\$images\""
+  [ \$(wc -l <<<\"\$images\") = 9 ] && ! grep -vE 'image: \"mirror.example.com:5000/(marunsct/matura|openfga/openfga:|python:)' <<<\"\$images\""
 for t in maturad keycloak openfga; do
   count "E12 $t spreads across zones" $t.yaml 1 'topologyKey: topology.kubernetes.io/zone' "${all[@]}"
   only "E12 a drain may take one $t pod" $t.yaml has '^  maxUnavailable: 1$' "${all[@]}" --set replicaCount=1
@@ -587,6 +587,69 @@ sys.exit(", ".join(bad) if bad else 0)' $chart/values.schema.json
 then pass "S27 the schema names every value of values.yaml, and no other"
 else fail "S27 the schema names every value of values.yaml, and no other"; fi
 rm -rf "$values"
+
+# RU: after an install or upgrade a Job brings the realm up to date with keycloak/update_realm.py
+ru=realm-update.yaml
+only "RU a Job runs after install and upgrade" $ru has '^    helm.sh/hook: post-install,post-upgrade$'
+only "RU a finished Job stays for its log until the next one" $ru has '^    helm.sh/hook-delete-policy: before-hook-creation$'
+only "RU at most a week" $ru has '^  ttlSecondsAfterFinished: 604800$'
+only "RU the Job applies what is missing" $ru has '^            - --apply$'
+only "RU in the sign-in realm" $ru has '^            - "--realm=matura"$'
+only "RU also one of another name" $ru has '^            - "--realm=acme"$' --set keycloak.issuer=https://login.example.com/realms/acme
+only "RU with the operator role" $ru has '^            - "--role=ops"$' --set maturad.operatorRole=ops
+only "RU signs in as Keycloak's administrator" $ru has 'name: KC_ADMIN_PASSWORD, valueFrom: \{ secretKeyRef: \{ name: "keycloak-admin", key: password \} \}'
+count "RU or as another one" $ru 2 'secretKeyRef: \{ name: "realm-admin", key: (username|password) \}' --set keycloak.realmUpdate.adminSecret=realm-admin
+count "RU and has no other secret" $ru 2 'secretKeyRef|secretName'
+only "RU compares with the chart's realm file" $ru has 'configMap: \{ name: matura-realm \}'
+for p in 'runAsNonRoot: true' 'runAsUser: 65534' 'type: RuntimeDefault' 'automountServiceAccountToken: false'; do
+  count "RU the pod: $p" $ru 1 "$p"
+done
+count "RU both containers have a read-only root filesystem" $ru 2 'readOnlyRootFilesystem: true'
+count "RU no fixed user when asked for (OpenShift)" $ru 0 'runAsUser' \
+  --set keycloak.realmUpdate.podSecurityContext=null
+for f in update_realm.py require_operator_second_factor.py; do
+  check "RU the Job runs keycloak/$f as it is" bash -c "set -o pipefail
+    helm template matura $chart ${base[*]} --show-only templates/$ru |
+      awk '/^  $f: [|]\$/ { s = 1; next } /^(  [^ ]|[^ ])/ { s = 0 } s' | sed 's/^    //' | cmp - keycloak/$f"
+done
+check "RU its image is the Compose file's" bash -c "set -o pipefail
+  want=\$(sed -n 's/^    image: \(python:.*\)/\1/p' deploy/compose/compose.yaml); [ -n \"\$want\" ] &&
+  helm template matura $chart ${base[*]} --show-only templates/$ru | grep -F \"image: \\\"\$want\\\"\""
+# the script needs Keycloak pods of this release: a Service of its own finds only those with the new image
+check "RU it talks to pods with the release's Keycloak image only" bash -c "set -o pipefail
+  label() { helm template matura $chart ${base[*]} --set keycloak.image.tag=\$1 --show-only templates/\$2 | sed -n 's/^ *\(matura.dev\/keycloak-image: .*\)/\1/p'; }
+  a=\$(label one keycloak.yaml) && [ \$(wc -l <<<\"\$a\") = 1 ] && [ -n \"\$a\" ] && [ \"\$a\" = \"\$(label one $ru)\" ] && [ \"\$a\" != \"\$(label two keycloak.yaml)\" ]"
+only "RU waits for them" $ru has '/dev/tcp/matura-keycloak-update/6002'
+only "RU and calls them" $ru has '^            - "--url=http://matura-keycloak-update:6002"$'
+count "RU a pod label cannot replace the image's" keycloak.yaml 1 'matura.dev/keycloak-image: [^x]' --set 'keycloak.podLabels.matura\.dev/keycloak-image=x'
+# a realm the chart's import does not make may not be there yet at an install
+for other in keycloak.importRealm=false keycloak.issuer=https://login.example.com/realms/acme; do
+  only "RU after upgrades only with $other" $ru has '^    helm.sh/hook: post-upgrade$' --set $other
+done
+has "RU which still has the realm file to compare with" '^  matura-realm.json: ' --set keycloak.importRealm=false
+only "RU while Keycloak does not import it" keycloak.yaml lacks 'import-realm|data/import' --set keycloak.importRealm=false
+off='component: realm-update|scripts/update_realm|keycloak-update'
+lacks "RU not when turned off" "$off" --set keycloak.realmUpdate.enabled=false
+lacks "RU nor in drop-in mode" "$off" "${dropin[@]}" --set networkPolicy.egress.enabled=true
+lacks "RU nor while a restore is compared" "$off" --set restore.reconcile.enabled=true
+lacks "RU nothing of the realm file without either" '^  matura-realm.json' --set keycloak.importRealm=false --set keycloak.realmUpdate.enabled=false
+refuses "RU never the administrator realm" "administrator realm" --set keycloak.issuer=https://login.example.com/realms/master
+check "RU names fit in 63 characters" bash -c "set -o pipefail
+  helm template $(printf 'r%.0s' {1..53}) $chart ${base[*]} --show-only templates/$ru |
+    awk '/^  name: / { n++; if (length(\$2) > 63) bad = 1 } END { exit bad || n != 3 }'"
+policy "RU a limited Keycloak lets the Job in" '
+[r] = port(ingress("matura-keycloak"), 6002)
+assert "component: realm-update" in r, r
+assert "realm-update" not in "".join(ingress("matura")), "maturad too"' "${from[@]}"
+policy "RU limited egress leaves the Job DNS and Keycloak" '
+d = docs["matura-realm-update"]; assert "policyTypes: [Ingress, Egress]" in d and not ingress("matura-realm-update")
+[dns, kc] = egress("matura-realm-update")
+assert "port: 53" in dns and peers(kc) == ["keycloak"] and re.findall(r"port: (\d+)", kc) == ["6002"]' "${out[@]}"
+for t in 'nodeSelector.disk=ssd' 'tolerations[0].key=ssd' 'imagePullSecrets[0].name=ssd' 'priorityClassName=ssd'; do
+  only "RU the pod takes $t" $ru has 'ssd' --set "$t"
+done
+misspelt keycloak.realmUpdate.enable --set keycloak.realmUpdate.enable=1
+misspelt keycloak.realmUpdate.image.digest --set keycloak.realmUpdate.image.digest=1
 
 # S27: after a restore, the chart starts everything but maturad and compares the restored databases
 restore=(--set restore.reconcile.enabled=true)
@@ -927,7 +990,7 @@ echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {
   grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml deploy/compose/compose.prod.yaml | grep -vE 'COMPOSE_PROJECT_NAME|image: \*';
   helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key |
-    grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
+    grep -E 'image: .*(openfga|python)'; } | grep -vE '@sha256:[0-9a-f]{64}'"
 
 if [ "${1:-}" = --live ]; then
   echo "# keycloak image (live)"
