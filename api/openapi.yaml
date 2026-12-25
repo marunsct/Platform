@@ -3031,6 +3031,8 @@ paths:
                       $ref: '#/components/schemas/APIKey'
                   next_cursor:
                     type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3111,6 +3113,8 @@ paths:
                                 type: string
                               description:
                                 type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

@@ -41,7 +41,7 @@ const (
 	apiKeyKept = "30 days"
 )
 
-// APIKey describes a key without revealing it; Key is set only in the response that makes it.
+// APIKey describes a key without revealing it.
 type APIKey struct {
 	ID          uuid.UUID  `json:"id"`
 	TenantID    uuid.UUID  `json:"tenant_id"`
@@ -55,11 +55,16 @@ type APIKey struct {
 	Name        string     `json:"name"`
 	Prefix      string     `json:"prefix"`
 	Permissions []string   `json:"permissions"`
-	Key         string     `json:"key,omitempty"`
 	CreatedBy   uuid.UUID  `json:"created_by"`
 	CreatedAt   time.Time  `json:"created_at"`
 	ExpiresAt   time.Time  `json:"expires_at"`
 	LastUsedAt  *time.Time `json:"last_used_at"`
+}
+
+// MadeAPIKey is a key just made, with the key itself: this is the only time it is shown.
+type MadeAPIKey struct {
+	APIKey
+	Key string `json:"key"`
 }
 
 const apiKeyCols = `k.id, k.tenant_id, t.name, k.holder_id, u.kind, u.display_name, u.email, a.slug, a.name, k.name,
@@ -178,23 +183,23 @@ func holderPerms(ctx context.Context, tx pgx.Tx, app App, m Membership) ([]strin
 	return perms, wid, err
 }
 
-// CreateAPIKey makes a key; the key itself is in the result's Key only. sc is the caller's scope: the caller has
+// CreateAPIKey makes a key; the key itself is in the result only. sc is the caller's scope: the caller has
 // checked that they are the holder, or an owner or admin when in.Service.
-func (s *Store) CreateAPIKey(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewAPIKey) (APIKey, error) {
+func (s *Store) CreateAPIKey(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewAPIKey) (MadeAPIKey, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
-		return APIKey{}, invalid("name is required: at most 100 characters, on one line")
+		return MadeAPIKey{}, invalid("name is required: at most 100 characters, on one line")
 	}
 	if len(in.Permissions) == 0 || len(in.Permissions) > MaxAPIKeyPermissions {
-		return APIKey{}, invalid("permissions must name 1 to %d of the app's permissions", MaxAPIKeyPermissions)
+		return MadeAPIKey{}, invalid("permissions must name 1 to %d of the app's permissions", MaxAPIKeyPermissions)
 	}
 	perms := sortedSet(in.Permissions)
 	if slices.Contains(perms, "*") {
-		return APIKey{}, invalid("a key names each permission: * is not one")
+		return MadeAPIKey{}, invalid("a key names each permission: * is not one")
 	}
 	secret, err := randomSecret(APIKeyPrefix)
 	if err != nil {
-		return APIKey{}, err
+		return MadeAPIKey{}, err
 	}
 	var out APIKey
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -292,10 +297,9 @@ func (s *Store) CreateAPIKey(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 		return auditAPIKey(ctx, tx, "api_key.created", out)
 	})
 	if err != nil {
-		return APIKey{}, err
+		return MadeAPIKey{}, err
 	}
-	out.Key = secret
-	return out, nil
+	return MadeAPIKey{APIKey: out, Key: secret}, nil
 }
 
 func deref(s *string) string {

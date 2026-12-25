@@ -8,7 +8,7 @@ import pytest
 from fake_realm import APP, SECRET, FakeRealm
 from signin_app import make
 
-from matura import APIKeysUnavailable, ApiKeys, MaturaAPI, Principal
+from matura import ApiKeys, APIKeysUnavailable, MaturaAPI, Principal
 from matura.signin import SignIn
 
 KEY = "mk_" + "a" * 43

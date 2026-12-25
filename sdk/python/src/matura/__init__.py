@@ -2,7 +2,7 @@
 """Matura SDK for Python (contract: docs/spec/03-app-integration-contract.md)."""
 
 from ._version import __version__ as __version__
-from .apikeys import APIKeysUnavailable, ApiKeys, is_api_key
+from .apikeys import ApiKeys, APIKeysUnavailable, is_api_key
 from .contract import CONTRACT_VERSION, Contract, InvalidEvent, ddl
 from .entitlements import (
     EntitlementCache,

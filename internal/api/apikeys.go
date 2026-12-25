@@ -29,11 +29,11 @@ func (s *Server) failAPIKey(w http.ResponseWriter, r *http.Request, err error) {
 		needSecondFactor(w, s.bearerChallenge(), "This organisation requires a second factor, and an API key works "+
 			"without one. Sign in again with your second factor (acr_values=2) to make a key.")
 	case refused.Code == store.APIKeysOff:
-		problem(w, http.StatusForbidden, refused.Code, refused.Msg)
+		problem(w, http.StatusForbidden, "api-keys-off", refused.Msg)
 	case refused.Code == store.APIKeyLimit:
-		problem(w, http.StatusConflict, refused.Code, refused.Msg)
+		problem(w, http.StatusConflict, "api-key-limit", refused.Msg)
 	default:
-		problem(w, http.StatusUnprocessableEntity, refused.Code, refused.Msg)
+		problem(w, http.StatusUnprocessableEntity, "api-key-wider", refused.Msg)
 	}
 }
 
@@ -167,7 +167,7 @@ func (s *Server) apiKeyOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.store.APIKeyOptions(r.Context(), sc, tid, id, holder != nil)
 	if err != nil {
-		s.failAPIKey(w, r, err)
+		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
