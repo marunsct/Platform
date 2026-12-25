@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Link } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink } from "lucide-react";
@@ -7,12 +7,16 @@ import { useApp } from "../app/context";
 import { useRailCollapsed, useThemeChoice } from "../app/preferences";
 import { useMe, useTenants } from "../app/queries";
 import { save } from "../app/save";
-import { PageHeader, QueryView, errorText } from "../app/states";
+import { LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { setSingleKeys, useSingleKeys } from "../app/shortcuts";
 import { SignInMethods } from "../app/SignInMethods";
 import { ApiError } from "../lib/api";
 import type { MyTenant, User } from "../lib/types";
 import { Avatar, Badge, Button, Card, ConfirmDialog, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, useToast, type Column } from "../ui";
+import { usePageSearch } from "./usePageSearch";
+
+const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
+const Approvals = lazy(() => import("./account/Approvals").then((m) => ({ default: m.Approvals })));
 
 const ApiKeys = lazy(() => import("./account/ApiKeys").then((m) => ({ default: m.ApiKeys })));
 
@@ -166,10 +170,22 @@ export function AccountPage() {
   const { config } = useApp();
   const me = useMe();
   const tenants = useTenants();
+  const [{ approval }] = usePageSearch<{ approval?: string }>();
+  const slug = useParams({ strict: false, select: (p) => (p as { slug?: string }).slug });
   return (
     <>
       <PageHeader title="My account" description="Your profile as Matura knows it, and the organisations you belong to." />
+      {approval ? null : (
+        <Suspense fallback={null}>
+          <WaitingApprovals slug={slug} />
+        </Suspense>
+      )}
       <div className="flex flex-col gap-8">
+        {approval ? (
+          <Suspense fallback={<LoadingRows rows={2} />}>
+            <Approvals asked={String(approval)} />
+          </Suspense>
+        ) : null}
         <QueryView query={me} rows={2}>
           {({ user, operator }) => {
             const name = user.display_name || user.email || "You";

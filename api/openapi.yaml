@@ -623,6 +623,113 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/me/approvals:
+    get:
+      operationId: listMyApprovals
+      x-stability: preview
+      summary: What apps ask me to approve
+      description: |
+        People only. Requests that wait for the caller, in every organisation, and what they answered in the last 7 days
+        (at most 50).
+      tags: [agents]
+      parameters:
+        - name: state
+          in: query
+          description: '`pending`: only those that wait.'
+          schema:
+            type: string
+            enum: [pending]
+      responses:
+        '200':
+          description: Those that wait, the first to run out first, then the others, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/me/approvals/{id}:approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: approveRequest
+      x-stability: preview
+      summary: Approve what an agent wants to do
+      description: |
+        Only the person the request names; 404 for anybody else. Audited as `agent.oversight.approval`; the app gets
+        `matura.approval.decided`. 409 `approval-not-pending` with `state` when it was answered or ran out, and
+        `approval-not-yours-to-give` when the person or the agent no longer holds the permission.
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ApprovalRefused'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/me/approvals/{id}:refuse:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: refuseRequest
+      x-stability: preview
+      summary: Refuse what an agent wants to do
+      description: |
+        As approving, but audited as `agent.oversight.rejection`, and needs no permission.
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ApprovalRefused'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/consents/{id}:
     parameters:
       - $ref: '#/components/parameters/id'
@@ -8916,6 +9023,147 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/tenants/{tid}/approvals:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: requestApproval
+      x-stability: preview
+      summary: Ask a person to approve what an agent wants to do
+      description: |
+        Technical specification §20.6. The person answers in the portal, at `url`; with a mail server they are mailed, once a
+        minute at most. The same `id` again answers the approval as it is now (200), or 409 `approval-differs` when anything
+        else in the request differs. 409 `approval-limit`: 20 requests wait for the person in this organisation. At most 12
+        requests a minute for each app and organisation.
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, person_id, agent_id, permission, summary]
+              properties:
+                id:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+                  description: The app's own id for the request.
+                person_id:
+                  type: string
+                  format: uuid
+                agent_id:
+                  type: string
+                  format: uuid
+                permission:
+                  type: string
+                  description: One of the app's permissions. The person and the agent both hold it, organisation-wide.
+                summary:
+                  type: string
+                  maxLength: 200
+                  description: What the agent wants to do, on one line. Shown as the app's words, never as a link.
+                expires_in:
+                  type: integer
+                  minimum: 60
+                  maximum: 86400
+                  default: 600
+                  description: Seconds for the answer and the use of it together.
+      responses:
+        '200':
+          description: The approval this `id` already names.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppApproval'
+        '201':
+          description: Asked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppApproval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ApprovalRefused'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/tenants/{tid}/approvals/{id}:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/approvalId'
+    get:
+      operationId: getApproval
+      x-stability: preview
+      summary: Read how a request for approval stands
+      description: |
+        The states are those of `AppApproval`.
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      responses:
+        '200':
+          description: The approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppApproval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ApprovalRefused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/tenants/{tid}/approvals/{id}:use:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/approvalId'
+    post:
+      operationId: useApproval
+      x-stability: preview
+      summary: Use an approval, once
+      description: |
+        Call it right before the action, and act only on 200. 409 `approval-not-usable` with `state` when the request is not
+        approved, ran out or was used, or when the person or the agent no longer holds the permission. A repeat with the
+        same `Idempotency-Key` answers as the first did: never send one key for two actions.
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 'Go on: the approval is now `used`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppApproval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ApprovalRefused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/audit:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -13766,6 +14014,13 @@ components:
       description: App slug.
       schema:
         type: string
+    approvalId:
+      name: id
+      in: path
+      required: true
+      description: The app's own id for the request.
+      schema:
+        type: string
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -13895,6 +14150,20 @@ components:
                   original_status:
                     type: integer
                     description: '`idempotency-not-replayable`: the status the first request was answered with.'
+    ApprovalRefused:
+      description: |
+        `approval-differs`, `approval-limit`, `approval-not-pending`, `approval-not-usable` or
+        `approval-not-yours-to-give`; `tenant-suspended` for an organisation that is suspended or being deleted.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  state:
+                    type: string
+                    description: The state of the approval.
     JobAccepted:
       description: The work was queued as a job; follow it at `Location` (`GET /admin/v1/jobs/{id}`).
       headers:
@@ -15177,6 +15446,11 @@ components:
         - api-key-limit
         - api-key-wider
         - api-keys-off
+        - approval-differs
+        - approval-limit
+        - approval-not-pending
+        - approval-not-usable
+        - approval-not-yours-to-give
         - assistant-budget
         - assistant-busy
         - assistant-off
@@ -19901,7 +20175,7 @@ components:
     UserData:
       type: object
       description: Everything Matura holds about one user (`format` `matura.user-export/v1`).
-      required: [format, generated_at, profile, memberships, grants, invitations, audit, assistant_conversations, identities]
+      required: [format, generated_at, profile, memberships, grants, invitations, audit, assistant_conversations, identities, approvals]
       properties:
         format:
           type: string
@@ -19969,6 +20243,11 @@ components:
           description: The user's API keys, without the keys.
           items:
             $ref: '#/components/schemas/APIKey'
+        approvals:
+          type: array
+          description: What apps asked the user to approve for an agent in the last 90 days.
+          items:
+            $ref: '#/components/schemas/Approval'
     Retention:
       type: object
       required: [tenant_id, retention_days, legal_hold, legal_hold_reason, anchor_seq, version, updated_at]
@@ -20113,6 +20392,97 @@ components:
                  consent_withdrawn]
         created_at:
           type: string
+          format: date-time
+    AppApproval:
+      type: object
+      required: [id, state, person_id, agent_id, permission, summary, created_at, expires_at, decided_at, used_at, url]
+      properties:
+        id:
+          type: string
+          description: The app's own id.
+        state:
+          type: string
+          enum: [pending, approved, refused, expired, used]
+          description: |
+            `expired` with `decided_at`: it was approved, and not used in time.
+        person_id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        permission:
+          type: string
+        summary:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+        used_at:
+          type: [string, 'null']
+          format: date-time
+        url:
+          type: string
+          description: Where the person answers.
+    Approval:
+      type: object
+      description: A request for a person's approval, as that person sees it.
+      required: [id, request_id, tenant_id, tenant_name, app, app_name, agent_id, agent_name, agent_kind, person_id, permission, summary, state, created_at, expires_at, decided_at, used_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+          description: The app's own id for it.
+        tenant_id:
+          type: string
+          format: uuid
+        tenant_name:
+          type: string
+        app:
+          type: string
+          description: The app's slug.
+        app_name:
+          type: string
+        agent_id:
+          type: string
+          format: uuid
+        agent_name:
+          type: string
+        agent_kind:
+          type: string
+          enum: [service, agent]
+        person_id:
+          type: string
+          format: uuid
+        permission:
+          type: string
+        summary:
+          type: string
+          description: What the app says it wants to do. Show it as the app's words, and never as a link.
+        state:
+          type: string
+          enum: [pending, approved, refused, expired, used]
+          description: |
+            `expired` with `decided_at`: it was approved, and not used in time.
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+        used_at:
+          type: [string, 'null']
           format: date-time
     Consent:
       type: object

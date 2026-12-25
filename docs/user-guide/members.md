@@ -17,6 +17,7 @@ You use apps that sign you in through Matura. This page covers joining, signing 
 - [How to ask the assistant](#how-to-ask-the-assistant)
 - [How to choose or switch organisation](#how-to-choose-or-switch-organisation)
 - [How to create or leave an organisation](#how-to-create-or-leave-an-organisation)
+- [How to answer a request for approval](#how-to-answer-a-request-for-approval)
 - [How to look after your account](#how-to-look-after-your-account)
 - [How to download your data, or delete your account](#how-to-download-your-data-or-delete-your-account)
 - [What deleting your account erases](#what-deleting-your-account-erases)
@@ -324,6 +325,18 @@ If you belong to more than one organisation, you are asked which one to use.
 2. On your own line, click **Leave** and confirm.
 
 The last owner cannot leave. Make someone else an owner first.
+
+## How to answer a request for approval
+
+An app can ask you before an agent does something, such as sending a report. You see "1 request is waiting for your
+answer" when you open Matura, and may get a message by email.
+
+1. Click **Answer**, or open the link in the message and sign in.
+2. Read who wants to do what. What stands after "says:" is the app's own text.
+3. Click **Approve** to let it happen once, or **Refuse**. If you did not expect the request, refuse it.
+
+Nobody can answer for you. A request you do not answer runs out, often after ten minutes, and nothing happens. Your
+answer is in your organisation's audit log.
 
 ## How to look after your account
 

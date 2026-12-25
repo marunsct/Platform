@@ -121,6 +121,9 @@ var tenantTables = []tenantTable{
 		WHERE tenant_id = '{t}'`},
 	{name: "agent_oversight", column: "tenant_id", seed: `INSERT INTO agent_oversight (tenant_id, app_id, event_id, kind,
 		agent_id, person_id, action, occurred_at) VALUES ('{t}', '{app}', 'e', 'stop', gen_random_uuid(), '{u}', 'a', now())`},
+	{name: "approval", column: "tenant_id", seed: `INSERT INTO approval (id, tenant_id, app_id, request_id, agent_id,
+		person_id, permission, summary, state, expires_at) VALUES (gen_random_uuid(), '{t}', '{app}', 'r',
+		gen_random_uuid(), '{u}', 'p', 's', 'pending', now())`},
 	// the assistant's: the person's own as well as the tenant's (docs/review/2026-11-29-assistant.md §7)
 	{name: "assistant_conversation", column: "tenant_id", seed: `INSERT INTO assistant_conversation (id, tenant_id, user_id,
 		expires_at) VALUES (gen_random_uuid(), '{t}', '{u}', now() + interval '1 day')`},
