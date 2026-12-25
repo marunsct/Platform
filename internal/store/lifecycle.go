@@ -267,7 +267,7 @@ var tenantDataTables = []string{"tenant_domain", "scim_token", "scim_group_membe
 	// role collections (collections.go): the links to grants first, the collections last
 	"role_collection_grant", "role_collection_assignment", "role_collection_item", "role_collection",
 	"invitation", "access_review_item", "access_review",
-	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export",
+	"support_access", "agent_consent", "api_key", "security_policy", "billing_customer", "tenant_export",
 	"signup_link", "audit_sink", "token_revocation"}
 
 // purgeTenantData removes, in the caller's transaction, what of a deleted tenant identifies its people or claims a

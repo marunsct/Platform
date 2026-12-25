@@ -567,12 +567,15 @@ export interface SecurityPolicy {
   idle_timeout: number | null; // seconds; null: installation default
   allowed_email_domains: string[];
   ip_allowlist: string[];
+  /** Absent from a server older than API keys. */
+  api_keys?: "on" | "off";
+  api_key_max_days?: number | null; // null: 365
   version: number;
   updated_at: string | null;
 }
 
 /** A policy as PUT takes it: the whole of it. */
-export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist">;
+export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist" | "api_keys" | "api_key_max_days">;
 
 /** A Keycloak session of a member (spec §16.3). */
 export interface Session {

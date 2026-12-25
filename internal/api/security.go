@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -171,6 +172,9 @@ type policyIO struct {
 	IdleTimeout         *int     `json:"idle_timeout"`
 	AllowedEmailDomains []string `json:"allowed_email_domains"`
 	IPAllowlist         []string `json:"ip_allowlist"`
+	// what an API key may be here; left out, each stays as it is (a client written before them does not know them)
+	APIKeys       json.RawMessage `json:"api_keys"`
+	APIKeyMaxDays json.RawMessage `json:"api_key_max_days"` // null removes the organisation's limit
 }
 
 func (s *Server) getSecurityPolicy(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +233,15 @@ func (s *Server) putSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 			pfx = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
 		}
 		p.IPAllowlist = append(p.IPAllowlist, pfx)
+	}
+	if in.APIKeys != nil && (json.Unmarshal(in.APIKeys, &p.APIKeys) != nil || p.APIKeys == "") {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "api_keys must be on or off")
+		return
+	}
+	p.KeepAPIKeyMaxDays = in.APIKeyMaxDays == nil
+	if !p.KeepAPIKeyMaxDays && json.Unmarshal(in.APIKeyMaxDays, &p.APIKeyMaxDays) != nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "api_key_max_days must be a whole number, or null")
+		return
 	}
 	// nobody locks themself out; operators are not bound by the list
 	if ip := s.clientIP(r); !sc.Operator && !p.AllowsIP(ip) {

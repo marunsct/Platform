@@ -39,7 +39,8 @@ describe("deleting an organisation", () => {
     fireEvent.change(screen.getByLabelText("Type the organisation's name to confirm"), { target: { value: "Acme" } });
     fireEvent.click(confirm);
     await screen.findByText("Acme is pending deletion");
-    expect(screen.getByRole("main").textContent).toMatch(/Mar 15, 2027|15 Mar 2027/);
+    // the toast says it first, then the page
+    await waitFor(() => expect(screen.getByRole("main").textContent).toMatch(/Mar 15, 2027|15 Mar 2027/));
     expect(calls).toContain("DELETE /v1/tenants/t1");
     fireEvent.click(screen.getByRole("button", { name: "Restore organisation" }));
     await screen.findByRole("button", { name: "Delete organisation" });

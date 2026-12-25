@@ -137,8 +137,9 @@ type Principal struct {
 	SessionID     string
 	ClientID      string
 	IsService     bool
-	Kind          string // human, service or agent
-	Actor         *Actor // nil unless an agent acts for UserID
+	Kind          string  // human, service or agent
+	Actor         *Actor  // nil unless an agent acts for UserID
+	APIKey        *APIKey // nil unless the request came with an API key (APIKeys); UserID is then its holder
 	Claims        *Claims
 }
 

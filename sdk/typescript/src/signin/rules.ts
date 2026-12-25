@@ -30,6 +30,7 @@ export const OTHER_ERRORS = {
   step_up_required: 401,
   invalid_token: 401,
   cross_site: 403,
+  key_not_allowed: 403,
   too_many_permissions: 400,
   permissions_not_expanded: 500,
   method_not_allowed: 405,

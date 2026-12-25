@@ -160,7 +160,7 @@ const group = (label: string, ...prefixes: string[]): ActionGroup => ({ label, v
 /** What the filter of an organisation's log offers. */
 export const TENANT_GROUPS: ActionGroup[] = [
   group("People", "membership.", "invitation.", "user.", "signup", "member."),
-  group("Access", "grant.", "role_collection.", "app.role.", "tenant.access.", "access_review.", "authz."),
+  group("Access", "grant.", "api_key.", "role_collection.", "app.role.", "tenant.access.", "access_review.", "authz."),
   group("Apps", "tenant_app.", "app.", "binding.", "placement."),
   group("Sign-in and security", "sso.", "scim", "domain.", "security_policy.", "session.", "user.sign", "account.", "member.", "revocation.", "tenant_key."),
   group("Agents", "agent.", "assistant."),

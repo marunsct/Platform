@@ -36,6 +36,7 @@ roles they are given.
 - [How to set up single sign-on](#how-to-set-up-single-sign-on)
 - [How to sync people from your directory](#how-to-sync-people-from-your-directory)
 - [How to create a service account or AI agent](#how-to-create-a-service-account-or-ai-agent)
+- [How to manage API keys](#how-to-manage-api-keys)
 - [How to read and export the audit log](#how-to-read-and-export-the-audit-log)
 - [How to download an app's data](#how-to-download-an-apps-data)
 - [How to answer a support request](#how-to-answer-a-support-request)
@@ -380,6 +381,8 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
    | **Longest sign-in, in minutes** | People sign in again after this long. |
    | **Sign out after idle, in minutes** | Ends sign-ins nobody uses. |
    | **Email domains that may be invited** | One per line. Empty means any address. |
+   | **API keys** | Whether scripts may use your apps with [API keys](#how-to-manage-api-keys). Admins can turn them off; only owners allow them again. |
+   | **Longest life of a key, in days** | For keys made from then on. Empty means 365. |
    | **IP allow-list** | Network addresses members may use Matura from: this portal and Matura's own API. It does not cover your apps. Empty means anywhere. Only owners change it. |
 
 3. Click **Save security policy**.
@@ -453,6 +456,18 @@ These are sign-ins for programs, not people.
 and stay as they are. If a part cannot be saved, the dialog says which and what was saved. **Rotate** makes a new secret
 (the old one stops at once) and shows the request again. **Deactivate** stops it. More:
 [agents guide](../guide/agents.md).
+
+## How to manage API keys
+
+An **API key** lets a script use one app without signing in. People make their own under **My account**; you make keys for
+service accounts.
+
+1. Open **Agents**. On the row of a service account, click **API keys**, then **New key**.
+2. Choose the app, a name, what the key may do and when it expires. Click **Make key**.
+3. Copy the key now. It is shown once.
+
+**You should see** the key in the list, with its first characters. Click **Revoke** to stop it; apps may take it for one
+more minute. To allow no keys at all, see [security rules](#how-to-set-security-rules). More: [API keys](../guide/api-keys.md).
 
 ## How to read and export the audit log
 

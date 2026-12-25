@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** The sign-in kit's core on fetch's `Request` and `Response` (contract §13): the frameworks' adapters call it. */
 
+import { APIKeysUnavailable, isApiKey } from "../api-keys.js";
 import { b64url, hex, random, sameText, sha256, text, unb64url } from "../bytes.js";
 import type { Principal } from "../principal.js";
 import { InvalidToken, KeysUnavailable, PermissionsUnavailable, bearer } from "../tokens.js";
@@ -30,9 +31,9 @@ export const HANDED = "x-matura-session";
 export interface RequireOptions {
   /** A permission the person needs. */
   permission?: string;
-  /** The person must have signed in with a second factor. */
+  /** The person must have signed in with a second factor. An API key is refused. */
   stepUp?: boolean;
-  /** Also accept `Authorization: Bearer`, for agents and scripts; the cookie is then not looked at. */
+  /** Also accept `Authorization: Bearer`, for agents and scripts, and API keys where the kit has `apiKeys`; the cookie is then not looked at. */
   bearer?: boolean;
 }
 
@@ -308,6 +309,15 @@ export class Core {
     }
   }
 
+  private async byApiKey(key: string): Promise<Principal | null> {
+    try {
+      return await this.settings.apiKeys!.verify(key);
+    } catch (err) {
+      if (err instanceof APIKeysUnavailable) throw new Unavailable(err.message);
+      throw err;
+    }
+  }
+
   // --- refreshing ---
 
   private async lock(id: string): Promise<() => Promise<void>> {
@@ -508,10 +518,14 @@ export class Core {
       ctx.bearer = true;
       ctx.page = false;
       const token = /\s\S/.test(authorization) ? bearer(authorization) : "";
-      const principal = await this.verified(token);
+      const byKey = this.settings.apiKeys && isApiKey(token);
+      const principal = byKey ? await this.byApiKey(token) : await this.verified(token);
       if (!principal) throw new SignInRefused("invalid_token");
       if (!principal.tenantId) throw new SignInRefused("no_organisation");
-      got = { session: this.toSession(principal, token, Number(principal.claims["exp"])) };
+      // a key is not handed on: another service must not get it as if it were a token
+      got = { session: principal.apiKey
+        ? new Session(principal, "", principal.apiKey.expiresAt, () => Promise.reject(new SignInRefused("key_not_allowed")))
+        : this.toSession(principal, token, Number(principal.claims["exp"])) };
     } else {
       if (!["GET", "HEAD", "OPTIONS"].includes(ctx.method) && !sameSite(ctx.headers, this.settings.appUrl)) {
         throw new SignInRefused("cross_site");
@@ -526,6 +540,7 @@ export class Core {
     if (need.permission !== undefined && !this.may(principal, need.permission)) {
       throw new SignInRefused("forbidden", { permission: need.permission });
     }
+    if (need.stepUp && principal.apiKey) throw new SignInRefused("key_not_allowed");
     if (need.stepUp && !principal.mfa) throw this.stepUp(ctx, principal.tenantId ?? "");
   }
 

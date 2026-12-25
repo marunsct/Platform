@@ -10,7 +10,7 @@ import { useConnection } from "../app/sso";
 import { Card, QueryView, errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { SSOConnection, SecurityPolicy, SecurityPolicyBody } from "../lib/types";
-import { Button, Checkbox, ConfirmDialog, Field, InlineAlert, Input, Section, Textarea, useToast } from "../ui";
+import { Button, Checkbox, ConfirmDialog, Field, InlineAlert, Input, Section, Select, Textarea, useToast } from "../ui";
 
 /** A session limit is typed in minutes and sent in seconds. */
 const minutes = (seconds: number | null) => (seconds === null ? "" : String(Number((seconds / 60).toFixed(2))));
@@ -31,6 +31,8 @@ const typed = (p: SecurityPolicy) => ({
   idle: minutes(p.idle_timeout),
   domains: p.allowed_email_domains.join("\n"),
   ranges: p.ip_allowlist.join("\n"),
+  keys: p.api_keys ?? "on",
+  keyDays: p.api_key_max_days ? String(p.api_key_max_days) : "",
 });
 type Typed = ReturnType<typeof typed>;
 
@@ -57,7 +59,7 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     setForm({ ...now, ...kept });
     if (Object.keys(kept).length) setChanged(true);
   }
-  const { mfa, maxAge, idle, domains, ranges } = form;
+  const { mfa, maxAge, idle, domains, ranges, keys: apiKeys, keyDays } = form;
   const [invalid, setInvalid] = useState("");
   // the policy that waits for a yes, and the version it was made from: it turns the second-factor rule off
   const [asking, setAsking] = useState<{ body: SecurityPolicyBody; version: number } | null>(null);
@@ -83,8 +85,12 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     const session_max_age = seconds(maxAge, p.session_max_age);
     const idle_timeout = seconds(idle, p.idle_timeout);
     if (session_max_age === undefined || idle_timeout === undefined) return setInvalid("Give session times as a number of minutes, or leave them empty.");
+    const api_key_max_days = keyDays.trim() ? Number(keyDays) : null;
+    if (api_key_max_days !== null && !(Number.isInteger(api_key_max_days) && api_key_max_days >= 1 && api_key_max_days <= 365)) return setInvalid("Give the longest life of a key as 1 to 365 days, or leave it empty.");
     setInvalid("");
-    const next = { version: p.version, body: { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges) } };
+    // a server that does not know API keys refuses their fields
+    const forKeys = p.api_keys ? { api_keys: apiKeys, api_key_max_days } : {};
+    const next = { version: p.version, body: { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges), ...forKeys } };
     if (p.require_mfa && !mfa) return setAsking(next);
     save.mutate(next);
   };
@@ -124,6 +130,22 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
             <Field label="IP allow-list" hint={`Addresses or CIDR ranges members may use the API from, one per line. Empty: anywhere.${owner ? "" : " Only owners change this."}`}>
               {(id) => <Textarea id={id} rows={3} placeholder="203.0.113.0/24" className="font-mono" readOnly={!owner} value={ranges} onChange={(e) => set({ ranges: e.target.value })} />}
             </Field>
+            {p.api_keys ? (
+              <>
+                {/* allowing them again is the owners' decision, as turning the second-factor rule off is */}
+                <Field label="API keys" hint={`A key works without a second factor. Not allowed: every key stops within a minute.${p.api_keys === "off" && !owner ? " Only owners allow them again." : ""}`}>
+                  {(id) => (
+                    <Select id={id} value={apiKeys} disabled={p.api_keys === "off" && !owner} onChange={(e) => set({ keys: e.target.value as "on" | "off" })}>
+                      <option value="on">Allowed</option>
+                      <option value="off">Not allowed</option>
+                    </Select>
+                  )}
+                </Field>
+                <Field label="Longest life of a key, in days" hint="For keys made from now on. Empty: 365.">
+                  {(id) => <Input id={id} inputMode="numeric" value={keyDays} onChange={(e) => set({ keyDays: e.target.value })} />}
+                </Field>
+              </>
+            ) : null}
           </div>
           {changed ? (
             <InlineAlert tone="warning" role="alert" title="Someone else changed this policy.">

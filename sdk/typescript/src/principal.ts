@@ -13,6 +13,13 @@ export interface Actor {
   readonly clientId: string | null;
 }
 
+/** The API key a request came with in place of an access token (`apiKeys`). */
+export interface ApiKey {
+  readonly id: string;
+  readonly name: string;
+  readonly expiresAt: Date;
+}
+
 const KINDS: readonly string[] = ["human", "service", "agent"];
 
 function kindOf(c: Claims): PrincipalKind {
@@ -52,6 +59,7 @@ export interface PrincipalInit {
   isService?: boolean;
   kind?: PrincipalKind;
   actor?: Actor | null;
+  apiKey?: ApiKey;
   claims?: Claims;
 }
 
@@ -71,7 +79,8 @@ function strings(v: unknown): string[] {
  *
  * `kind` is what `userId` is: `human`, `service` (a tenant service account) or `agent` (an AI agent). `actor` is set
  * on a delegated token: an agent acting for the person in `userId`, whose `permissions` are already only those both
- * have. Record both in your audit log.
+ * have. Record both in your audit log. `apiKey` is set when the request came with an API key, not a token: `userId` is
+ * then its holder.
  */
 export class Principal {
   readonly userId: string;
@@ -93,6 +102,8 @@ export class Principal {
   readonly isService: boolean;
   readonly kind: PrincipalKind;
   readonly actor: Actor | null;
+  /** Only there when the request came with an API key. */
+  declare readonly apiKey?: ApiKey;
   readonly claims: Claims;
 
   constructor(init: PrincipalInit) {
@@ -115,6 +126,7 @@ export class Principal {
     this.kind = init.kind ?? (init.isService ? "service" : "human");
     this.isService = init.isService ?? this.kind !== "human";
     this.actor = init.actor ?? null;
+    if (init.apiKey) this.apiKey = init.apiKey;
     this.claims = init.claims ?? {};
   }
 

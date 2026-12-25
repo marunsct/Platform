@@ -113,7 +113,9 @@ app.get("/api/notes", signIn.requireUser({ bearer: true }), list);  // also Auth
 
 Without a session a page goes to sign-in and comes back; any other request gets 401 with
 `{"error": "signed_out", "sign_in_url": …}`. A missing permission is 403. A request that changes something must come from
-the app's own pages (`Origin`), or it is refused. Both functions also fit Connect and `node:http`: they take
+the app's own pages (`Origin`), or it is refused. With `MATURA_URL` and `MATURA_APP_SECRET` set, a route with `bearer` takes
+[API keys](../../docs/guide/api-keys.md) too; `principal.apiKey` then says which. Without the kit: `apiKeys(client, app).verify(value)`.
+Both functions also fit Connect and `node:http`: they take
 `(req, res, next)`.
 
 ### Next.js (App Router)

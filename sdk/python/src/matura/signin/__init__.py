@@ -27,6 +27,8 @@ from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..apikeys import ApiKeys
+from ..feed import MaturaAPI
 from ..principal import Principal
 from ..revocations import Revocations
 from ..tokens import RolePermissionsSource
@@ -54,9 +56,9 @@ class Session:
     """Who sent the request. As text it names the person and the organisation, never a token."""
 
     principal: Principal
-    #: For calls to other services that accept this app's tokens.
+    #: For calls to other services that accept this app's tokens. Empty when the request came with an API key.
     access_token: str = field(repr=False)
-    #: When the access token expires. The session goes on: the kit refreshes it.
+    #: When the access token (or API key) expires. The session goes on: the kit refreshes it.
     expires_at: datetime
     _organisations: Callable[[], Awaitable[list[dict[str, Any]]]] = field(repr=False, compare=False)
 
@@ -79,6 +81,7 @@ class SignIn:
 
     ``error_page`` is a function from an error code (``not_a_member``, ``state``, …) to a FastAPI response or HTML text,
     which may be asynchronous. ``revocations`` and ``role_permissions`` are handed to the :class:`matura.Verifier`.
+    ``api_keys`` (a :class:`matura.ApiKeys`) makes routes with ``bearer`` take API keys too.
     """
 
     def __init__(
@@ -100,6 +103,7 @@ class SignIn:
         error_page: Callable[[str], Any] | None = None,
         revocations: Revocations | None = None,
         role_permissions: RolePermissionsSource | None = None,
+        api_keys: ApiKeys | None = None,
     ):
         for name, value in (("issuer", issuer), ("client_id", client_id), ("app_url", app_url),
                             ("session_secret", session_secret)):
@@ -118,6 +122,7 @@ class SignIn:
         self.matura_url = matura_url.rstrip("/")
         self.portal_url = portal_url or (f"{self.matura_url}/portal/" if self.matura_url else None)
         self.error_page = error_page
+        self.api_keys = api_keys
         self.names = rules.CookieNames.of(self.app_url)
         sessions, self.signin_keys = session.read_secrets(session_secret)
         self.http = Http()
@@ -130,7 +135,10 @@ class SignIn:
     def from_env(cls, **options: Any) -> SignIn:
         """The kit with the settings of the environment: ``MATURA_ISSUER``, ``MATURA_ISSUER_INTERNAL``,
         ``MATURA_CLIENT_ID`` (else ``MATURA_AUDIENCE``), ``MATURA_CLIENT_SECRET``, ``MATURA_APP_URL``,
-        ``MATURA_SESSION_SECRET``, ``MATURA_URL`` and ``MATURA_PORTAL_URL``. ``options`` win over them."""
+        ``MATURA_SESSION_SECRET``, ``MATURA_URL`` and ``MATURA_PORTAL_URL``. ``options`` win over them.
+
+        With ``MATURA_URL`` and ``MATURA_APP_SECRET``, the app's own secret, API keys are verified too; ``MATURA_APP`` is
+        the app's slug when that is not its client id."""
         env = os.environ.get
         found = {
             "issuer": env("MATURA_ISSUER", ""), "internal_issuer": env("MATURA_ISSUER_INTERNAL", ""),
@@ -139,7 +147,11 @@ class SignIn:
             "session_secret": env("MATURA_SESSION_SECRET", ""), "matura_url": env("MATURA_URL", ""),
             "portal_url": env("MATURA_PORTAL_URL", ""),
         }
-        return cls(**{**found, **options})
+        given = {**found, **options}
+        if "api_keys" not in given and given["matura_url"] and given["client_id"] and env("MATURA_APP_SECRET"):
+            given["api_keys"] = ApiKeys(MaturaAPI(given["matura_url"], env("MATURA_APP") or given["client_id"],
+                                                  given["client_id"], env("MATURA_APP_SECRET", "")))
+        return cls(**given)
 
     # FastAPI is imported below only, so that the SDK works without it
 
@@ -171,7 +183,8 @@ class SignIn:
         Without a session a page goes to sign-in and comes back; any other request is answered 401. ``permission`` is
         needed on top (403), and with ``step_up`` a second factor, which the person is asked for. A request that changes
         something must come from the app's own pages (403). With ``bearer`` the route also takes an access token in
-        ``Authorization: Bearer``, from an agent or a script; the cookie is then not looked at.
+        ``Authorization: Bearer``, from an agent or a script, or an API key where the kit has ``api_keys``; the cookie is then not looked at. An API
+        key has no second factor, so ``step_up`` refuses it (403).
 
         ``Depends(signin.require)``, without the call, would protect nothing: FastAPI refuses it at start."""
         return self._web.require(permission, step_up, bearer)

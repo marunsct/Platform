@@ -103,6 +103,9 @@ async def drop(id: str, s: Session = Depends(signin.require(permission="note.wri
 async def api(s: Session = Depends(signin.require(bearer=True))): ...   # or Authorization: Bearer, for agents
 ```
 
+With `MATURA_URL` and `MATURA_APP_SECRET` set, a route with `bearer=True` takes [API keys](../../docs/guide/api-keys.md) too;
+`s.principal.api_key` then says which. Without the kit: `await ApiKeys(MaturaAPI(…)).verify(value)`.
+
 `MATURA_SESSION_SECRET` is `openssl rand -base64 32`; to change it, put the new one first and the old one after a comma for
 12 hours. The manifest needs `auth.redirect_uris: [<app>/auth/callback]` and `auth.post_logout_redirect_uris: [<app>/]`.
 Without a session a page goes to sign-in and comes back; other requests get 401 with `sign_in_url`. Sign out and switch

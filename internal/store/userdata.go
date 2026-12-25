@@ -26,6 +26,8 @@ type UserData struct {
 	Assistant []AssistantExport `json:"assistant_conversations"`
 	// Identities are the Google and GitHub accounts linked to theirs, as Matura last saw them (identities.go).
 	Identities []UserIdentity `json:"identities"`
+	// APIKeys describes their API keys that were not revoked, without the keys (apikeys.go).
+	APIKeys []APIKey `json:"api_keys"`
 }
 
 // UserMembership is a membership with its tenant's name, in any state.
@@ -104,15 +106,21 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 		if out.Identities, err = exportUserIdentities(ctx, tx, userID); err != nil {
 			return err
 		}
+		if out.APIKeys, err = collectAPIKeys(tx.Query(ctx, `SELECT `+apiKeyCols+apiKeyFrom+` WHERE k.holder_id = $1`+
+			apiKeyListed+` ORDER BY k.created_at, k.id`, userID)); err != nil {
+			return err
+		}
 		return audit(ctx, tx, uuid.Nil, "user.exported", "users/"+userID.String(), map[string]any{
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
 			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
-			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities)})
+			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities),
+			"api_keys": len(out.APIKeys)})
 	})
 	if err == nil {
 		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
 	}
 	out.Assistant, out.Identities = nonNilSlice(out.Assistant), nonNilSlice(out.Identities)
+	out.APIKeys = nonNilSlice(out.APIKeys)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)
 	return out, err
