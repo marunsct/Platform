@@ -1327,6 +1327,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([Portal API](docs/spec/04-portal-api.md), [guide](docs/guide/portals.md)); the client library
   `@matura/sdk/portal` and `sdk/portal-starter`. `MATURA_EXTERNAL_PORTALS` (on by default), the plan feature
   `external_portal`, and `DELETE /admin/v1/tenants/{tid}/portal/external` for operators.
+- **Enabling an app can let everyone in**: the dialog, and `default_role` on `PUT /v1/tenants/{tid}/apps/{app}`, give the
+  app's default role to nobody (as before), to everyone who joins from now on, or to every member, by the role
+  collection "Everyone" ([guide](docs/user-guide/organisation-admins.md#how-to-let-everyone-use-an-app)).
 - **Role collections**: bundles of roles of several apps, given to members, directory groups (a SCIM group mapping
   may name a collection), invitations, sign-up links or everyone who joins; materialised as ordinary grants. At most
   100 per organisation and 50 roles each; a change reaching more than 1,000 people answers 202 and is applied in the

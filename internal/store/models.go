@@ -91,6 +91,11 @@ type TenantApp struct {
 	Placement *Placement `json:"placement,omitempty"`
 	// RolesGranted is how many roles people hold in the app by a grant; in the organisation's own list of its apps only.
 	RolesGranted *int `json:"roles_granted,omitempty"`
+	// DefaultRole is what enabling the app with a choice about its default role gave; in that answer only.
+	DefaultRole *DefaultRoleGiven `json:"default_role,omitempty"`
+	// EveryoneRole is the role of the app that everyone who joins gets by a role collection; in the organisation's own
+	// list of its apps only.
+	EveryoneRole *EveryoneRole `json:"everyone_role,omitempty"`
 }
 
 type Placement struct {

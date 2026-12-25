@@ -3,6 +3,7 @@
 import type { ApiClient } from "./api";
 import type {
   Agent,
+  DefaultRoleChoice,
   Domain,
   DomainsState,
   Entitlements,
@@ -157,7 +158,7 @@ export function endpoints(api: ApiClient) {
 
     apps: () => items(api.get<Items<App>>("/v1/apps")),
     tenantApps: (tid: string) => items(api.get<Items<TenantApp>>(`${t(tid)}/apps`)),
-    enableApp: (tid: string, app: string) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`),
+    enableApp: (tid: string, app: string, body?: { default_role: DefaultRoleChoice }) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`, body),
     disableApp: (tid: string, app: string) => api.del(`${t(tid)}/apps/${encodeURIComponent(app)}`),
 
     grants: (tid: string, q: GrantQuery) => api.get<Items<Grant>>(`${t(tid)}/grants?${query(q)}`),

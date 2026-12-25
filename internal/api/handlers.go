@@ -740,7 +740,7 @@ func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, false)
+	sc, member, err := s.tenantAccess(r, tid, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -749,6 +749,12 @@ func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	// role collections are read by who manages the organisation, and by operators
+	if !slices.Contains([]string{"owner", "admin", "operator", "support"}, member.TenantRole) {
+		for i := range out {
+			out[i].EveryoneRole = nil
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }
@@ -763,15 +769,36 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.EnableApp(r.Context(), sc, tid, r.PathValue("app"))
+	var in struct {
+		DefaultRole string `json:"default_role"`
+	}
+	if !decodeOptional(w, r, &in) {
+		return
+	}
+	out, err := s.store.EnableAppFor(r.Context(), sc, tid, r.PathValue("app"), in.DefaultRole)
 	if err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, defaultRoleProblem(err))
 		return
 	}
 	if out.Placement != nil && !seesInstallation(r, member) {
 		out.Placement.HideInstallation()
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// defaultRoleProblem is the answer to a refused choice of who gets the app's default role; any other error is itself.
+func defaultRoleProblem(err error) error {
+	switch {
+	case errors.Is(err, store.ErrDefaultRoleFullAccess):
+		return &apiProblem{http.StatusUnprocessableEntity, "default-role-full-access", err.Error()}
+	case errors.Is(err, store.ErrEveryoneNotOnJoin):
+		return &apiProblem{http.StatusConflict, "everyone-not-on-join", err.Error()}
+	case errors.Is(err, store.ErrEveryoneFullAccess):
+		return &apiProblem{http.StatusConflict, "everyone-full-access", err.Error()}
+	case errors.Is(err, store.ErrAccessChangePending):
+		return &apiProblem{http.StatusConflict, "access-change-pending", err.Error()}
+	}
+	return err
 }
 
 func (s *Server) disableApp(w http.ResponseWriter, r *http.Request) {

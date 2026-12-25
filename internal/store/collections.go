@@ -30,7 +30,7 @@ import (
 // Locks. Every change that reconciles collections holds the tenant's lock (lockTenant) before any row it changes, as
 // membership changes do; reconcileCollections takes it itself when the caller has not (a no-op when it has), so a
 // caller that locks rows first risks a deadlock Postgres breaks, never a wrong result. RevokeGrant and RevokeGrants
-// lock the tenant first when it uses collections (lockForCollections).
+// lock the tenant first as well (lockForCollections).
 //
 // What a person holds wants a role; it is granted when the person is an active member and the app is active and
 // enabled and the workspace (if any) active, and it is kept, once granted, as long as a collection the person holds
@@ -171,13 +171,11 @@ func usesCollections(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (bool, 
 	return used, err
 }
 
-// lockForCollections takes the tenant's lock when the tenant uses collections, for a change that will reconcile
-// them; it must come before the change locks any row.
+// lockForCollections takes the tenant's lock for a change that will reconcile collections; it must come before the
+// change locks any row. It does so whether or not the tenant uses collections yet: the first use may come meanwhile
+// (an app enabled for everyone, defaultrole.go), and a grant made refers to the tenant's row, which who joins or
+// enables holds while they wait for the audit chain.
 func lockForCollections(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
-	used, err := usesCollections(ctx, tx, tenantID)
-	if err != nil || !used {
-		return err
-	}
 	return lockTenant(ctx, tx, tenantID)
 }
 
@@ -467,7 +465,7 @@ func reconcileCollectionsOfApp(ctx context.Context, tx pgx.Tx, tenantID, appID u
 
 // reconcileCollectionsOfWorkspace gives the roles collections name in a workspace to the people who hold those
 // collections, once the workspace is active again (archiving it left their grants alone, but no grant was made while
-// it was archived). The caller holds lockTenant when the tenant uses collections (lockForCollections).
+// it was archived). The caller holds lockTenant (lockForCollections).
 func reconcileCollectionsOfWorkspace(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID) error {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT h.user_id FROM (`+collectionHolders("")+`) h
 		WHERE EXISTS (SELECT 1 FROM role_collection_item i WHERE i.tenant_id = $1 AND i.collection_id = h.collection_id
@@ -1451,65 +1449,72 @@ func (s *Store) AssignCollectionMany(ctx context.Context, sc Scope, tenantID, id
 		return out, false, invalid("give user_ids (1 to %d people) or all_members", MaxAssignPeople)
 	}
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		out, applying = CollectionAssigned{}, false
-		if err := lockTenant(ctx, tx, tenantID); err != nil {
-			return err
-		}
-		c, err := getCollection(ctx, tx, tenantID, id, true)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `SELECT m.user_id, EXISTS (SELECT 1 FROM role_collection_assignment a
-				WHERE a.collection_id = $2 AND a.user_id = m.user_id AND a.subject = 'user')
-			FROM membership m JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 AND m.status = 'active' AND u.kind = 'human' AND ($3 OR m.user_id = ANY($4))
-			ORDER BY m.user_id`, tenantID, id, all, users)
-		if err != nil {
-			return err
-		}
-		var added, assignments []uuid.UUID
-		var user uuid.UUID
-		var has bool
-		if _, err := pgx.ForEachRow(rows, []any{&user, &has}, func() error {
-			if has {
-				out.Already++
-				return nil
-			}
-			added, assignments = append(added, user), append(assignments, ids.New())
-			return nil
-		}); err != nil {
-			return err
-		}
-		out.Assigned = len(added)
-		if !all {
-			asked := map[uuid.UUID]bool{}
-			for _, u := range users {
-				asked[u] = true
-			}
-			if missing := len(asked) - out.Assigned - out.Already; missing > 0 {
-				return invalid("%d of the people are not active members of this organisation; nobody was given the collection", missing)
-			}
-		}
-		if len(added) == 0 {
-			return nil
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO role_collection_assignment (id, tenant_id, collection_id, subject, user_id,
-				source, created_by)
-			SELECT x.id, $1, $2, 'user', x.user_id, 'manual', $3 FROM unnest($4::uuid[], $5::uuid[]) AS x(id, user_id)`,
-			tenantID, id, nilIfZero(ActorFrom(ctx).ID), assignments, added); err != nil {
-			return mapErr(err)
-		}
-		if applying, err = applyToPeople(ctx, tx, tenantID, c, added); err != nil {
-			return err
-		}
-		data := map[string]any{"id": id, "name": c.Name, "subject": "user", "source": "manual", "people": len(added),
-			"all_members": all, "applying": applying}
-		if !all { // at most MaxAssignPeople; with all, the assignments say who
-			data["user_ids"] = added
-		}
-		return audit(ctx, tx, tenantID, "role_collection.assigned", collectionTarget(tenantID, id), data)
+		var err error
+		out, applying, err = assignCollectionMany(ctx, tx, tenantID, id, users, all)
+		return err
 	})
 	return out, applying, err
+}
+
+// assignCollectionMany is AssignCollectionMany in the caller's transaction, under the tenant's lock.
+func assignCollectionMany(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, users []uuid.UUID, all bool) (
+	out CollectionAssigned, applying bool, err error) {
+	if err := lockTenant(ctx, tx, tenantID); err != nil {
+		return out, applying, err
+	}
+	c, err := getCollection(ctx, tx, tenantID, id, true)
+	if err != nil {
+		return out, applying, err
+	}
+	rows, err := tx.Query(ctx, `SELECT m.user_id, EXISTS (SELECT 1 FROM role_collection_assignment a
+			WHERE a.collection_id = $2 AND a.user_id = m.user_id AND a.subject = 'user')
+		FROM membership m JOIN app_user u ON u.id = m.user_id
+		WHERE m.tenant_id = $1 AND m.status = 'active' AND u.kind = 'human' AND ($3 OR m.user_id = ANY($4))
+		ORDER BY m.user_id`, tenantID, id, all, users)
+	if err != nil {
+		return out, applying, err
+	}
+	var added, assignments []uuid.UUID
+	var user uuid.UUID
+	var has bool
+	if _, err := pgx.ForEachRow(rows, []any{&user, &has}, func() error {
+		if has {
+			out.Already++
+			return nil
+		}
+		added, assignments = append(added, user), append(assignments, ids.New())
+		return nil
+	}); err != nil {
+		return out, applying, err
+	}
+	out.Assigned = len(added)
+	if !all {
+		asked := map[uuid.UUID]bool{}
+		for _, u := range users {
+			asked[u] = true
+		}
+		if missing := len(asked) - out.Assigned - out.Already; missing > 0 {
+			return out, applying, invalid("%d of the people are not active members of this organisation; nobody was given the collection", missing)
+		}
+	}
+	if len(added) == 0 {
+		return out, applying, nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO role_collection_assignment (id, tenant_id, collection_id, subject, user_id,
+			source, created_by)
+		SELECT x.id, $1, $2, 'user', x.user_id, 'manual', $3 FROM unnest($4::uuid[], $5::uuid[]) AS x(id, user_id)`,
+		tenantID, id, nilIfZero(ActorFrom(ctx).ID), assignments, added); err != nil {
+		return out, applying, mapErr(err)
+	}
+	if applying, err = applyToPeople(ctx, tx, tenantID, c, added); err != nil {
+		return out, applying, err
+	}
+	data := map[string]any{"id": id, "name": c.Name, "subject": "user", "source": "manual", "people": len(added),
+		"all_members": all, "applying": applying}
+	if !all { // at most MaxAssignPeople; with all, the assignments say who
+		data["user_ids"] = added
+	}
+	return out, applying, audit(ctx, tx, tenantID, "role_collection.assigned", collectionTarget(tenantID, id), data)
 }
 
 // applyToPeople reconciles the people a change of the collection concerns now, or marks the collection applying for

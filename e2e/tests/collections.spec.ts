@@ -117,6 +117,33 @@ test("an invitation that names a collection gives its roles; one that names noth
   expect(grants.map((g) => `${g.app}:${g.role}`)).toEqual([`${TILES.slug}:viewer`]);
 });
 
+test("an app enabled for every member is on a member's portal", async ({ browser, problems }) => {
+  test.setTimeout(150_000);
+  const owner = await personWith(browser, "opener", ["Open"]);
+  const org = owner.orgs[0]!;
+  await tilesApp(await callerAs(browser, "operator"), [{ api: owner.api, id: org.id }]);
+  await owner.api("DELETE", `/v1/tenants/${org.id}/apps/${TILES.slug}`);
+  const member = await newMember(browser, owner.api, "reader-of-all", org.id);
+
+  const { page, close } = await pageOf(browser, owner.cookies, problems);
+  await page.goto(`/portal/t/${org.id}/apps`);
+  await loaded(page, "App access");
+  const card = page.getByRole("region", { name: TILES.name, exact: true });
+  await card.getByRole("button", { name: "Enable" }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: `Enable ${TILES.name}` });
+  await expect(dialog.getByRole("radio", { name: /^Nobody yet/ })).toBeChecked();
+  await dialog.getByRole("radio", { name: /^Every member/ }).check();
+  await dialog.getByRole("button", { name: "Enable" }).click();
+  await expect(card.getByRole("link", { name: /^everyone who joins gets / })).toBeVisible();
+  await close();
+
+  const person = await pageOf(browser, member.cookies, problems);
+  await person.page.goto("/portal/");
+  await loaded(person.page, "Your apps");
+  await expect(person.page.getByRole("link", { name: `Open ${TILES.name}` })).toBeVisible();
+  await person.close();
+});
+
 test("the review after the change lists what the earlier rule probably gave, and revokes what the owner selects", async ({ browser, problems }) => {
   test.skip(!PSQL, "MATURA_E2E_PSQL is not set");
   test.setTimeout(180_000);
