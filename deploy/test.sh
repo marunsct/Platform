@@ -1005,6 +1005,8 @@ check "O1 no command of the script deletes a volume" bash -c "! grep -nE 'volume
 if out=$(scripts/ci/matura-compose-test.sh 2>&1); then pass "O2 scripts/matura-compose, with a stand-in for Docker ($(grep -c '^ok' <<<"$out") checks)"
 else fail "O2 scripts/matura-compose, with a stand-in for Docker"; grep -A 25 '^FAIL' <<<"$out"; fi
 
+check "O3 a development realm is made a production installation's own" python3 -I deploy/test_adopt_realm.py keycloak/adopt_realm.py
+
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {
   grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml deploy/compose/compose.prod.yaml | grep -vE 'COMPOSE_PROJECT_NAME|image: \*';

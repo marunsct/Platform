@@ -643,3 +643,28 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android
           df -h /
       - run: scripts/ci/single-server.sh
+
+  # A development stack with its data moves to the production set-up, is interrupted, goes back and moves again
+  # (matura-compose adopt, docs/guide/single-server.md)
+  single-server-adopt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            keycloak/extensions/pom.xml
+            keycloak/Dockerfile
+            scripts/ci/keycloak-maven-repo.sh
+      - run: scripts/ci/keycloak-maven-repo.sh
+      - name: Two names for this machine, and room for two stacks
+        run: |
+          echo "127.0.0.1 id.matura.test login.matura.test" | sudo tee -a /etc/hosts
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+          df -h /
+      - run: scripts/ci/adopt.sh

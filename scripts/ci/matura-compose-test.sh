@@ -18,10 +18,43 @@ mkdir -p "$work/bin"
 cat >"$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
 # state in $FAKE: calls (every command line), up (the stack runs), container-id, volume-id, network-id (the label on them),
+# old/<service> (a development stack's containers: running or not) with old-env.<service>, new-data (the new stack has rows),
 # image.<name>, migrate (the status of migrate --check), hook.<step> (run before that step; its status is the step's)
 echo "[${MATURA_IMAGE_TAG:-}] $*" >>"$FAKE/calls"
 hook() { [ ! -x "$FAKE/hook.$1" ] || "$FAKE/hook.$1" "$PPID" || exit; }
 label() { [ -f "$FAKE/$1" ] && cat "$FAKE/$1"; }
+old() { # what is asked about a container of the development stack, old-<service>
+  local id=${!#} s
+  s=${id#old-}
+  case "$*" in
+  *'.State.Running'*) [ -f "$FAKE/old/$s" ] || exit 1; [ "$(cat "$FAKE/old/$s")" = running ] && echo true || echo false ;;
+  *project.config_files*) cat "$FAKE/old-file" ;;
+  *compose.service*) echo "$s|" ;;
+  *compose.project*) echo "$(cat "$FAKE/old-project")|" ;;
+  *.Config.Env*) cat "$FAKE/old-env.$s" ;;
+  *Networks*) echo olddev_default ;;
+  *Config.Image*) echo postgres:16@sha256:old ;;
+  esac
+}
+case "$1 $*" in
+inspect*" old-"*) old "$@"; exit ;;
+"ps "*service=maturad*) [ ! -f "$FAKE/old/maturad" ] || echo old-maturad; exit 0 ;;
+"ps "*"project=olddev"*) for f in "$FAKE"/old/*; do echo "old-${f##*/}"; done; exit 0 ;;
+port*) echo "0.0.0.0:1"; echo "127.0.0.1:${3%/tcp}"; exit 0 ;;
+stop* | start*)
+  for a in "$@"; do case "$a" in old-*) [ "$1" = stop ] && echo exited >"$FAKE/old/${a#old-}" || echo running >"$FAKE/old/${a#old-}" ;; esac; done
+  hook "old-$1"; exit 0 ;;
+exec*" old-postgres "*)
+  [ "$(cat "$FAKE/old/postgres")" = running ] || exit 1
+  case "$*" in
+  *"from pg_database"*) cat "$FAKE/old-databases" 2>/dev/null ;;
+  *"from tuple"*) cat "$FAKE/old-tuples" 2>/dev/null || echo 0 ;;
+  *redirect_uris*) echo "canvas  http://localhost:7777/callback" ;;
+  *webhook_endpoint*) echo "canvas http://172.17.0.1:7777/hooks" ;;
+  *"count(*)"*) echo 3 ;;
+  esac
+  exit 0 ;;
+esac
 case "$1" in
 info) [ "${2:-}" != -f ] || echo /tmp; exit 0 ;;
 ps) [ ! -f "$FAKE/container-id" ] || echo c-any ;;
@@ -45,7 +78,9 @@ run)
   dir=""
   for a in "$@"; do case "$a" in *:/backup) dir=${a%:/backup} ;; esac; done
   case "$*" in
-  *"backup.sh backup"*) hook backup; echo x >"$dir/matura.dump"; echo x >"$dir/keycloak.dump"; echo x >"$dir/openfga.dump"; echo x >"$dir/SHA256SUMS" ;;
+  *"backup.sh backup"*) hook backup; echo x >"$dir/matura.dump"; echo x >"$dir/keycloak.dump"; echo x >"$dir/openfga.dump"
+    for db in matura keycloak openfga; do echo "public.$db 7" >"$dir/$db.counts"; done; echo x >"$dir/SHA256SUMS" ;;
+  *adopt_realm.py*) env | grep '^OLD_\|^KC_ADMIN' >>"$FAKE/realm-environment"; hook realm; echo "done: the addresses"; echo "* the realm's own remark" ;;
   *"backup.sh restore-test"*) hook restore-test ;;
   *"backup.sh restore "*) hook load ;;
   *--encrypt*) echo sealed >"$dir/prod.env.gpg" ;;
@@ -64,11 +99,15 @@ compose)
     : >"$FAKE/up"; for f in container volume network; do sed -n 's/^MATURA_INSTALLATION_ID=//p' "$envfile" >"$FAKE/$f-id"; done ;;
   down) rm -f "$FAKE/up" "$FAKE/container-id" "$FAKE/network-id" ;;
   ps) [ ! -f "$FAKE/up" ] || echo "id-${!#}" ;;
-  exec) case "$*" in *"RENAME TO"*) hook swap ;; *"count(*)"*) echo 3 ;; *operator*) echo "Password     first-password" ;; esac ;;
+  exec) case "$*" in *"RENAME TO"*) hook swap ;; *query_to_xml*) q="$*"; q=${q#*-d }; q=${q%%_*}; hook copied; echo "public.$q ${COPIED:-7}" ;;
+    *"to_regclass('tenant')"*) [ -f "$FAKE/new-data" ] && echo 1 || echo 0 ;; *redirect_uris*) echo "canvas  http://localhost:7777/callback" ;;
+    *webhook_endpoint*) echo "canvas http://172.17.0.1:7777/hooks" ;; *"count(*)"*) echo 3 ;; *operator*) echo "Password     first-password" ;; esac ;;
   run)
     case "$*" in
     *--check*) if [ -f "$FAKE/ahead" ] && [ "$(cat "$FAKE/ahead")" != "$MATURA_IMAGE_TAG" ]; then exit 1; fi
       echo "pending  0999_x.sql"; exit "$(cat "$FAKE/migrate" 2>/dev/null || echo 0)" ;;
+    *"keys rewrap"*) echo "previous $MATURA_KEK_PREVIOUS" >>"$FAKE/rewrap-environment"; hook rewrap; echo "rewrapped 3, unchanged 0, failed none" ;;
+    *"keys status"*) echo "previous ${MATURA_KEK_PREVIOUS:-}" >>"$FAKE/rewrap-environment"; hook keys ;;
     *reconcile*) exit "$(cat "$FAKE/reconcile" 2>/dev/null || echo 0)" ;;
     esac ;;
   cp) echo root >"${!#}" ;;
@@ -78,6 +117,8 @@ SH
 cat >"$work/bin/curl" <<'SH'
 #!/usr/bin/env bash
 case "$*" in *http_code*) printf 204 ;; esac
+case "$*" in *password@-*) [ "$(cat)" = "$(cat "$FAKE/old-admin" 2>/dev/null || echo admin)" ] || exit 22 ;; esac
+exit 0
 SH
 chmod 755 "$work/bin/docker" "$work/bin/curl"
 export PATH=$work/bin:$PATH
@@ -383,6 +424,126 @@ assert (method, path) == ("PUT", "/admin/realms/matura") and "hidden-one" not in
 assert json.loads(body)["smtpServer"] == {"host": "smtp.x.test", "port": "587", "from": "a@x.test", "starttls": "true", "ssl": "false", "auth": "true", "user": "u", "password": "hidden-one"}, body
 PY
 then pass "is set from the settings, never printed, and left alone without them"; else fail "is set from the settings, never printed, and left alone without them"; fi
+
+echo "# a development stack moves here"
+kek=${published[8]}
+develop() { # a running development stack, made from the same checkout as the new one's
+  mkdir "$FAKE/old"; echo olddev >"$FAKE/old-project"; echo "$repo/deploy/compose/compose.yaml" >"$FAKE/old-file"
+  for s in postgres keycloak maturad mailpit openfga; do echo running >"$FAKE/old/$s"; done
+  for s in keycloak-dev-setup sign-in-mode-check agentcanvas; do echo exited >"$FAKE/old/$s"; done; echo running >"$FAKE/old/agentcanvas"
+  printf '%s\n' MATURA_ENV=development MATURA_AUTH=oidc "MATURA_KEK=$kek" MATURA_KEYCLOAK_CLIENT_SECRET=matura-admin-development-secret-0001 \
+    MATURA_SMTP_ADDR=smtp.example.com:587 MATURA_SMTP_FROM=no-reply@example.com MATURA_SMTP_USER=me 'MATURA_SMTP_PASSWORD=mail pa$$' \
+    MATURA_ISSUER=http://localhost:6002/realms/matura MATURA_PUBLIC_URL=http://localhost:6001 MATURA_LANGUAGES=en,ja \
+    MATURA_SOCIAL_GOOGLE_CLIENT_ID=google-id 'MATURA_SOCIAL_GOOGLE_CLIENT_SECRET=goo$gle secret' MATURA_OPERATOR_SECOND_FACTOR=off \
+    MATURA_SOMETHING=else-secret >"$FAKE/old-env.maturad"
+  printf '%s\n' KC_BOOTSTRAP_ADMIN_USERNAME=admin KC_BOOTSTRAP_ADMIN_PASSWORD=admin KC_HTTP_PORT=6002 >"$FAKE/old-env.keycloak"
+  echo POSTGRES_PASSWORD=postgres-dev >"$FAKE/old-env.postgres"
+}
+old_is() { local s; for s in postgres keycloak maturad mailpit openfga; do [ "$(cat "$FAKE/old/$s")" = "$1" ] || return 1; done; }
+nothing_removed() { ! grep -qE '(^| )(rm|down|prune|kill) .*old|olddev.* (down|rm|up)|volume (rm|prune)|--volumes|down +-v' "$FAKE/calls"; }
+adopt() { run adopt "${names[@]}" --tls internal; }
+stage_is() { grep -qx "STAGE=$1" "$work/matura/state/adopt"; }
+fresh; develop; works "adopt --check, before anything is set up" adopt --check
+is "says what it would do, with the apps" grep -q "canvas  http://localhost:7777/callback" <<<"$out"
+is "and which address of an app must be allowed" grep -q "MATURA_OUTBOUND_ALLOW=172.17.0.1" <<<"$out"
+is "and which setting is not carried over, without its value" test "$(grep -c MATURA_SOMETHING <<<"$out") $(grep -c else-secret <<<"$out")" = "1 0"
+is "and leaves an app's own container alone" grep -q "agentcanvas is not Matura's" <<<"$out"
+is "it writes no settings" test ! -e "$env"
+only_looked() { not_called '\] (run|stop|start|compose .* (up|run|build|stop|down))'; }
+is "and changes nothing" only_looked
+for refuse in "MATURA_AUTH=dev|without passwords" "MATURA_ENV=production|not a development stack" "MATURA_DEV_SEED=/x|quick start" "MATURA_KEK_PROVIDER=transit|key service"; do
+  fresh; develop; name=${refuse%%=*}; sed -i "/^$name=/d" "$FAKE/old-env.maturad"; echo "${refuse%|*}" >>"$FAKE/old-env.maturad"
+  stops "a stack with ${refuse%|*}" "${refuse#*|}" adopt "${names[@]}" --tls internal; is "  is not touched" only_looked
+done
+fresh; stops "no development stack" "has no development stack" adopt "${names[@]}" --tls internal
+develop; stops "another name" "called 'other'" adopt --from other
+echo exited >"$FAKE/old/postgres"; stops "one that is stopped" "does not run" adopt --check
+fresh; develop; echo changed >"$FAKE/old-admin"
+stops "Keycloak's administrator has another password" "MATURA_OLD_KEYCLOAK_PASSWORD" adopt "${names[@]}" --tls internal; is "  nothing was touched" only_looked
+MATURA_OLD_KEYCLOAK_PASSWORD=changed works "  which can be given" adopt --check
+fresh; develop; run init "${names[@]}" --tls internal; change MATURA_KEYCLOAK_CLIENT_SECRET matura-admin-development-secret-0001
+stops "settings with a published value" "is published" adopt; is "  nothing was touched" only_looked
+fresh; develop; git clone -q "$origin" "$work/newer"; (cd "$work/newer" && echo x >x && git add x && git commit -qm newer)
+echo "$work/newer/deploy/compose/compose.yaml" >"$FAKE/old-file"
+stops "a development stack that is newer than this checkout" "does not move to an older version" adopt "${names[@]}" --tls internal; rm -rf "$work/newer"
+fresh; develop; echo 5 >"$FAKE/old-tuples"; run init "${names[@]}" --tls internal
+stops "permissions in OpenFGA, which the new set-up has off" "--openfga on" adopt
+
+fresh; develop; adopt; first=$out; is "adopt" test $status = 0
+[ $status = 0 ] || sed 's/^/        /' <<<"$out" | tail -n 30
+is "takes the mail server and languages over" test "$(setting MATURA_SMTP_HOST) $(setting MATURA_SMTP_PASSWORD) $(setting MATURA_LANGUAGES)" = "smtp.example.com 'mail pa\$\$' en,ja"
+is "and Google, as it was" grep -qxF "MATURA_SOCIAL_GOOGLE_CLIENT_SECRET='goo\$gle secret'" "$work/matura/maturad.env"
+is "operators need a second factor from now on" grep -qx "MATURA_OPERATOR_SECOND_FACTOR='required'" "$work/matura/maturad.env"
+is "it builds and tests a backup before it stops anything" before 'backup.sh restore-test' '\] stop .*old-maturad'
+is "  and builds before that" before ' build$' 'backup.sh backup'
+is "the last backup is made after the stop" test "$(grep -n 'backup.sh backup' "$FAKE/calls" | tail -n 1 | cut -d: -f1)" -gt "$(grep -n -m1 'stop .*old-maturad' "$FAKE/calls" | cut -d: -f1)"
+is "nobody writes to it: the database is stopped last" before 'stop .*old-maturad' 'stop .*old-postgres'
+is "secrets are sealed again before Keycloak starts" before 'keys rewrap' 'up -d --no-build --wait keycloak'
+is "with the published key, and checked without it" test "$(cat "$FAKE/rewrap-environment")" = "previous $kek
+previous "
+is "the realm is made its own before the proxy starts" before 'adopt_realm.py' 'up -d --no-build$'
+is "  from the image of the realm update" called 'python:[^ ]*@sha256:[0-9a-f]{64} python3 -I -B /keycloak/adopt_realm.py'
+is "operators are asked for a second factor, in a realm that is up to date" before 'keycloak-realm-update$' 'require_operator_second_factor.py .*--apply'
+is "it gets the old and the new password" grep -qx "OLD_ADMIN_PASSWORD=admin" "$FAKE/realm-environment"
+is "the development stack is stopped" old_is exited
+is "its app's container is not" test "$(cat "$FAKE/old/agentcanvas")" = running
+is "nothing of it is removed" nothing_removed
+is "no secret is on a command line" shows_no_secret "$FAKE/calls"
+is "  nor a published one" test -z "$(grep -F -e "$kek" -e postgres-dev -e matura-admin-development "$FAKE/calls")"
+printf %s "$first" >"$work/out"
+is "or printed" shows_no_secret "$work/out" "$work/matura/log/adopt.log"
+is "  nor a published one, nor the mail password" test -z "$(grep -F -e "$kek" -e matura-admin-development -e 'mail pa' -e 'gle secret' "$work/out")"
+is "it says what is left to do" test "$(grep -c "the realm's own remark\|adopt --back\|https://login.matura.test/realms/matura" <<<"$first")" -ge 3
+is "the backup says whose it is" grep -qx ADOPTED_FROM=olddev "$work"/matura/backups/adopt-*/matura.info
+stops "restore does not take it" "only adopt can" restore "$work"/matura/backups/adopt-* --yes-replace-the-data
+: >"$FAKE/calls"; works "adopt again" adopt; is "copies nothing again" not_called 'backup.sh|RENAME'
+works "up works" up; works "backup works" backup
+
+: >"$FAKE/new-data"; : >"$FAKE/calls"; works "adopt --back" adopt --back
+is "starts the development stack" old_is running
+is "  its database first" before 'start old-postgres' 'start old-maturad'
+is "  after the new one stopped" before ' down$' 'start old-postgres'
+is "  and not what had ended by itself" not_called 'start old-(keycloak-dev-setup|sign-in-mode-check|agentcanvas)'
+is "removes no volume" nothing_removed
+is "touches no data" not_called 'DROP|RENAME|backup.sh'
+works "adopt --back again" adopt --back
+stops "to move again is asked for, now that there is data" "--yes-replace-the-data" adopt
+is "  and stops nothing" old_is running
+sleep 1; : >"$FAKE/calls"; works "moving again" adopt --yes-replace-the-data
+is "  backs up what is replaced" test "$(ls -d "$work"/matura/backups/2* | wc -l)" = 2
+rm "$FAKE/old/maturad"; : >"$FAKE/calls"
+stops "back to a stack that was removed" "was removed" adopt --back; is "  stops nothing" not_called ' down| start '
+fresh; run init "${names[@]}" --tls internal; stops "back without a move" "nothing to go back to" adopt --back
+develop; run up; : >"$FAKE/new-data"
+stops "an installation with data is not overwritten" "fills an empty one" adopt; is "  the development stack goes on" old_is running
+
+fresh; develop; echo "canvas" >"$FAKE/old-databases"; adopt
+is "a database of an app: its server keeps running" test "$status $(cat "$FAKE/old/postgres") $(cat "$FAKE/old/maturad")" = "0 running exited"
+is "  which is said" grep -q "databases of your apps: canvas" <<<"$out"
+
+for step in build backup restore-test old-stop load copied swap rewrap keys realm up; do
+  fresh; develop; kill_at $step TERM; adopt
+  is "adopt ended in $step does not succeed" test $status != 0
+  case $step in build | backup | restore-test) is "  the development stack still runs" old_is running ;;
+  *) is "  it says how to go on and back" grep -q "adopt --back" <<<"$out"
+    if [ $step != up ]; then is "  the proxy was not started" not_called 'up -d --no-build$'; stops "  up does not start half a move" "is not finished" up; fi ;; esac
+  is "  nothing of the development stack is removed" nothing_removed
+  rm "$FAKE/hook.$step"; sleep 1
+  if [ $step = rewrap ]; then works "  back works" adopt --back; is "  it runs again" old_is running; sleep 1; fi
+  works "  the same command goes on" adopt; is "  to the end" stage_is moved
+  works "  and back works" adopt --back; is "  all of it runs" old_is running
+done
+fresh; develop; printf '#!/bin/sh\nexit 1\n' >"$FAKE/hook.realm"; chmod +x "$FAKE/hook.realm"
+adopt; is "a realm that keeps a published password is not opened to anyone" test "$status $(grep -c 'up -d --no-build$' "$FAKE/calls")" = "1 0"
+fresh; develop; printf '#!/bin/sh\nexit 1\n' >"$FAKE/hook.keys"; chmod +x "$FAKE/hook.keys"
+adopt; is "nor is Keycloak started while a secret needs the published key" test "$status $(grep -c 'wait keycloak' "$FAKE/calls")" = "1 0"
+fresh; develop; printf '#!/bin/sh\necho "public.matura 6"; exit 1\n' >"$FAKE/hook.copied"; chmod +x "$FAKE/hook.copied"
+adopt; is "a copy that lacks rows does not take the place" test "$status $(grep -c RENAME "$FAKE/calls")" = "1 0"
+is "  which is said" grep -q "does not have the rows" <<<"$out"
+
+fresh; develop; run init "${names[@]}" --tls internal; run up; run backup; b=$(newest); : >"$FAKE/new-data"; kill_at load TERM
+sleep 1; run adopt --yes-replace-the-data; rm "$FAKE/hook.load"; sleep 1
+works "a move given up: the data that was here before comes back with restore" restore "$b" --yes-replace-the-data; works "  and up works again" up
 
 echo "# never"
 is "the script holds no command that deletes a volume" test -z "$(grep -nE 'volume (rm|prune)|--volumes|down +-v|system prune' "$src/scripts/matura-compose")"

@@ -2346,6 +2346,9 @@ Keycloak clients, platform-managed logins on data servers and the permission mir
 `--mail`, a link to set one; `maturad operator remove <email>` takes the role away. Both write to the installation's
 audit log. They need maturad's own settings: no request can make an operator.
 
+**Keys.** `maturad keys rewrap` and `maturad keys status [--json]` do what the two calls of §9.1 do, without a token or a
+serving maturad. They exit 1 when a stored secret does not open.
+
 **Quick start.** With `MATURA_DEV_SEED` maturad fills an empty installation in the background, once Keycloak answers
 (it waits up to three minutes): accounts with the passwords of the file, one organisation, and its apps, enabled. It
 records `installation.seeded`. Empty means no organisation, person or app in the database and no account in the realm;

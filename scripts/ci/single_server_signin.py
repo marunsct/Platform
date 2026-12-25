@@ -4,7 +4,9 @@
     single_server_signin.py <authority's certificate> <host> <login host> <state file> [<email> <first password>]
 
 With an address and a first password it chooses a new password, sets up a second factor, saves the recovery codes and
-keeps both in the state file (mode 600). Without them it signs in again with what the state file holds. Python only.
+keeps both in the state file (mode 600), with the access token. Without them it signs in again with what the state file
+holds. Python only. A host may be a whole address (http://localhost:6001) and the certificate "-": a development stack.
+SIGNIN_CLIENT and SIGNIN_CALLBACK sign in to an app instead, and check who issued its token.
 """
 import base64
 import hashlib
@@ -29,8 +31,10 @@ if len(sys.argv) > 5:
 else:
     with open(state_file, encoding="utf-8") as f:
         state = json.load(f)
-callback = f"https://{host}/portal/callback"
-realm = f"https://{login}/realms/matura/protocol/openid-connect"
+host, login = (name if "://" in name else "https://" + name for name in (host, login))
+client = os.environ.get("SIGNIN_CLIENT", "matura-console")
+callback = os.environ.get("SIGNIN_CALLBACK", f"{host}/portal/callback")
+realm = f"{login}/realms/matura/protocol/openid-connect"
 
 
 class Forms(html.parser.HTMLParser):
@@ -67,8 +71,11 @@ class Stop(urllib.request.HTTPRedirectHandler):
 
 
 browser = urllib.request.build_opener(
-    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=authority)),
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), Stop)
+    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(
+        context=ssl.create_default_context(cafile=None if authority == "-" else authority)),
+    # Keycloak's cookies are Secure on http://localhost too, where browsers send them all the same
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(
+        secure_protocols=("https", "http") if login.startswith("http://localhost") else ("https",)))), Stop)
 
 
 def ask(url, data=None, headers=None):
@@ -90,7 +97,7 @@ def code(secret):
 verifier = secrets.token_urlsafe(48)
 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
 status, url, page = ask(f"{realm}/auth?" + urllib.parse.urlencode({
-    "client_id": "matura-console", "redirect_uri": callback, "response_type": "code", "scope": "openid", "state": "x",
+    "client_id": client, "redirect_uri": callback, "response_type": "code", "scope": "openid", "state": "x",
     "code_challenge": challenge, "code_challenge_method": "S256"}))
 for _ in range(10):
     if url.startswith(callback):
@@ -122,13 +129,21 @@ else:
 answer = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
 if "code" not in answer:
     sys.exit(f"signed in without a code: {sorted(answer)} {answer.get('error_description')}")
-status, _, body = ask(f"{realm}/token", {"grant_type": "authorization_code", "client_id": "matura-console",
+status, _, body = ask(f"{realm}/token", {"grant_type": "authorization_code", "client_id": client,
                                          "code": answer["code"][0], "redirect_uri": callback, "code_verifier": verifier})
 if status != 200:
     sys.exit(f"no token: {status} {re.sub(r'ey[A-Za-z0-9_.-]+', '…', body)[:300]}")
+token = json.loads(body)["access_token"]
+if client != "matura-console":
+    claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+    if claims["iss"] != f"{login}/realms/matura" or claims["aud"] != client or not claims.get("tid"):
+        sys.exit(f"a token for {client} from {claims['iss']} for {claims['aud']}, organisation {claims.get('tid')}")
+    print(f"  signed in to {client}: its token is from {claims['iss']}")
+    sys.exit()
+state["token"] = token
 with open(os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
     json.dump(state, f)
-status, _, body = ask(f"https://{host}/admin/v1/tenants", headers={"Authorization": "Bearer " + json.loads(body)["access_token"]})
+status, _, body = ask(f"{host}/admin/v1/tenants", headers={"Authorization": "Bearer " + token})
 if status != 200:
     sys.exit(f"GET /admin/v1/tenants: {status} {body[:300]}")
 print("  signed in, and GET /admin/v1/tenants answers 200")
