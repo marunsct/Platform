@@ -381,7 +381,11 @@ async def test_bearer_tokens(cookie):
         assert answer.headers["www-authenticate"].startswith("Bearer")
     refused(await send(issuer.token(perms=["note.read"])), 403, "no_organisation")
     refused(await send(issuer.token(**{**bot, "perms": []})), 403, "forbidden")
-    refused(await send(issuer.token(**bot), "/api/secret"), 401, "step_up_required")  # and no redirect
+    weak = await send(issuer.token(**bot), "/api/secret")
+    refused(weak, 401, "step_up_required")  # and no redirect
+    assert weak.json() == {"error": "step_up_required"}
+    assert weak.headers["www-authenticate"] == \
+        'Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"'
     refused(await cookie.browser().send("GET", "/notes", {"Authorization": "Bearer " + issuer.token(**bot)}), 401,
             "signed_out")  # a route that does not take one
     assert (await send("eDp5", scheme="Basic")).json() == {"organisation": "acme"}  # not ours to judge

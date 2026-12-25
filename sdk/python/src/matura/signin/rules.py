@@ -32,6 +32,8 @@ ERRORS: dict[str, tuple[int, str]] = {
     "session_too_large": (500, "This sign-in is too large for a cookie. Give the sign-in kit a session store."),
     "unavailable": (503, "Sign-in is not available right now. Try again in a moment."),
 }
+#: What a step-up route answers a bearer token without a second factor (RFC 9470).
+STEP_UP_CHALLENGE = 'Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"'
 #: Refusals that are JSON whoever asks.
 STATUS = {"signed_out": 401, "step_up_required": 401, "invalid_token": 401, "cross_site": 403,
           "too_many_permissions": 400, "permissions_not_expanded": 500}

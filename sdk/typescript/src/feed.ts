@@ -3,6 +3,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 
+import { waitAndUse, type Approval, type ApprovalRequest, type ApprovedOptions } from "./approvals.js";
 import { auditKey, type AuditEvent } from "./audit.js";
 import { InvalidEvent, PRUNE_BATCH, listedIn, type Contract, type Executor, type MaturaEvent } from "./contract.js";
 import { usageBody, type Quota, type TenantEntitlements, type Usage } from "./entitlements.js";
@@ -519,6 +520,39 @@ export class MaturaAPI {
     const r = await this.request<{ recorded: number }>("POST", this.tenantPath(app, tenantId) + "/audit",
       { body, key: auditKey(tenantId, body) });
     return r.recorded;
+  }
+
+  // --- a person's approval of what an agent wants to do (technical specification §20.6) ---
+
+  /** Ask a person to approve what an agent wants to do. The same request again answers it as it is now. */
+  async requestApproval(app: string, tenantId: string, r: ApprovalRequest): Promise<Approval> {
+    return this.request("POST", this.tenantPath(app, tenantId) + "/approvals", {
+      body: { id: r.id, person_id: r.person, agent_id: r.agent, permission: r.permission, summary: r.summary, expires_in: r.expiresIn },
+      safe: true,
+    });
+  }
+
+  /** How a request stands, by the app's id for it. */
+  async getApproval(app: string, tenantId: string, id: string): Promise<Approval> {
+    return this.request("GET", `${this.tenantPath(app, tenantId)}/approvals/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Use an approval, which works once: act only when this resolves. Throws `MaturaAPIError` with `problem`
+   * `approval-not-usable` when it is not approved, ran out or was used, or when the person or the agent no longer holds
+   * the permission.
+   */
+  async useApproval(app: string, tenantId: string, id: string): Promise<Approval> {
+    return this.request("POST", `${this.tenantPath(app, tenantId)}/approvals/${encodeURIComponent(id)}:use`);
+  }
+
+  /**
+   * Wait for the person's answer and use the approval. True only when that succeeded: go on then, once. False after a
+   * refusal, when the request ran out or was used, and after `timeoutMs` (the request waits on then, and this may be
+   * called again).
+   */
+  async approved(app: string, tenantId: string, id: string, options: ApprovedOptions = {}): Promise<boolean> {
+    return waitAndUse(this, app, tenantId, id, options);
   }
 
   // --- data keys for field encryption (technical specification §9.2; FieldCipher uses these) ---

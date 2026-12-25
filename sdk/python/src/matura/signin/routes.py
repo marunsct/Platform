@@ -294,7 +294,9 @@ class Web:
                     raise Refused(await self.refuse("forbidden", page, permission=permission))
             if step_up and not principal.mfa:
                 if by_token:
-                    raise Refused(await self.refuse("step_up_required", False))
+                    response = await self.refuse("step_up_required", False)
+                    response.headers["WWW-Authenticate"] = rules.STEP_UP_CHALLENGE
+                    raise Refused(response)
                 raise Refused(await self.to_sign_in("step_up_required", page, self.address(request), step_up="1",
                                                     organisation=principal.tenant_id or ""))
 

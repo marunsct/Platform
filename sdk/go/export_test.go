@@ -2,7 +2,10 @@
 
 package matura
 
-import "time"
+import (
+	"testing"
+	"time"
+)
 
 // SetRevocationsClock sets the clock of a revocation set, for the shared vectors, which are dated.
 func SetRevocationsClock(s *Revocations, now func() time.Time) { s.now = now }
@@ -23,4 +26,11 @@ func DefaultClientTimeout() time.Duration { return defaultHTTPClient.Timeout }
 // SetTimings makes an audit queue wait less.
 func (q *AuditQueue) SetTimings(interval, closing time.Duration, pauses ...time.Duration) {
 	q.interval, q.closing, q.pauses = interval, closing, pauses
+}
+
+// SetApprovalPoll changes how often Approved asks, for one test.
+func SetApprovalPoll(t *testing.T, d time.Duration) {
+	was := approvalPoll
+	approvalPoll = d
+	t.Cleanup(func() { approvalPoll = was })
 }

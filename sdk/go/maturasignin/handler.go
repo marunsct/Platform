@@ -304,7 +304,9 @@ func (v *visit) admit(n needs) (s *Session, answered bool) {
 		}
 	}
 	if n.stepUp && !p.MFA {
-		if bearer { // a sign-in does not help a program
+		if bearer { // a sign-in does not help a program, which is told what its token lacks (RFC 9470)
+			v.w.Header().Set("WWW-Authenticate",
+				`Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"`)
 			v.refuse(stepUpRequired, nil)
 		} else {
 			v.toSignIn(stepUpRequired, stepUp(p.TenantID), v.here())

@@ -293,6 +293,9 @@ alone when `principal.kind` is not `human`. `await api.recordAudit("notes", tena
 events)` writes at once. Name people with `for`, never in the summary or data. More:
 [agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
 
+**A person approves what an agent wants to do**: `await api.requestApproval(app, tenant, { id, person, agent, permission, summary })`, then act only when
+`await api.approved(app, tenant, id)` is true. More in the same section of the guide.
+
 ## Encrypted fields (crypto-shredding)
 
 ```ts
