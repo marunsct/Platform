@@ -157,6 +157,6 @@ export const INSTALLATION_GROUPS: ActionGroup[] = [
   group("Operators", "operator"),
   group("People", "user.", "account.", "session.", "signin.", "revocation."),
   group("Apps", "app.", "binding.", "placement."),
-  group("Installation", "db_server.", "service_instance.", "plan.", "keys.", "assistant.", "audit", "billing.", "evidence.", "reconcile.", "fga."),
+  group("Installation", "installation.", "db_server.", "service_instance.", "plan.", "keys.", "assistant.", "audit", "billing.", "evidence.", "reconcile.", "fga."),
   group("Refused requests", "authz."),
 ];

@@ -370,6 +370,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	// operators' long work: imports and rewraps asked for as jobs (Prefer: respond-async); after the server's setup,
 	// which the jobs use
 	go server.RunJobs(background)
+	if cfg.DevSeed != "" { // the quick start (config.CheckDevSeed); beside the start, as Keycloak starts at the same time
+		go func() {
+			if err := server.SeedDevelopment(background, cfg.DevSeed); err != nil && background.Err() == nil {
+				log.Error("the quick start was not set up", "err", err)
+			}
+		}()
+	}
 	reg := metrics.New()
 	reg.Backlog, reg.Ping = metrics.Cached(metrics.BacklogAge, st.Backlog), pool.Ping
 	reg.Pools, reg.PermissionSync = pools, cfg.OpenFGAURL != ""

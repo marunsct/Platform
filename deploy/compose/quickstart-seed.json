@@ -1,0 +1,36 @@
+{
+  "people": [
+    {"email": "olga@quickstart.test", "name": "Olga Operator", "password": "quickstart-olga-1", "operator": true},
+    {"email": "ana@quickstart.test", "name": "Ana Owner", "password": "quickstart-ana-1"},
+    {"email": "ben@quickstart.test", "name": "Ben Member", "password": "quickstart-ben-1"}
+  ],
+  "organisation": {
+    "slug": "acme",
+    "name": "Acme",
+    "owner": "ana@quickstart.test",
+    "members": ["ben@quickstart.test"]
+  },
+  "apps": [
+    {
+      "manifest": {
+        "slug": "notes",
+        "name": "Notes",
+        "auth": {
+          "redirect_uris": ["http://localhost:6010/*"],
+          "post_logout_redirect_uris": ["http://localhost:6010/"],
+          "public_client": true
+        },
+        "permissions": [{"name": "note.read"}, {"name": "note.write"}],
+        "roles": [
+          {"name": "admin", "permissions": ["note.read", "note.write"]},
+          {"name": "reader", "permissions": ["note.read"]}
+        ],
+        "default_role": "reader",
+        "owner_role": "admin",
+        "launch": {"url": "http://localhost:6010/auth/sign-in?return_to=/notes", "description": "The sample app of the quick start"}
+      },
+      "enable": true,
+      "default_role": "all_members"
+    }
+  ]
+}
