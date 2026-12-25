@@ -220,7 +220,7 @@ func TestIntegrateManifest(t *testing.T) {
 				t.Errorf("Matura refuses the manifest: %v\n%s", err, raw)
 			}
 			if auth["post_logout_redirect_uris"] == nil || manifest["launch"] == nil {
-				t.Errorf("the file does not add post_logout_redirect_uris and launch: %v", added)
+				t.Errorf("the manifest has no post_logout_redirect_uris or no launch: %s", raw)
 			}
 		})
 	}

@@ -32,11 +32,9 @@ It names your app's addresses, permissions and roles:
 matura app init --slug my-app --name "My app" --confidential --redirect http://localhost:8000/auth/callback
 ```
 
-Add to `matura.yaml` (the first under the `auth:` that is there):
+Add to `matura.yaml` where your app opens from the portal:
 
 ```yaml
-auth:
-  post_logout_redirect_uris: ["http://localhost:8000/"]
 launch: { url: "http://localhost:8000/auth/sign-in?return_to=/notes" }
 ```
 

@@ -1089,6 +1089,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. Only its owner can read the file that keeps it.
 - **`matura app init`** writes a first manifest and the schema by which an editor checks it; **`matura app schema`** prints
   that schema, `docs/contract/manifest.schema.json` ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
+  The manifest names the app's start page as an address that sign-out may return to (`auth.post_logout_redirect_uris`).
 - **`matura token create`, `list` and `revoke`** for operator tokens: a new token goes to a file, never to the output.
 - **`matura doctor [--json]`** checks the address, the clocks, the sign-in, the operator role, the second factor and the
   versions, with a fix for each problem. `GET /admin/v1/stats` has a new field `version`.

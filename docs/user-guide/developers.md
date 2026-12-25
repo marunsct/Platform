@@ -77,13 +77,12 @@ matura-conformance signin --app http://localhost:8000 --page /notes
    matura app init --slug notes --name Notes --redirect http://localhost:8000/auth/callback
    ```
 
-2. Edit `matura.yaml`: put in your own permissions and roles, and under `auth` add
-   `post_logout_redirect_uris: ["http://localhost:8000/"]`.
+2. Edit `matura.yaml`: put in your own permissions and roles.
 
    | Setting | Meaning |
    |---|---|
    | `slug` | Your app's short name. Also its client id. |
-   | `redirect_uris` | Where sign-in may send people back. |
+   | `redirect_uris` | Where sign-in may send people back. `post_logout_redirect_uris`: the same for sign-out. |
    | `public_client` | `true`: sign-in uses PKCE and needs no secret. `false` (`--confidential`): it also needs one. |
    | `default_role` | The role Matura suggests when an admin gives someone a role; it is not granted by itself. `owner_role` is the role an organisation's owners hold without being given it. |
    | `tenancy`, `services` | Only for [storage per organisation](#storage-per-organisation). |
