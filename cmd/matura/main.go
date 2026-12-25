@@ -19,7 +19,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 const usage = `usage: matura <command> [flags]
 
 commands:
-  app      register or update apps from their manifests (matura app apply -h)
+  app      write an app's first manifest; register or update apps from their manifests (matura app -h)
   check    readiness score, gaps and fixes for an installation (matura check -h)
   data     an app's data map: lint, plan, count and check an organisation's rows, print grants (matura data -h)
   doctor   check the address, your sign-in, the clocks and the versions, and say how to fix what is wrong

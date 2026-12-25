@@ -24,6 +24,16 @@ import (
 // matura app apply: register apps, or update them, from their manifests (RL-1), for scripts and pipelines. It sends
 // each manifest to PUT /admin/v1/apps/{slug}, which does the checking; applying the same one again changes nothing.
 
+const appCommands = `usage: matura app <command> [flags]
+
+commands:
+  init     write a first manifest, matura.yaml, and the schema an editor checks it by
+  apply    register apps from their manifests, or update them (--dry-run: say what would change)
+  schema   print the JSON Schema of a manifest
+
+matura app <command> -h says more.
+`
+
 const appUsage = `usage: matura app apply [flags] FILE...
 
 Registers each app from its manifest (YAML or JSON; "-" reads standard input), or updates the one already registered
@@ -140,6 +150,26 @@ type change struct {
 }
 
 func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, appCommands)
+		return 2
+	}
+	switch args[0] {
+	case "-h", "-help", "--help", "help":
+		fmt.Fprint(stdout, appCommands)
+		return 0
+	case "apply":
+		return appApply(args[1:], stdin, stdout, stderr)
+	case "init":
+		return appInit(args[1:], stdout, stderr)
+	case "schema":
+		return appSchema(args[1:], stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "matura app: unknown command %q\n\n%s", args[0], appCommands)
+	return 2
+}
+
+func appApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("matura app apply", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	base := urlFlag(fs)
@@ -153,17 +183,9 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, appUsage)
 		fs.PrintDefaults()
 	}
-	if len(args) == 0 || args[0] != "apply" {
-		if wantsHelp(args) {
-			fs.Usage()
-			return 0
-		}
-		fs.Usage()
-		return 2
-	}
 	// flags may come before, between and after the files
 	var files []string
-	for rest := args[1:]; ; {
+	for rest := args; ; {
 		if err := fs.Parse(rest); err != nil {
 			return parseStatus(err)
 		}

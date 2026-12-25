@@ -144,7 +144,7 @@ func TestAppApply(t *testing.T) {
 	}
 	expect(2, []string{"no such file"}, "", "apply", filepath.Join(t.TempDir(), "gone.yaml"))
 	expect(2, []string{"usage: matura app apply"}, "", "apply")
-	expect(2, []string{"usage: matura app apply"}, "", "delete")
+	expect(2, []string{"usage: matura app <command>"}, "", "delete")
 
 	// not an operator, and unreachable, are status 2
 	t.Setenv("MATURA_DEV_USER", "")

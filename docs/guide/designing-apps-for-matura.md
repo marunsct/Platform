@@ -56,6 +56,17 @@ and the feed catches up).
 
 ### Registering the app
 
+Start with a manifest that works, then change its permissions and roles to yours:
+
+```sh
+matura app init --name "Notes" --redirect https://notes.example.com/auth/callback   # --confidential: a server-side app
+```
+
+It writes `matura.yaml`, and `matura.schema.json` beside it, by which an editor with a YAML language server completes and
+checks the manifest. It asks nothing, needs no Matura, and replaces no file without `--force`. Storage
+(`tenancy`, `services`, `data`) and `events` are added when you need them. `matura app schema --out matura.schema.json`
+renews the schema after an upgrade.
+
 An installation operator registers your app from its manifest, and applies it again whenever it changes: in the portal
 (**Installation → Apps**, [portal](portal.md#the-operator-area)), or from a script or pipeline with `matura app apply`:
 
@@ -75,7 +86,7 @@ notes: updated
 ```
 
 The file is YAML or JSON (`-` reads standard input) holding what `PUT /admin/v1/apps/{slug}` takes, with its `slug`
-([api/openapi.yaml](../../api/openapi.yaml), schema `Manifest`); an unknown setting is refused. Several files may be
+([its schema](../contract/manifest.schema.json)); an unknown setting is refused. Several files may be
 given: all are read before the first is sent. Applying the same manifest again changes nothing and says `no changes`.
 A role edited in Matura is reported as kept, not overwritten. `--json` prints Matura's answers as a JSON array. Exit
 status: 0 applied or nothing to change, 1 Matura refused a manifest or its client (the others are still applied),
