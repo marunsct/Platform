@@ -359,7 +359,7 @@ func TestApprovalStopsWithTheAgent(t *testing.T) {
 	e.ask(http.StatusCreated, "2")
 	second := e.waiting("2")
 	e.ana.must(http.StatusOK, "POST", "/v1/me/approvals/"+e.waiting("1")+":approve", nil)
-	e.olga.must(http.StatusOK, "PATCH", "/v1/tenants/"+e.tid+"/agents/"+e.agent, map[string]any{"status": "inactive"})
+	e.olga.must(http.StatusOK, "PATCH", "/v1/tenants/"+e.tid+"/agents/"+e.agent, map[string]any{"status": "deactivated"})
 	problemOf(t, e.use(http.StatusConflict, "1"), "approval-not-usable", "approved")
 	if code, out := e.ana.do("POST", "/v1/me/approvals/"+second+":approve", nil); code != http.StatusConflict {
 		t.Errorf("approving for an agent that is off: %d %v", code, out)

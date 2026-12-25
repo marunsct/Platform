@@ -21,12 +21,13 @@ function routes(list: ReturnType<typeof request>[], over: Routes = {}, role: Rol
   return {
     ...signedIn(role),
     "GET /v1/me/identities": { body: { identities: [], providers: [] } },
-    "GET /v1/me/approvals": (_b, s) => ({ body: { items: s.get("state") ? list.filter((a) => a.state === "pending") : list } }),
+    "GET /v1/me/approvals": (_b, s) => ({ body: { items: s.get("state") ? list.filter(waits) : [...list.filter(waits), ...list.filter((a) => !waits(a))] } }),
     [`POST /v1/me/approvals/${ID}:approve`]: answer(ID, "approved"),
     [`POST /v1/me/approvals/${ID}:refuse`]: answer(ID, "refused"),
     ...over,
   };
 }
+const waits = (a: { state: string }) => a.state === "pending";
 const card = () => screen.findByRole("group", { name: "Request of Notes" });
 
 describe("a request for approval", () => {
@@ -40,6 +41,14 @@ describe("a request for approval", () => {
     await within(it).findByText("Approved. Notes can go on once.");
     expect(within(it).queryByRole("button")).toBeNull();
     expect(calls.filter((c) => c.startsWith("POST"))).toEqual([`POST /v1/me/approvals/${ID}:approve`]);
+  });
+
+  it("stays where it was when it is answered, before those that still wait", async () => {
+    renderPortal(`/account?approval=${ID}`, routes([request(), request({ id: "2", summary: "Archive old notes" })]));
+    fireEvent.click(within((await screen.findAllByRole("group", { name: "Request of Notes" }))[0]!).getByRole("button", { name: "Refuse" }));
+    await screen.findByText("Refused.");
+    const cards = screen.getAllByRole("group", { name: "Request of Notes" });
+    expect(cards.map((c) => c.textContent!.includes("Archive old notes"))).toEqual([false, true]);
   });
 
   it("is refused", async () => {

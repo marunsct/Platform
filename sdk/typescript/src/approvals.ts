@@ -78,7 +78,7 @@ export async function waitAndUse(api: Source, app: string, tenantId: string, id:
         await api.useApproval(app, tenantId, id);
         return true;
       } catch (err) {
-        if (err instanceof MaturaAPIError && err.problem === "approval-not-usable") return false;
+        if (err instanceof MaturaAPIError && err.status === 409 && err.problem === "approval-not-usable") return false;
         throw err;
       }
     }

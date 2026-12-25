@@ -8787,7 +8787,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
-          description: Go on: the approval is now `used`.
+          description: 'Go on: the approval is now `used`.'
           content:
             application/json:
               schema:

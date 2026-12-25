@@ -106,7 +106,7 @@ func (c *Client) Approved(ctx context.Context, app, tenant, id string, decided <
 			return false, err
 		case a.State == ApprovalApproved:
 			_, err := c.UseApproval(ctx, app, tenant, id)
-			if errors.As(err, &api) && api.Problem == "approval-not-usable" {
+			if errors.As(err, &api) && api.Status == http.StatusConflict && api.Problem == "approval-not-usable" {
 				return false, nil
 			}
 			return err == nil, err

@@ -97,14 +97,14 @@ export function Approvals({ asked }: { asked: string }) {
     queryFn: async () => (await ep.client.get<{ items: Approval[] }>("/v1/me/approvals")).items,
     refetchInterval: 15_000,
   });
-  // one that waited when it was first shown keeps its place when it is answered
-  const waited = useRef(new Set<string>());
+  // those shown in full, in the order they came: one that is answered stays where it was
+  const shown = useRef(new Set([asked]));
   return (
     <Section title="Requests waiting for you" description="An app asks before an agent does something. Approve only what you expected.">
       <QueryView query={list} rows={2}>
         {(all) => {
-          for (const a of all) if (a.state === "pending") waited.current.add(a.id);
-          const cards = all.filter((a) => a.id === asked || waited.current.has(a.id));
+          for (const a of all) if (a.state === "pending") shown.current.add(a.id);
+          const cards = [...shown.current].flatMap((id) => all.find((a) => a.id === id) ?? []);
           const rest = all.filter((a) => !cards.includes(a));
           return (
             <div className="flex flex-col gap-4">
