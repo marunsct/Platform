@@ -202,7 +202,7 @@ func (o operators) addNew(ctx context.Context, email string, opt operatorOptions
 	err = o.giveRole(ctx, id)
 	if err == nil && opt.mail {
 		if err = o.kc.ExecuteActionsEmail(ctx, id, []string{"UPDATE_PASSWORD"}); err != nil {
-			err = fmt.Errorf("Keycloak could not send the message: %w; check the realm's mail settings, or leave out --mail",
+			err = fmt.Errorf("the sign-in server could not send the message: %w; check the realm's mail settings, or leave out --mail",
 				err)
 		}
 	}
@@ -269,7 +269,7 @@ func (o operators) giveRole(ctx context.Context, userID string) error {
 // roleError adds the fix to Keycloak's refusal of a role change.
 func roleError(err error) error {
 	if errors.Is(err, keycloak.ErrForbidden) || errors.Is(err, keycloak.ErrNotFound) {
-		return fmt.Errorf("Keycloak refused the role change: %w; run keycloak/update_realm.py --apply, then try again", err)
+		return fmt.Errorf("the sign-in server refused the role change: %w; run keycloak/update_realm.py --apply, then try again", err)
 	}
 	return err
 }
