@@ -19,6 +19,7 @@ TypeScript SDK need Node.js and npm, the Python SDK needs `uv`, the Keycloak ext
 | Go SDK (its own module) | `cd sdk/go && go test -race ./...` |
 | Python SDK | `cd sdk/python && uv run pytest` (Postgres tests need `MATURA_TEST_DATABASE_URL`) |
 | TypeScript SDK | `cd sdk/typescript && npm ci && npm test` |
+| React package | `cd sdk/react && npm ci && npm test` |
 | SDK packages | `sdk/check-packages.sh` |
 | Portal | `make portal-test`; `make portal` rebuilds `internal/portal/dist` |
 | Keycloak extension | `make keycloak-ext` |

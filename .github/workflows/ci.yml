@@ -226,7 +226,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm audit
 
   sdk-python:
     runs-on: ubuntu-24.04
@@ -393,7 +392,7 @@ jobs:
       - name: govulncheck (both Go modules)
         run: make vulncheck
       # each check runs even when an earlier one failed, so that one run shows everything
-      - name: npm audit (portal and TypeScript SDK)
+      - name: npm audit (portal, TypeScript SDK and React package)
         if: ${{ !cancelled() }}
         run: make audit
       - name: Lock files of the Python SDK, the browser tests and the Keycloak extension

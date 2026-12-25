@@ -35,7 +35,7 @@ python)
         pip-licenses --from=mixed --ignore-packages matura --allow-only="$(join ';' "${python[@]}")"
     ;;
 npm)
-    for package in web/portal sdk/typescript; do
+    for package in web/portal sdk/typescript sdk/react; do
         echo "# $package"
         # a package that ships no dependency has nothing to check, which the tool treats as an error
         if [ "$(node -p "Object.keys(require('./$package/package.json').dependencies || {}).length")" = 0 ]; then
