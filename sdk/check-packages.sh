@@ -194,7 +194,7 @@ check_react() {
     test -f "$package/styles.css"
     # a framework with server components reads this mark at the top of each file
     for file in "$package"/dist/*.js "$package"/dist/cjs/*.js; do
-        head -n 3 "$file" | grep -qx '"use client";' || { echo "react: $file is not marked \"use client\"" >&2 && exit 1; }
+        grep -qx '"use client";' <<< "$(head -n 3 "$file")" || { echo "react: $file is not marked \"use client\"" >&2 && exit 1; }
     done
     cat > main.js <<'JS'
 import assert from "node:assert/strict";
