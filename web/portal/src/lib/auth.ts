@@ -449,7 +449,7 @@ export class DevAuth implements Auth {
     if (!id) throw new RedirectingError();
     const h: Record<string, string> = { "X-Matura-Dev-User": id.userId };
     if (id.email) h["X-Matura-Dev-Email"] = id.email;
-    if (id.name) h["X-Matura-Dev-Name"] = id.name;
+    if (id.name) h["X-Matura-Dev-Name"] = encodeURIComponent(id.name); // a header carries no Japanese
     if (id.operator) h["X-Matura-Dev-Operator"] = "true";
     return h;
   }
