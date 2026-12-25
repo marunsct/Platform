@@ -107,8 +107,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	env := fmt.Sprintf("MATURA_ISSUER=%s MATURA_AUDIENCE=%s MATURA_WEBHOOK_SECRET=%s", iss.URL(), *audience, *secret)
 	if *valkey != "" || *deletion {
 		id, clientSecret := c.ClientCredentials()
-		env += fmt.Sprintf(" MATURA_URL=%s MATURA_APP=%s MATURA_CLIENT_ID=%s MATURA_CLIENT_SECRET=%s", iss.Base(), m.Slug,
-			id, clientSecret)
+		env += fmt.Sprintf(" MATURA_URL=%s MATURA_APP=%s MATURA_CLIENT_ID=%s MATURA_APP_SECRET=%[4]s MATURA_CLIENT_SECRET=%[4]s",
+			iss.Base(), m.Slug, id, clientSecret)
 	}
 	fmt.Fprintf(info, "Test issuer running. Start the app with:\n\n  %s\n\n", env)
 	fmt.Fprintf(info, "Waiting up to %s for %s ...\n", *wait, *app)

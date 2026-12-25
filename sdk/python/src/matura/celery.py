@@ -5,7 +5,7 @@ matura[celery]``.
 
 .. code-block:: python
 
-    api = SyncMaturaAPI(url, "notes", client_id, client_secret)
+    api = SyncMaturaAPI(url, "notes", client_id, app_secret)
     jobs = MaturaCelery("notes", api=api, broker="queue", results="queue", database=SyncTenantRouter(api))
 
     @jobs.task

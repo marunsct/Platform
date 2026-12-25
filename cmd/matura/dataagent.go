@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,7 @@ Settings (the same names the Go SDK uses):
   MATURA_URL                 maturad's address
   MATURA_APP                 the app's slug
   MATURA_CLIENT_ID           the app's client id (default: the slug)
-  MATURA_CLIENT_SECRET       the app's client secret (or --client-secret-file)
+  MATURA_APP_SECRET          the app's own secret (else MATURA_CLIENT_SECRET; or --client-secret-file)
   DATABASE_URL               the delete login's URL (the variable's name: --database-url-env; or --database-url-file).
                              It is never an argument and never logged. One direct connection per run: no pooler.
 
@@ -59,6 +60,11 @@ approved, whose delete.by is not agent, or whose hash differs from what maturad 
 
 flags:
 `
+
+// appSecret is the app's own secret for maturad. The sign-in client's has the older name too, where an app has both.
+func appSecret() string {
+	return cmp.Or(os.Getenv("MATURA_APP_SECRET"), os.Getenv("MATURA_CLIENT_SECRET"))
+}
 
 // agentOpts is what the flags say.
 type agentOpts struct {
@@ -87,7 +93,7 @@ func dataAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.base, "url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
 	fs.StringVar(&o.app, "app", os.Getenv("MATURA_APP"), "the app's slug (MATURA_APP)")
 	fs.StringVar(&o.clientID, "client-id", os.Getenv("MATURA_CLIENT_ID"), "the app's client id (MATURA_CLIENT_ID; default: the slug)")
-	secretFile := fs.String("client-secret-file", "", "a file that holds the app's client secret (instead of MATURA_CLIENT_SECRET)")
+	secretFile := fs.String("client-secret-file", "", "a file that holds the app's own secret (instead of MATURA_APP_SECRET)")
 	fs.StringVar(&o.service, "service", "", "the service whose bindings to delete (default: main, or the only service whose map is delete.by: agent)")
 	fs.StringVar(&o.manifest, "manifest", "", "optional: the app's manifest; the agent refuses a map whose hash differs from its own")
 	fs.Func("root", "NAME=PATH: where the files root NAME of the map is on this disk (repeatable; PATH is absolute)",
@@ -128,7 +134,7 @@ func dataAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if o.clientID == "" {
 		o.clientID = o.app
 	}
-	o.secret = os.Getenv("MATURA_CLIENT_SECRET")
+	o.secret = appSecret()
 	if *secretFile != "" {
 		b, err := os.ReadFile(*secretFile)
 		if err != nil {
@@ -137,7 +143,7 @@ func dataAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		o.secret = strings.TrimSpace(string(b))
 	}
 	if o.secret == "" {
-		return dataFail(stderr, "agent", 2, errors.New("the app's client secret is required: MATURA_CLIENT_SECRET or --client-secret-file"))
+		return dataFail(stderr, "agent", 2, errors.New("the app's own secret is required: MATURA_APP_SECRET or --client-secret-file"))
 	}
 	if o.login != "delete" && o.login != "owner" {
 		return dataFail(stderr, "agent", 2, errors.New("--login is delete or owner"))
