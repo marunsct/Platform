@@ -25,6 +25,7 @@ export {
   type MaturaAPIOptions, type MyTenant, type Placement, type Snapshot, type SnapshotIndex, type StorageRegistration, type SyncOptions,
   type TenantLeft, type Transaction,
 } from "./feed.js";
+export { AuditQueue, auditQueue, type AuditEvent, type AuditQueueOptions } from "./audit.js";
 export { MaturaAPIError, PROBLEM_TYPE_PREFIX, problemName, VERSION, withoutRetry } from "./errors.js";
 export {
   EntitlementCache, hasFeature, type EntitlementCacheOptions, type MeterUsage, type Quota, type TenantEntitlements,
