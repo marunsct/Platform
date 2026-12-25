@@ -186,7 +186,9 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
                     .entity(Map.of("error", code, "error_description", message)).build());
             return;
         }
-        context.failure(error, context.form().setError(message).createErrorPage(status));
+        // a person sees the page in their language; a client gets the words above
+        String shown = "temporarily_unavailable".equals(code) ? Texts.SIGN_IN_UNAVAILABLE : message;
+        context.failure(error, context.form().setError(shown).createErrorPage(status));
     }
 
     @Override public void action(AuthenticationFlowContext context) { context.success(); }

@@ -100,7 +100,7 @@ public class MaturaSsoAuthenticator implements Authenticator {
         } catch (Exception e) {
             FAILURES.failure("a single sign-on was refused, because maturad could not be asked about it", e);
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
-                    .setError("Sign-in is unavailable right now. Try again in a minute.")
+                    .setError(Texts.SIGN_IN_UNAVAILABLE)
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));
             return;
         }
@@ -135,18 +135,15 @@ public class MaturaSsoAuthenticator implements Authenticator {
         RoleModel role = realm.getRole(operatorRole(context));
         boolean operator = role != null && account.hasRole(role);
         if (operator && !SecondFactors.has(account)) {
-            return deny(context, account, "This account runs this installation and has no second factor, so an "
-                    + "organisation's identity provider cannot sign it in. Its holder signs in without it and sets "
-                    + "one up first.");
+            return deny(context, account, Texts.OPERATOR_NO_SECOND_FACTOR,
+                    "it runs this installation and has no second factor");
         }
         if (!email.equalsIgnoreCase(account.getEmail())) {
-            return deny(context, account, "Another account, with a different email address, already has this sign-in "
-                    + "name. Ask your administrator.");
+            return deny(context, account, Texts.OTHER_ACCOUNT_HAS_NAME,
+                    "it has the sign-in name, with a different email address");
         }
         if (!account.isEmailVerified() && (operator || inUse(session, realm, account))) {
-            return deny(context, account, "An account with this address exists but has not verified it, so this "
-                    + "sign-in cannot use it. Ask your administrator to delete that account. Do not verify it unless "
-                    + "you created it yourself.");
+            return deny(context, account, Texts.ACCOUNT_NOT_VERIFIED, "it has not verified its email address");
         }
         return true;
     }
@@ -179,18 +176,18 @@ public class MaturaSsoAuthenticator implements Authenticator {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    private static boolean deny(AuthenticationFlowContext context, UserModel account, String message) {
+    /** Ends the sign-in with the text of this key; why, in English, is for the log. */
+    private static boolean deny(AuthenticationFlowContext context, UserModel account, String key, String why) {
         LOG.warnf("Matura: realm %s refused to link user %s to an identity provider: %s",
-                context.getRealm().getName(), account.getId(), message);
-        context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form().setError(message)
+                context.getRealm().getName(), account.getId(), why);
+        context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form().setError(key)
                 .createErrorPage(Response.Status.FORBIDDEN));
         return false;
     }
 
     private static void refuse(AuthenticationFlowContext context, MaturaClient.Answer answer) {
-        String message = answer.detail() == null || answer.detail().equals("null")
-                ? "Your organisation's identity provider cannot sign in this account." : answer.detail();
-        context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form().setError(message)
+        context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form()
+                .setError(Texts.reasonOr(answer.detail(), Texts.SSO_REFUSED))
                 .createErrorPage(Response.Status.FORBIDDEN));
     }
 

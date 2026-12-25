@@ -56,7 +56,7 @@ public class MaturaMfaPolicyAuthenticator implements Authenticator {
             FAILURES.failure("a sign-in was refused, because maturad could not be asked whether it needs a second factor",
                     e);
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
-                    .setError("Sign-in is unavailable right now. Try again in a minute.")
+                    .setError(Texts.SIGN_IN_UNAVAILABLE)
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));
             return;
         }

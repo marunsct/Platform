@@ -193,7 +193,7 @@
   "Open {app}": "{app}を開く",
   "Open {app} in {organisation}?": "{organisation}で{app}を開きますか？",
   "Opening {name}'s portal": "{name}のポータルを開いています",
-  "Operator access needs a sign-in with your second factor, and this one has none: it may have gone through an organisation's identity provider, or you became an operator after signing in. Continue to give it; if you have none yet, you set one up on the way.": "運用管理者のページを利用するには、2要素認証でのサインインが必要ですが、今回は2要素認証が行われていません。組織のIDプロバイダーを経由したか、サインインした後に運用管理者になった可能性があります。続けて2要素認証を行ってください。まだ設定していない場合は、途中で設定できます。",
+  "Operator access needs a sign-in with your second factor, and this one has none: it may have gone through an organisation's identity provider, or you became an operator after signing in. Continue to give it; if you have none yet, you set one up on the way.": "運用管理者のページを利用するには、2要素認証でのサインインが必要ですが、今回は2要素認証が行われていません。組織のアイデンティティープロバイダーを経由したか、サインインした後に運用管理者になった可能性があります。続けて2要素認証を行ってください。まだ設定していない場合は、途中で設定できます。",
   "Operator access needs a sign-in with your second factor.": "運用管理者のページを利用するには、2要素認証でのサインインが必要です。",
   "Operator tokens": "運用管理者トークン",
   "Operators only": "運用管理者専用です",
