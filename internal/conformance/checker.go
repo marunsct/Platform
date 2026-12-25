@@ -461,6 +461,13 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 	res := c.call(ctx, ep, c.token(c.a, c.perms), "", "", va)
 	c.check(id+"valid-token", g, what+" with a valid token → 2xx", res.is2xx(), res.describe()+want(res.is2xx(), "2xx"))
 
+	// the app is not the first in the list: only looking for it in the whole list finds it (contract §2, auth.delegation)
+	res = c.call(ctx, ep, c.token(c.a, c.perms, func(m jwt.MapClaims) {
+		m["aud"] = audienceList(c.cfg.Audience)
+	}), "", "", va)
+	c.check(id+"audience-list", g, what+" with a token whose aud is a list that holds the app → 2xx", res.is2xx(),
+		res.describe()+want(res.is2xx(), "2xx"))
+
 	cases := []struct {
 		key, title string
 		token      func() string
@@ -475,6 +482,12 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 		{"wrong-audience", "with a token for another audience", func() string {
 			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
 				m["aud"] = "not-" + c.cfg.Audience
+				m["azp"] = "not-" + c.cfg.Audience
+			})
+		}},
+		{"wrong-audience-list", "with a token whose aud is a list without the app", func() string {
+			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
+				m["aud"] = audienceList("not-" + c.cfg.Audience)
 				m["azp"] = "not-" + c.cfg.Audience
 			})
 		}},
@@ -523,6 +536,10 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 	c.check(id+"no-tenant", g, what+" with a token that names no tenant → 401 or 403", ok,
 		res.describe()+want(ok, "401 or 403"))
 }
+
+// audienceList is the aud of a token that names an agent beside the app, as the tokens of an app whose manifest sets
+// auth.delegation do.
+func audienceList(app string) []string { return []string{"agent-c0f0a3a4ce00", app} }
 
 // tampered is a valid token of tenant A with its tenant changed to B's, under the old signature.
 func (c *Checker) tampered() string {

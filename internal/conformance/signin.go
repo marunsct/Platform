@@ -198,8 +198,8 @@ func (c *SignInChecker) checks() []signInCheck {
 			"accept only a path of the app: one / first, then neither / nor \\ (contract §13.2)", c.s5},
 		{"an answer that names another issuer, or none, is refused",
 			"compare iss of the callback with the issuer setting; it is required when discovery announces it", c.s6},
-		{"a token for another app, from an unknown key, or an ID token starts no session",
-			"check the access token of the code exchange with the SDK's verifier, with the client id as audience", c.s7},
+		{"a token for another app, from an unknown key, or an ID token starts no session; one whose aud is a list with the app does",
+			"check the access token of the code exchange with the SDK's verifier, with the client id as audience; aud may be a list that holds it", c.s7},
 		{"an ending access token is refreshed for its organisation, and the page answers",
 			"refresh when fewer than 30 seconds are left, with matura_tenant=<the token's tid>, and set the new session on the answer", c.s8},
 		{"two requests at once refresh one time",
@@ -784,6 +784,15 @@ func (c *SignInChecker) s7(ctx context.Context) error {
 			return c.refusedLanding(ctx, "a token for another audience", signInPlan{audience: "another-app"})
 		},
 		func() error {
+			return c.refusedLanding(ctx, "a token whose aud is a list without the app", signInPlan{audience: audienceList("another-app")})
+		},
+		func() error {
+			if _, err := c.signIn(ctx, signInPlan{audience: audienceList(c.cfg.ClientID)}); err != nil {
+				return fmt.Errorf("a token whose aud is a list that holds the app: %w", err)
+			}
+			return nil
+		},
+		func() error {
 			return c.refusedLanding(ctx, "a token signed by an unknown key", signInPlan{strangerKey: true})
 		},
 		func() error {
@@ -1254,6 +1263,8 @@ func (c *SignInChecker) s19(ctx context.Context) error {
 	}{
 		{"a bearer token and no cookie", c.browser(), nil, http.StatusOK},
 		{"a bearer token for another app", c.browser(), jwt.MapClaims{"aud": "another-app"}, http.StatusUnauthorized},
+		{"a bearer token whose aud is a list that holds the app", c.browser(), jwt.MapClaims{"aud": audienceList(c.cfg.ClientID)}, http.StatusOK},
+		{"a bearer token whose aud is a list without the app", c.browser(), jwt.MapClaims{"aud": audienceList("another-app")}, http.StatusUnauthorized},
 		{"an ended bearer token beside a good session cookie", b, jwt.MapClaims{"exp": time.Now().Add(-time.Hour).Unix()}, http.StatusUnauthorized},
 	} {
 		token, err := c.cfg.Issuer.Sign(claims(t.changes))

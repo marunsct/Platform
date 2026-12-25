@@ -33,7 +33,7 @@ type signInPlan struct {
 	anyCode bool          // the code is accepted whatever the PKCE verifier, so that only the app's own checks count
 	iss     string        // the iss of the authorisation answer; "" the realm's, "-" none
 	// what is wrong with the access token
-	audience    string
+	audience    any // its aud in place of the client id: a string or a list
 	strangerKey bool
 	idToken     bool // the ID token in the access token's place
 	pad         int  // bytes added to it
@@ -311,7 +311,7 @@ func (r *signInRealm) answer(w http.ResponseWriter, s *realmSession, life time.D
 	id := jwt.MapClaims{"typ": "ID", "iss": r.iss.url, "aud": r.clientID, "azp": r.clientID, "sub": r.person.userID,
 		"sid": s.sid, "iat": now.Unix(), "exp": now.Add(life).Unix(), "at_hash": randomHex(8), "tid": s.org.id,
 		"tenant": s.org.slug, "email": r.person.email}
-	if s.audience != "" {
+	if s.audience != nil {
 		claims["aud"] = s.audience
 	}
 	if s.pad > 0 {

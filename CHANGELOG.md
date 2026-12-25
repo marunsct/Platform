@@ -214,6 +214,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   made (`cache` or `tasks` without `--valkey`, say). New checks: an event signature dated in the future is refused, and an
   older membership event that arrives late changes nothing (with `enforces_membership`). The evidence carries `coverage`,
   which an older maturad refuses: upgrade maturad before the kit ([guide](docs/guide/conformance.md#reading-the-report)).
+- **Conformance kit 1.4.0**: an app must take a token whose `aud` is a list that holds it, as tokens are when the manifest
+  sets `auth.delegation`, and refuse one whose list does not. An app that compares `aud` as text fails
+  `auth/<resource>/audience-list`: look for the client id in the list, as the SDKs do. `matura-conformance signin` checks
+  the same in S7 and S19. Runs of kit 1.3.0 still count for the isolation level.
 - **Isolation levels:** kinds of record with no `update` or `delete` endpoint declared to the kit are named under *Not
   covered*. What organisations are shown may be up to a minute old.
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
