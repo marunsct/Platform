@@ -592,8 +592,9 @@ KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm
 ```
 
 It says what is missing and changes nothing. Run it again with `--apply` to make the changes. It leaves users, sessions
-and anything changed by hand alone, and it is safe to run again. On a test machine you need nothing: every
-`docker compose … up` runs it (the service `keycloak-realm-update`). Details:
+and anything changed by hand alone, and it is safe to run again. With the Helm chart you need nothing: a Job runs it after
+every upgrade (`kubectl logs job/matura-realm-update`). Nor on a test machine: every `docker compose … up` runs it (the
+service `keycloak-realm-update`). Details:
 [Kubernetes guide](../guide/kubernetes.md#updating-an-existing-realm).
 
 ## How to make a token for a script
