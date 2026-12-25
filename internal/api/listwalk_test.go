@@ -69,6 +69,8 @@ func TestEveryListIsPagedAlike(t *testing.T) {
 	execAsOperator(t, pool, `INSERT INTO app_user (id, kind, status, version) VALUES ($1, 'agent', 'active', 1)`, agent)
 	execAsOperator(t, pool, `INSERT INTO agent (id, tenant_id, kind, name, client_id, client_uuid, status, version)
 		VALUES ($1, $2, 'agent', 'helper', 'agent-helper', 'c', 'active', 1)`, agent, tid)
+	execAsOperator(t, pool, `INSERT INTO agent_oversight (tenant_id, app_id, event_id, kind, agent_id, person_id, action, occurred_at)
+		SELECT $2::uuid, a.id, 'e' || n, 'stop', $1::uuid, $3::uuid, 'a', now() FROM app a, generate_series(1, 3) n`, agent, tid, owner.user)
 	execAsOperator(t, pool, `INSERT INTO data_run (id, tenant_id, app_id, service, kind, state, runner, actor)
 		SELECT gen_random_uuid(), $1::uuid, a.id, 'main', 'plan', 'queued', 'matura', '{}' FROM app a, generate_series(1, 3)`, tid)
 	execAsOperator(t, pool, `WITH u AS (INSERT INTO usage_event (tenant_id, app_id, meter, quantity, event_id, occurred_at)
@@ -79,12 +81,12 @@ func TestEveryListIsPagedAlike(t *testing.T) {
 
 	// what stands in the path instead of its parameters
 	in := map[string]string{"{tid}": tid, "{app}": "devflow", "{service}": "main"}
-	id := map[string]string{"listAgentConsents": agent.String(), "listAccessReviewItems": review,
+	id := map[string]string{"listAgentConsents": agent.String(), "listAgentOversight": agent.String(), "listAccessReviewItems": review,
 		"listRoleCollectionAssignments": collection, "listControlTenants": "tenant-mfa"}
 	// the lists with something in them here
 	atLeast := map[string]int{"listTenants": 3, "adminListTenants": 3, "listUsers": 4, "listEvidence": 3,
 		"listBillingDeadLetters": 3, "listDataRuns": 3, "listBindingDataRuns": 3, "listAudit": 3, "adminListAudit": 3,
-		"listMembers": 4, "listGrants": 3, "listWorkspaces": 3, "listInvitations": 3, "listAccessReviewItems": 3,
+		"listAgentOversight": 3, "listMembers": 4, "listGrants": 3, "listWorkspaces": 3, "listInvitations": 3, "listAccessReviewItems": 3,
 		"listRoleCollectionAssignments": 3, "listControlTenants": 3}
 
 	lists := pagedOperations(t)
