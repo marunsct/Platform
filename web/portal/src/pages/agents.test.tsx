@@ -9,7 +9,7 @@ const TOKEN_URL = "https://id.example.com/realms/matura/protocol/openid-connect/
 const SECRET = "kq7secret";
 
 const items = (...list: unknown[]): Reply => ({ body: { items: list } });
-const app = (slug: string, name: string, workspace_scoped = false) => ({ id: `id-${slug}`, slug, name, client_id: `${slug}-web`, status: "active", version: 1, manifest: { slug, name, default_role: "reader", owner_role: "keeper", tenancy: { workspace_scoped } } });
+const app = (slug: string, name: string, workspace_scoped = false) => ({ id: `id-${slug}`, slug, name, client_id: "", status: "active", version: 1, manifest: { slug, name, default_role: "reader", owner_role: "keeper", tenancy: { workspace_scoped } } });
 const has = (slug: string, status = "enabled") => ({ tenant_id: "t1", app_id: `id-${slug}`, app: slug, status, version: 1 });
 const role = (name: string, permissions: string[]) => ({ name, description: null, permissions, is_default: false, origin: "manifest", edited: false, version: 1 });
 const grant = (slug: string, name: string, more: object = {}) => ({ id: `g-${slug}`, tenant_id: "t1", app_id: `id-${slug}`, app: slug, workspace_id: null, subject_type: "user", subject_id: "a1", role: name, status: "active", version: 1, ...more });
@@ -120,7 +120,8 @@ describe("the roles of a new agent", () => {
 });
 
 describe("the request that gets a token", () => {
-  const block = (secret: string, slug: string) => `curl -s ${TOKEN_URL} \\\n  -d grant_type=client_credentials \\\n  -d client_id=agent-3f9c -d client_secret=${secret} \\\n  -d matura_app=${slug}-web`; // the client id, not the slug
+  // without matura_app maturad takes the one app the agent has roles in
+  const block = (named = "") => `curl -s ${TOKEN_URL} \\\n  -d grant_type=client_credentials \\\n  -d client_id=agent-3f9c \\\n  -d client_secret=${SECRET}${named && ` \\\n  -d matura_app=${named}`}`;
 
   it("is filled in with the new agent's values, and copied whole", async () => {
     const writeText = vi.fn(async () => {});
@@ -132,24 +133,27 @@ describe("the request that gets a token", () => {
       fireEvent.click(dialog.getByRole("button", { name: "Create" }));
       const shown = await credentials();
       const code = await shown.findByLabelText("Token request");
-      expect(code.textContent).toBe(block(SECRET, "canvas"));
+      expect(code.textContent).toBe(block());
       expect(shown.getByText(/It contains the secret\./)).toBeTruthy();
       expect(shown.getByText(/Authorization: Bearer/)).toBeTruthy();
       fireEvent.click(shown.getByRole("button", { name: "Copy the token request" }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith(block(SECRET, "canvas")));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(block()));
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
   });
 
-  it("leaves nothing in an app's client id to the shell", async () => {
+  it("names the app by its client id where that is known, and leaves nothing in it to the shell", async () => {
     const { dialog } = await rotate([grant("notes", "reader")], { "GET /v1/apps": items({ ...app("notes", "Notes"), client_id: "https://notes.test/$(id)'&x" }) });
-    expect((await dialog.findByLabelText("Token request")).textContent).toContain("-d matura_app=https%3A%2F%2Fnotes.test%2F%24%28id%29%27%26x");
+    expect((await dialog.findByLabelText("Token request")).textContent).toBe(block("https%3A%2F%2Fnotes.test%2F%24%28id%29%27%26x"));
+    expect(dialog.queryByText(/unknown_audience/)).toBeNull();
   });
 
   it("is there after the secret was rotated, for an app that is enabled here", async () => {
     const { dialog } = await rotate([grant("wiki", "reader"), grant("notes", "reader")]); // wiki is disabled
-    expect((await dialog.findByLabelText("Token request")).textContent).toBe(block(SECRET, "notes"));
+    expect((await dialog.findByLabelText("Token request")).textContent).toBe(block("notes"));
+    // people who are not operators are not told an app's client id, which need not be its slug
+    expect(dialog.getByText(/unknown_audience/)).toBeTruthy();
   });
 
   it("is not offered to an agent without a role", async () => {

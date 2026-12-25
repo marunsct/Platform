@@ -13,12 +13,23 @@ for (const role of ["owner", "admin"] as Role[]) {
     // the page header's: while there is no agent the empty state offers the same action (redesign §6, EmptyState)
     await page.getByRole("button", { name: "New agent" }).first().click();
     await page.getByRole("dialog").getByLabel("Name").fill(name);
+    // a role in the request itself, where an app is enabled
+    const role = page.getByRole("dialog").getByRole("combobox", { name: /^Role in / }).first();
+    await expect(role.locator("option").nth(1)).toBeAttached();
+    await role.selectOption({ index: 1 });
     await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     const credentials = page.getByRole("dialog").filter({ hasText: `Credentials for ${name}` });
     await expect(credentials).toBeVisible();
     await expect(credentials).toContainText(`Token endpoint: ${REALM}/protocol/openid-connect/token`);
     const clientId = await credentials.getByLabel("Client ID").inputValue();
     const first = await credentials.getByLabel("Client secret").inputValue();
+    const request = credentials.getByRole("group", { name: "Token request" });
+    await expect(request).toContainText(`-d client_id=${clientId}`);
+    await expect(request).toContainText(`-d client_secret=${first}`);
+    // sent as it stands, it gets a token for the app of that role
+    const fields = [...(await request.innerText()).matchAll(/-d (\S+)/g)].map((m) => m[1]).join("&");
+    const answer = await fetch(`${REALM}/protocol/openid-connect/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: fields });
+    expect(answer.status, "the copied request").toBe(200);
     await clickBackdrop(page); // the secret is shown once: a stray click must not lose it, nor Escape, however often
     for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
     await expect(credentials).toBeVisible();

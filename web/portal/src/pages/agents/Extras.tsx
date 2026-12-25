@@ -88,16 +88,32 @@ export function TokenPart({ tid, agent }: { tid: string; agent: AgentWithSecret 
   const usable = held.filter((g) => !tenantApps.data || tenantApps.data.some((a) => a.app === g.app && a.status === "enabled"));
   // a role for the whole organisation first: one for a workspace counts only there
   const grant = usable.find((g) => !g.workspace_id) ?? usable[0];
+  // maturad finds the app by its client id, which only operators are told. With roles in one app none need be named;
+  // with more, the slug stands in for it, as it does for every app whose manifest names no client id
+  const known = apps.data?.find((a) => a.slug === grant?.app)?.client_id;
+  const named = known || (new Set(held.map((g) => g.app)).size > 1 ? grant?.app : undefined);
   return (
     <section aria-label="Get a token" className="flex min-w-0 flex-col gap-2">
       <h3 className="text-small font-medium text-fg">Get a token</h3>
       {held.length && (tenantApps.isPending || apps.isPending) ? (
         <LoadingRows rows={1} />
       ) : grant ? (
-        <Request
-          // an app answers to its client id, which its manifest may choose
-          value={`curl -s ${agent.token_endpoint} \\\n  -d grant_type=client_credentials \\\n  -d client_id=${form(agent.client_id)} -d client_secret=${form(agent.client_secret)} \\\n  -d matura_app=${form(apps.data?.find((a) => a.slug === grant.app)?.client_id || grant.app)}`}
-        />
+        <>
+          <Request
+            value={[
+              `curl -s ${agent.token_endpoint}`,
+              "-d grant_type=client_credentials",
+              `-d client_id=${form(agent.client_id)}`,
+              `-d client_secret=${form(agent.client_secret)}`,
+              ...(named ? [`-d matura_app=${form(named)}`] : []),
+            ].join(" \\\n  ")}
+          />
+          {named && !known ? (
+            <p className="text-small text-fg-muted">
+              <code className="font-mono">matura_app</code> names the app the token is for. If the answer is <code className="font-mono">unknown_audience</code>, ask the app's maker for its client ID and use that.
+            </p>
+          ) : null}
+        </>
       ) : (
         <p className="text-small text-fg-muted">
           {held.length
@@ -119,7 +135,7 @@ function Request({ value }: { value: string }) {
   return (
     <>
       <div className="flex items-start gap-2">
-        <pre ref={text} role="group" tabIndex={0} aria-label="Token request" className="min-w-0 flex-1 rounded-sm bg-bg-subtle p-3 font-mono text-caption font-normal break-all whitespace-pre-wrap text-fg">
+        <pre ref={text} role="group" tabIndex={0} aria-label="Token request" className="min-w-0 flex-1 rounded-sm bg-bg-subtle p-3 font-mono text-caption font-normal break-words whitespace-pre-wrap text-fg">
           {value}
         </pre>
         <Button aria-label="Copy the token request" onClick={() => void onCopy()} icon={state === "copied" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />} />

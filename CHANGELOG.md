@@ -1039,6 +1039,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   target and the data are in the opened event, and the filter offers kinds of events instead of a code to type. In the
   API, `include=names` adds the names of a page's ids, and `action` takes up to ten starts of actions. Exports, streaming
   and the hash chain are as they were.
+- **An agent gets its roles as it is created:** the portal's **New agent** has a role per enabled app. The credentials,
+  also after **Rotate**, come with the request that gets a token, filled in and ready to copy.
 - **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
