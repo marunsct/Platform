@@ -6,6 +6,7 @@ import { Button } from "./Button";
 import { cx } from "./cx";
 import { Field, Input } from "./Input";
 import { modalClosed, modalOpened } from "./modals";
+import { t } from "../i18n";
 
 export interface DialogProps {
   open: boolean;
@@ -103,7 +104,7 @@ export function Dialog({ open, onClose, title, description, children, footer, on
             </div>
           ) : null}
         </div>
-        {once ? null : <Button variant="ghost" size="sm" aria-label="Close" onClick={onClose} className="-mr-2 px-1.5" icon={<X className="size-4" />} />}
+        {once ? null : <Button variant="ghost" size="sm" aria-label={t("Close")} onClick={onClose} className="-mr-2 px-1.5" icon={<X className="size-4" />} />}
       </div>
       {children ? <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 *:shrink-0">{children}</div> : <div className="h-4 shrink-0" />}
       {footer ? <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border bg-bg-subtle px-5 py-3">{footer}</div> : null}
@@ -130,7 +131,7 @@ export function Dialog({ open, onClose, title, description, children, footer, on
   return (
     <dialog
       ref={ref}
-      aria-label={bare ? title : mounted && clash ? `${title} dialog` : undefined}
+      aria-label={bare ? title : mounted && clash ? t("{title} dialog", { title }) : undefined}
       aria-labelledby={!bare && mounted && !clash ? `${id}-title` : undefined}
       aria-describedby={!bare && mounted && description ? `${id}-description` : undefined}
       // Chromium closes a dialog at the second Escape whatever its cancel event was told, unless this says not to
@@ -200,7 +201,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, description, co
       onSubmit={confirmText !== undefined ? () => !blocked && !loading && onConfirm() : undefined}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             type={confirmText !== undefined ? "submit" : "button"}
             variant={destructive ? "danger" : "primary"}
@@ -225,7 +226,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, description, co
           ) : null}
           {children}
           {confirmText !== undefined ? (
-            <Field label={`Type ${confirmText} to confirm`}>
+            <Field label={t("Type {text} to confirm", { text: confirmText })}>
               {(id) => <Input id={id} autoFocus autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} />}
             </Field>
           ) : null}

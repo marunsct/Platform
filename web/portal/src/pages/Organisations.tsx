@@ -15,6 +15,7 @@ import { lastTenant, rememberSession, rememberTenant } from "../app/theme";
 import { TenantStatus } from "../operator/status";
 import { Badge, Button, Input, Seal } from "../ui";
 import type { MyTenant } from "../lib/types";
+import { t } from "../i18n";
 
 const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 
@@ -24,28 +25,28 @@ const row = "flex min-h-14 items-center gap-3 px-4 py-2 text-body hover:bg-bg-mu
  * One organisation; with focus, the page starts on it, so that Enter continues. It leads where the person lands there:
  * a member to its portal (Matura's or its own), an owner or admin to its home.
  */
-function Entry({ t, focus, children }: { t: MyTenant; focus: boolean; children: ReactNode }) {
+function Entry({ org, focus, children }: { org: MyTenant; focus: boolean; children: ReactNode }) {
   const ref = useRef<HTMLAnchorElement>(null);
   const [first] = useState(focus); // where the page starts, not wherever typing leaves it
   useEffect(() => {
     if (first) ref.current?.focus();
   }, [first]);
-  const member = t.tenant_role === "member";
-  const own = member ? externalPortal(t) : undefined;
+  const member = org.tenant_role === "member";
+  const own = member ? externalPortal(org) : undefined;
   if (own) {
     return (
-      <a ref={ref} href={own} rel="noopener noreferrer" onClick={() => rememberTenant(t.id)} className={row}>
+      <a ref={ref} href={own} rel="noopener noreferrer" onClick={() => rememberTenant(org.id)} className={row}>
         {children}
-        <ExternalLink aria-label="its own portal" className="size-4 shrink-0 text-fg-subtle" />
+        <ExternalLink aria-label={t("its own portal")} className="size-4 shrink-0 text-fg-subtle" />
       </a>
     );
   }
   return member ? (
-    <Link ref={ref} to="/o/$slug" params={{ slug: t.slug }} className={row}>
+    <Link ref={ref} to="/o/$slug" params={{ slug: org.slug }} className={row}>
       {children}
     </Link>
   ) : (
-    <Link ref={ref} to="/t/$tid" params={{ tid: t.id }} className={row}>
+    <Link ref={ref} to="/t/$tid" params={{ tid: org.id }} className={row}>
       {children}
     </Link>
   );
@@ -63,12 +64,12 @@ export function OrganisationsPage() {
   return (
     <>
       <PageHeader
-        title="Organisations"
-        description="Choose the organisation to open."
+        title={t("Organisations")}
+        description={t("Choose the organisation to open.")}
         actions={
           canCreateTenant(me) ? (
             <Button icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
-              Create organisation
+              {t("Create organisation")}
             </Button>
           ) : undefined
         }
@@ -85,43 +86,43 @@ export function OrganisationsPage() {
             <div className="flex max-w-form flex-col gap-3">
               {list.length > SEARCH_ABOVE ? (
                 <div className="flex flex-col gap-1.5">
-                  <Input type="search" aria-label="Search organisations" placeholder="Search by name or address name" value={typed} onChange={(e) => setTyped(e.target.value)} />
+                  <Input type="search" aria-label={t("Search organisations")} placeholder={t("Search by name or address name")} value={typed} onChange={(e) => setTyped(e.target.value)} />
                   <p role="status" className="text-small text-fg-muted">
-                    {shown.length ? `Organisations shown: ${shown.length}` : "No organisation matches your search."}
+                    {shown.length ? t("Organisations shown: {n}", { n: shown.length }) : t("No organisation matches your search.")}
                   </p>
                 </div>
               ) : null}
               <Card>
-                <ul aria-label="Organisations" className="divide-y divide-border">
+                <ul aria-label={t("Organisations")} className="divide-y divide-border">
                   {me?.operator ? (
                     <li>
                       <Link to="/operator" className={row}>
                         <Seal name="Installation" id="installation">
                           <Server />
                         </Seal>
-                        <span className="min-w-0 flex-1 truncate font-medium text-fg">Installation</span>
-                        <span className="text-small text-fg-muted">operator pages</span>
+                        <span className="min-w-0 flex-1 truncate font-medium text-fg">{t("Installation")}</span>
+                        <span className="text-small text-fg-muted">{t("operator pages")}</span>
                       </Link>
                     </li>
                   ) : null}
-                  {shown.map((t) => (
-                    <li key={t.id}>
-                      <Entry t={t} focus={t.id === first}>
-                        <Seal name={t.name} id={t.id} />
+                  {shown.map((org) => (
+                    <li key={org.id}>
+                      <Entry org={org} focus={org.id === first}>
+                        <Seal name={org.name} id={org.id} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-fg">{t.name}</span>
-                          <span className="block truncate font-mono text-small text-fg-muted">{t.slug}</span>
+                          <span className="block truncate font-medium text-fg">{org.name}</span>
+                          <span className="block truncate font-mono text-small text-fg-muted">{org.slug}</span>
                         </span>
-                        {t.id === first ? <Badge tone="accent">Last used</Badge> : null}
-                        {t.kind === "personal" ? <Badge>Personal</Badge> : null}
-                        {t.status !== "active" ? <TenantStatus status={t.status} /> : null}
-                        <span className="text-small text-fg-muted">{t.tenant_role}</span>
+                        {org.id === first ? <Badge tone="accent">{t("Last used")}</Badge> : null}
+                        {org.kind === "personal" ? <Badge>{t("Personal")}</Badge> : null}
+                        {org.status !== "active" ? <TenantStatus status={org.status} /> : null}
+                        <span className="text-small text-fg-muted">{t(org.tenant_role)}</span>
                       </Entry>
                     </li>
                   ))}
                 </ul>
               </Card>
-              {list.length === 0 ? <p className="text-body text-fg-muted">You are not a member of any organisation yet.</p> : null}
+              {list.length === 0 ? <p className="text-body text-fg-muted">{t("You are not a member of any organisation yet.")}</p> : null}
             </div>
           );
         }}

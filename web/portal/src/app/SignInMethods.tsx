@@ -11,7 +11,8 @@ import type { MyIdentities } from "../lib/types";
 import { Badge, Button, Card, ConfirmDialog, Section, Tooltip, useToast } from "../ui";
 import { useApp } from "./context";
 import { STALE_MS } from "./queries";
-import { ErrorState, LoadingRows } from "./states";
+import { ErrorState, formatDate, LoadingRows } from "./states";
+import { t } from "../i18n";
 
 type Provider = MyIdentities["providers"][number];
 
@@ -20,11 +21,16 @@ const LABELS: Record<string, string> = { google: "Google", github: "GitHub" };
 const LAST_METHOD = "This is your only way to sign in. Set a password first.";
 const STEP_UP = "insufficient-user-authentication";
 const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 export function SignInMethods() {
   const { config } = useApp();
   return config.auth === "oidc" ? <Methods /> : null;
+}
+
+/** What is known of a connected provider: each of the four is a sentence of its own. */
+function connected(username?: string | null, since?: string | null): string {
+  if (username) return since ? t("Connected as {username} since {date}", { username, date: since }) : t("Connected as {username}", { username });
+  return since ? t("Connected since {date}", { date: since }) : t("Connected");
 }
 
 /** One way in: its name, what is known of it, and what can be done about it. */
@@ -61,7 +67,7 @@ function Methods() {
       } catch (err) {
         if (err instanceof RedirectingError) return;
         setLeaving("");
-        toast.error("Couldn't start signing in", err instanceof Error ? err.message : String(err));
+        toast.error(t("Couldn't start signing in"), err instanceof Error ? err.message : String(err));
       }
     },
     [auth, toast],
@@ -78,9 +84,9 @@ function Methods() {
   const refused = useCallback(
     (name: string, err: unknown) => {
       if (err instanceof ApiError && err.code === "last-sign-in-method") {
-        toast.error("Set a password first", err.detail, { action: { label: "Set a password", onClick: () => void setPassword() } });
+        toast.error(t("Set a password first"), err.detail, { action: { label: t("Set a password"), onClick: () => void setPassword() } });
       } else {
-        toast.error(`${name} was not disconnected`, err instanceof Error ? err.message : String(err));
+        toast.error(t("{provider} was not disconnected", { provider: name }), err instanceof Error ? err.message : String(err));
       }
     },
     [toast, setPassword],
@@ -91,7 +97,7 @@ function Methods() {
     onSuccess: async (_, p) => {
       await qc.invalidateQueries({ queryKey: KEY });
       setAsked(null);
-      toast.success(`${p.name} disconnected`);
+      toast.success(t("{provider} disconnected", { provider: p.name }));
     },
     onError: async (err, p) => {
       setAsked(null);
@@ -119,10 +125,10 @@ function Methods() {
         const name = LABELS[unlink] ?? unlink;
         try {
           await ep.unlinkMyIdentity(unlink);
-          toast.success(`${name} disconnected`);
+          toast.success(t("{provider} disconnected", { provider: name }));
         } catch (err) {
           // asked once more, it would only go round: say so instead
-          if (err instanceof ApiError && err.code === STEP_UP) toast.error(`${name} was not disconnected`, "Signing in again was not enough. Sign out, sign in and try once more.");
+          if (err instanceof ApiError && err.code === STEP_UP) toast.error(t("{provider} was not disconnected", { provider: name }), t("Signing in again was not enough. Sign out, sign in and try once more."));
           else refused(name, err);
         }
       }
@@ -134,13 +140,13 @@ function Methods() {
       const linked = back.action?.startsWith("idp_link:") ? back.action.slice("idp_link:".length) : undefined;
       if (linked) {
         const name = LABELS[linked] ?? linked;
-        if (back.status === "success") toast.success(`${name} connected`);
-        else if (back.status === "cancelled") toast.info("Connecting was cancelled");
-        else if (back.status === "error") toast.error(`${name} was not connected`, `Try again, or choose another ${name} account.`);
+        if (back.status === "success") toast.success(t("{provider} connected", { provider: name }));
+        else if (back.status === "cancelled") toast.info(t("Connecting was cancelled"));
+        else if (back.status === "error") toast.error(t("{provider} was not connected", { provider: name }), t("Try again, or choose another {provider} account.", { provider: name }));
       } else if (back.action === "UPDATE_PASSWORD") {
-        if (back.status === "success") toast.success("Password saved");
-        else if (back.status === "cancelled") toast.info("Your password was not changed");
-        else if (back.status === "error") toast.error("Your password was not changed", "Try again.");
+        if (back.status === "success") toast.success(t("Password saved"));
+        else if (back.status === "cancelled") toast.info(t("Your password was not changed"));
+        else if (back.status === "error") toast.error(t("Your password was not changed"), t("Try again."));
       }
       setReturning(false);
     })();
@@ -158,13 +164,13 @@ function Methods() {
   const manage = config.issuer ? config.issuer.replace(/\/$/, "") + "/account/account-security/signing-in" : "";
   const data = query.data;
   return (
-    <Section title="Sign-in methods" description="The ways you can sign in to your account.">
+    <Section title={t("Sign-in methods")} description={t("The ways you can sign in to your account.")}>
       {data ? (
         <Card className="text-body">
           <ul className="divide-y divide-border">
-            <Row name="Password" detail={data.password ? "Set" : "Not set"}>
+            <Row name="Password" detail={data.password ? t("Set") : t("Not set")}>
               <Button variant="ghost" size="sm" loading={leaving === "password"} onClick={() => void setPassword()}>
-                {data.password ? "Change" : "Set a password"}
+                {data.password ? t("Change") : t("Set a password")}
               </Button>
             </Row>
             {data.providers.map((p) => (
@@ -175,35 +181,34 @@ function Methods() {
                   p.linked ? (
                     <>
                       <span>
-                        {p.username ? `Connected as ${p.username}` : "Connected"}
-                        {p.since ? ` since ${day.format(new Date(p.since))}` : ""}
+                        {connected(p.username, p.since && formatDate(p.since))}
                       </span>
-                      {p.enabled ? null : <Badge tone="warning">turned off</Badge>}
-                      {p.enabled ? null : <span className="w-full">It cannot be used to sign in.</span>}
+                      {p.enabled ? null : <Badge tone="warning">{t("turned off")}</Badge>}
+                      {p.enabled ? null : <span className="w-full">{t("It cannot be used to sign in.")}</span>}
                     </>
                   ) : data.reason === "sso-only" ? (
-                    "Not connected: your organisation allows its single sign-on only."
+                    t("Not connected: your organisation allows its single sign-on only.")
                   ) : (
-                    "Not connected"
+                    t("Not connected")
                   )
                 }
               >
                 {p.linked ? (
                   <DisconnectButton provider={p} loading={leaving === p.alias} onClick={() => setAsked(p)} />
                 ) : data.can_link && p.enabled ? (
-                  <Button size="sm" aria-label={`Connect ${p.name}`} loading={leaving === p.alias} onClick={() => void connect(p.alias)}>
-                    Connect
+                  <Button size="sm" aria-label={t("Connect {provider}", { provider: p.name })} loading={leaving === p.alias} onClick={() => void connect(p.alias)}>
+                    {t("Connect")}
                   </Button>
                 ) : null}
               </Row>
             ))}
             {data.organisation_sso.map((o) => (
-              <Row key={o.organisation_id} name={`${o.organisation} single sign-on`} detail={`Managed by ${o.organisation}`} />
+              <Row key={o.organisation_id} name={t("{organisation} single sign-on", { organisation: o.organisation })} detail={t("Managed by {organisation}", { organisation: o.organisation })} />
             ))}
-            <Row name="Passkeys" detail={data.passkeys === 0 ? "None" : data.passkeys === 1 ? "1 passkey" : `${data.passkeys} passkeys`}>
+            <Row name="Passkeys" detail={data.passkeys === 0 ? t("None") : data.passkeys === 1 ? t("1 passkey") : t("{n} passkeys", { n: data.passkeys })}>
               {manage ? (
-                <a href={manage} className={textLink} aria-label="Manage passkeys">
-                  Manage <ExternalLink className="size-3.5" aria-hidden />
+                <a href={manage} className={textLink} aria-label={t("Manage passkeys")}>
+                  {t("Manage")} <ExternalLink className="size-3.5" aria-hidden />
                 </a>
               ) : null}
             </Row>
@@ -218,13 +223,13 @@ function Methods() {
         open={asked !== null}
         onClose={() => setAsked(null)}
         onConfirm={() => asked && disconnect.mutate(asked)}
-        title={`Disconnect ${asked?.name ?? ""}?`}
+        title={t("Disconnect {provider}?", { provider: asked?.name ?? "" })}
         description={
           asked?.enabled === false
-            ? `${asked.username ?? "That account"} will be removed from your account.`
-            : `You will no longer be able to sign in with ${asked?.username ?? `your ${asked?.name} account`}.`
+            ? t("{account} will be removed from your account.", { account: asked.username ?? t("That account") })
+            : t("You will no longer be able to sign in with {account}.", { account: asked?.username ?? t("your {provider} account", { provider: asked?.name ?? "" }) })
         }
-        confirmLabel="Disconnect"
+        confirmLabel={t("Disconnect")}
         danger
         loading={disconnect.isPending}
       />
@@ -236,9 +241,9 @@ function DisconnectButton({ provider, loading, onClick }: { provider: Provider; 
   const off = !provider.can_unlink;
   const button = (
     // off but still focusable, so that the keyboard reaches the words that say why
-    <Button size="sm" variant="danger-ghost" aria-label={`Disconnect ${provider.name}`} aria-disabled={off || undefined} className={off ? "cursor-default opacity-50" : ""} loading={loading} onClick={off ? undefined : onClick}>
-      Disconnect
+    <Button size="sm" variant="danger-ghost" aria-label={t("Disconnect {provider}", { provider: provider.name })} aria-disabled={off || undefined} className={off ? "cursor-default opacity-50" : ""} loading={loading} onClick={off ? undefined : onClick}>
+      {t("Disconnect")}
     </Button>
   );
-  return off ? <Tooltip label={LAST_METHOD}>{button}</Tooltip> : button;
+  return off ? <Tooltip label={t(LAST_METHOD)}>{button}</Tooltip> : button;
 }

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { InlineAlert } from "./Alert";
 import { Button } from "./Button";
 import { Dialog, type DialogProps } from "./Dialog";
+import { t } from "../i18n";
 
 export interface FormDialogProps<F extends string> extends Omit<DialogProps, "footer" | "onSubmit" | "children" | "variant" | "bare"> {
   variant?: "modal" | "sheet";
@@ -30,7 +31,7 @@ export function FormDialog<F extends string = never>({ submitLabel, onSubmit, lo
       onSubmit={() => !disabled && !loading && onSubmit()}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button type="submit" variant={danger ? "danger" : "primary"} loading={loading} disabled={disabled}>
             {submitLabel}
           </Button>

@@ -9,6 +9,7 @@ import { makeQueryClient, queries } from "./app/queries";
 import { BASE_PATH, makeRouter } from "./app/router";
 import { StartScreen, StartupProblem } from "./app/startup";
 import { applyTheme, readTheme } from "./app/theme";
+import { LANGUAGE_KEY, loadLanguage, t } from "./i18n";
 import { createApiClient } from "./lib/api";
 import { DevAuth, loadConfig, OidcAuth, RedirectingError, type Auth, type PortalConfig } from "./lib/auth";
 import { endpoints } from "./lib/endpoints";
@@ -18,8 +19,16 @@ applyTheme(readTheme());
 const rootEl = document.getElementById("root")!;
 const root = createRoot(rootEl);
 
-const retry = { label: "Try again", run: () => location.assign(BASE_PATH + "/") };
-const leaving = () => root.render(<StartScreen label="Signing in" text="Signing you in…" />);
+const retry = () => ({ label: t("Try again"), run: () => location.assign(BASE_PATH + "/") });
+const leaving = () => root.render(<StartScreen label={t("Signing in")} text={t("Signing you in…")} />);
+
+function storedLanguage(): string | null {
+  try {
+    return localStorage.getItem(LANGUAGE_KEY);
+  } catch {
+    return null; // a private window: the browser's languages decide
+  }
+}
 
 /** The portal itself. Who is signed in and their organisations are asked for at once, before anything renders. */
 async function start(config: PortalConfig, auth: Auth) {
@@ -44,8 +53,10 @@ async function start(config: PortalConfig, auth: Auth) {
 }
 
 async function boot() {
-  root.render(<StartScreen label="Loading" />);
+  root.render(<StartScreen label={t("Loading")} />);
   const config = await loadConfig(document, window.fetch.bind(window), BASE_PATH);
+  // the outline is on screen meanwhile; English asks for nothing
+  await loadLanguage(config.languages, storedLanguage(), navigator.languages);
   const env = { fetch: window.fetch.bind(window), storage: sessionStorage, navigate: (u: string) => location.assign(u), origin: location.origin, basePath: BASE_PATH };
 
   if (config.auth === "dev") {
@@ -57,11 +68,11 @@ async function boot() {
   }
 
   if (!config.issuer || !config.client_id) {
-    root.render(<StartupProblem product={config.product} title="Sign-in is not configured" detail="Set MATURA_ISSUER (and MATURA_PORTAL_CLIENT_ID) on maturad, then reload." action={retry} />);
+    root.render(<StartupProblem product={config.product} title={t("Sign-in is not configured")} detail={t("Set MATURA_ISSUER (and MATURA_PORTAL_CLIENT_ID) on maturad, then reload.")} action={retry()} />);
     return;
   }
   const onSignOutFailed = (run: () => void) =>
-    root.render(<StartupProblem title="You may still be signed in" detail="Could not sign you out at the identity provider. Close the browser, or try again." action={{ label: "Try again", run }} />);
+    root.render(<StartupProblem title={t("You may still be signed in")} detail={t("Could not sign you out at the identity provider. Close the browser, or try again.")} action={{ label: t("Try again"), run }} />);
   const auth = new OidcAuth(config, { ...env, onSignOutFailed });
   if (location.pathname === BASE_PATH + "/callback") {
     const next = await auth.handleCallback(location.search);
@@ -71,7 +82,7 @@ async function boot() {
     const startSignIn = (extra: Record<string, string>) =>
       void auth.login(BASE_PATH + "/join", extra).catch((err: unknown) => {
         if (err instanceof RedirectingError) return leaving();
-        root.render(<StartupProblem title="Couldn't start signing in" detail={err instanceof Error ? err.message : String(err)} action={retry} />);
+        root.render(<StartupProblem title={t("Couldn't start signing in")} detail={err instanceof Error ? err.message : String(err)} action={retry()} />);
       });
     const { JoinStart } = await import("./pages/Join"); // a chunk of its own: most visitors never see it
     root.render(
@@ -88,5 +99,5 @@ async function boot() {
 
 boot().catch((err: unknown) => {
   if (err instanceof RedirectingError) return leaving();
-  root.render(<StartupProblem title="Couldn't start the portal" detail={err instanceof Error ? err.message : String(err)} action={retry} />);
+  root.render(<StartupProblem title={t("Couldn't start the portal")} detail={err instanceof Error ? err.message : String(err)} action={retry()} />);
 });

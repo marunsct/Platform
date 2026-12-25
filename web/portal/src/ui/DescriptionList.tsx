@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { useCopy, COPY_FAILED } from "./Copy";
 import { cx } from "./cx";
+import { t } from "../i18n";
 
 export interface Description {
   label: string;
@@ -29,7 +30,7 @@ function Row({ label, value, copy, mono }: Description) {
       <dt className="text-small text-fg-muted">{label}</dt>
       <dd className="flex min-w-0 items-center gap-1.5 text-right text-body text-fg">
         <span className={cx("min-w-0 break-words", mono && "font-mono text-small")}>{value}</span>
-        {copy !== undefined ? <CopyButton label={`Copy ${label}`} value={copy} /> : null}
+        {copy !== undefined ? <CopyButton label={t("Copy {label}", { label })} value={copy} /> : null}
       </dd>
     </div>
   );
@@ -53,7 +54,7 @@ function CopyButton({ label, value }: { label: string; value: string }) {
       >
         {state === "copied" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
       </button>
-      {state === "failed" ? <span className="sr-only">{COPY_FAILED}</span> : null}
+      {state === "failed" ? <span className="sr-only">{t(COPY_FAILED)}</span> : null}
     </>
   );
 }

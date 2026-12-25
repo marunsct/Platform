@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import { cx } from "./cx";
 import { Illustration, type IllustrationKind } from "./Illustration";
 import { useAssistantOpener } from "../app/assistant";
+import { t } from "../i18n";
 
 // what "Ask about this page" puts into the assistant's composer, unsent
-const QUESTIONS = { empty: "What can I do on this page?", error: "Why can I not see this page?" };
+const question = (ask: "empty" | "error") => (ask === "empty" ? t("What can I do on this page?") : t("Why can I not see this page?"));
 
 export function EmptyState({
   icon,
@@ -27,7 +28,7 @@ export function EmptyState({
   /** Where the guide explains this. */
   link?: { href: string; label: string };
   /** Offers to ask the assistant about this state, where the assistant is on. */
-  ask?: keyof typeof QUESTIONS;
+  ask?: "empty" | "error";
   /** "page" for a state that is the whole page. */
   size?: "section" | "page";
   className?: string;
@@ -49,8 +50,8 @@ export function EmptyState({
         </a>
       ) : null}
       {ask && assistant ? (
-        <button type="button" onClick={() => assistant(QUESTIONS[ask])} className="min-h-(--control-h-sm) rounded-sm px-1 text-small text-accent-text hover:underline">
-          Ask about this page
+        <button type="button" onClick={() => assistant(question(ask))} className="min-h-(--control-h-sm) rounded-sm px-1 text-small text-accent-text hover:underline">
+          {t("Ask about this page")}
         </button>
       ) : null}
     </div>

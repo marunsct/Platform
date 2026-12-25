@@ -8,6 +8,7 @@ import { cx } from "./cx";
 import { Menu, MenuItem } from "./Menu";
 import { TableSkeleton } from "./Skeletons";
 import { Table, Td, Th, THead, Tr } from "./Table";
+import { t } from "../i18n";
 
 export interface Column<T> {
   id: string;
@@ -80,7 +81,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowName, actions, i
               </Th>
             );
           })}
-          {actions ? <Th role="columnheader" aria-label="Actions" /> : null}
+          {actions ? <Th role="columnheader" aria-label={t("Actions")} /> : null}
         </tr>
       </THead>
       <tbody role="rowgroup">
@@ -130,7 +131,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, rowName, actions, i
                           size="sm"
                           variant="ghost"
                           className="px-1.5"
-                          aria-label={rowName ? `More actions for ${rowName(row)}` : "More actions"}
+                          aria-label={rowName ? t("More actions for {name}", { name: rowName(row) }) : t("More actions")}
                           aria-haspopup="menu"
                           aria-expanded={open}
                           onClick={toggle}

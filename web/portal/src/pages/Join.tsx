@@ -17,6 +17,7 @@ import { ApiError } from "../lib/api";
 import { OidcAuth } from "../lib/auth";
 import type { SignupPreview } from "../lib/types";
 import { Button, EmptyState, Spinner } from "../ui";
+import { space, t } from "../i18n";
 
 const CODE_KEY = "matura.portal.signup";
 const INTENT_KEY = "matura.portal.signup.intent"; // the code the person chose a way in for on this page: join with it on return
@@ -64,10 +65,10 @@ export async function fetchSignupPreview(code: string, doFetch: typeof fetch = f
   try {
     res = await doFetch("/signup/preview?code=" + encodeURIComponent(code), { headers: { Accept: "application/json" }, cache: "no-store" });
   } catch {
-    throw new PreviewError(false, "Could not reach the server. Check your connection and try again.");
+    throw new PreviewError(false, t("Could not reach the server. Check your connection and try again."));
   }
   if (res.status === 410) throw new PreviewError(true, "closed");
-  if (!res.ok) throw new PreviewError(false, `The sign-up link could not be checked (${res.status}). Try again.`);
+  if (!res.ok) throw new PreviewError(false, t("The sign-up link could not be checked ({status}). Try again.", { status: res.status }));
   return (await res.json()) as SignupPreview;
 }
 
@@ -75,7 +76,7 @@ export async function fetchSignupPreview(code: string, doFetch: typeof fetch = f
 export function domainRule(p: Pick<SignupPreview, "allowed_email_domains">): string | null {
   const d = p.allowed_email_domains;
   if (!d.length) return null;
-  return d.length === 1 ? `For email addresses at ${d[0]}.` : `For email addresses at ${d.slice(0, -1).join(", ")} or ${d[d.length - 1]}.`;
+  return d.length === 1 ? t("For email addresses at {domain}.", { domain: d[0]! }) : t("For email addresses at {domains} or {last}.", { domains: d.slice(0, -1).join(", "), last: d[d.length - 1]! });
 }
 
 const PROVIDER_NAMES = { google: "Google", github: "GitHub" } as const;
@@ -87,22 +88,22 @@ function Frame({ children }: { children: ReactNode }) {
 
 /** The page's heading while what it shows (loading, closed, refused) has none of its own, as on NotMember. */
 function Heading() {
-  return <h1 className="sr-only">Join an organisation</h1>;
+  return <h1 className="sr-only">{t("Join an organisation")}</h1>;
 }
 
 /** The way on for someone signed in who does not join. */
 function YourOrganisations() {
   return (
     <Link to="/organisations" className="rounded-sm text-body text-accent-text hover:underline">
-      Your organisations
+      {t("Your organisations")}
     </Link>
   );
 }
 
 function Closed({ action }: { action: ReactNode }) {
   return (
-    <EmptyState icon={<CircleAlert />} title="This sign-up link is no longer open" action={action}>
-      Ask the person who gave it to you.
+    <EmptyState icon={<CircleAlert />} title={t("This sign-up link is no longer open")} action={action}>
+      {t("Ask the person who gave it to you.")}
     </EmptyState>
   );
 }
@@ -136,39 +137,44 @@ export function JoinStart({ startSignIn, storage = sessionStorage, doFetch = fet
     <Frame>
       {preview && !error ? null : <Heading />}
       {error?.closed ? (
-        <Closed action={<Button onClick={() => startSignIn({})}>Sign in</Button>} />
+        <Closed action={<Button onClick={() => startSignIn({})}>{t("Sign in")}</Button>} />
       ) : error ? (
-        <EmptyState icon={<CircleAlert />} title="Couldn't open this sign-up link" action={<Button onClick={() => location.reload()}>Try again</Button>}>
+        <EmptyState icon={<CircleAlert />} title={t("Couldn't open this sign-up link")} action={<Button onClick={() => location.reload()}>{t("Try again")}</Button>}>
           {error.message}
         </EmptyState>
       ) : !preview ? (
         <div className="flex justify-center">
-          <Spinner label="Loading" />
+          <Spinner label={t("Loading")} />
         </div>
       ) : (
         <section aria-labelledby="join-title" className="flex flex-col gap-4">
           <div className="flex items-center gap-3">
             <Building2 className="size-6 text-fg-muted" aria-hidden />
             <h1 id="join-title" className="text-lg font-semibold tracking-tight text-fg">
-              Join {preview.tenant_name}
+              {t("Join {organisation}", { organisation: preview.tenant_name })}
             </h1>
           </div>
           <p className="text-fg-muted">
-            You become a member of {preview.tenant_name}.{domainRule(preview) ? " " + domainRule(preview) : ""}
-            {preview.email_verification === "required" ? " A new account confirms its email address first." : ""}
+            {[
+              t("You become a member of {organisation}.", { organisation: preview.tenant_name }),
+              domainRule(preview),
+              preview.email_verification === "required" ? t("A new account confirms its email address first.") : null,
+            ]
+              .filter(Boolean)
+              .join(space)}
           </p>
           <div className="flex flex-col gap-2">
             {preview.registration ? (
               <Button variant="primary" onClick={() => go({ prompt: "create" })}>
-                Create an account
+                {t("Create an account")}
               </Button>
             ) : null}
             {preview.social.map((p) => (
               <Button key={p} onClick={() => go({ kc_idp_hint: p })}>
-                Continue with {PROVIDER_NAMES[p] ?? p}
+                {t("Continue with {provider}", { provider: PROVIDER_NAMES[p] ?? p })}
               </Button>
             ))}
-            <Button onClick={() => go({})}>I already have an account</Button>
+            <Button onClick={() => go({})}>{t("I already have an account")}</Button>
           </div>
         </section>
       )}
@@ -178,20 +184,20 @@ export function JoinStart({ startSignIn, storage = sessionStorage, doFetch = fet
 
 /** Why a join was refused, in words, and what can be done about it. */
 function refusal(e: unknown, org: string): { title: string; text: string; verify?: boolean; switchAccount?: boolean; final?: boolean } {
-  if (!(e instanceof ApiError)) return { title: "Couldn't join", text: errorText(e) };
+  if (!(e instanceof ApiError)) return { title: t("Couldn't join"), text: errorText(e) };
   switch (e.code) {
     case "signup-closed":
-      return { title: "This sign-up link is no longer open", text: "Ask the person who gave it to you.", final: true };
+      return { title: t("This sign-up link is no longer open"), text: t("Ask the person who gave it to you."), final: true };
     case "email-not-verified":
-      return { title: "Confirm your email address first", text: "Open the link in the email we sent you, then come back to this page.", verify: true };
+      return { title: t("Confirm your email address first"), text: t("Open the link in the email we sent you, then come back to this page."), verify: true };
     case "signup-domain":
-      return { title: "This link is for other email addresses", text: "Sign in with an address the link takes.", switchAccount: true };
+      return { title: t("This link is for other email addresses"), text: t("Sign in with an address the link takes."), switchAccount: true };
     case "plan-limit":
-      return { title: `${org} has no free seats`, text: `Tell the person who invited you that ${org} has no free seats.` };
+      return { title: t("{organisation} has no free seats", { organisation: org }), text: t("Tell the person who invited you that {organisation} has no free seats.", { organisation: org }) };
     case "signup-removed":
-      return { title: `An admin removed you from ${org}`, text: "Ask them for an invitation.", final: true };
+      return { title: t("An admin removed you from {organisation}", { organisation: org }), text: t("Ask them for an invitation."), final: true };
     default:
-      return { title: "Couldn't join", text: errorText(e) };
+      return { title: t("Couldn't join"), text: errorText(e) };
   }
 }
 
@@ -229,8 +235,8 @@ export function JoinPage() {
       join.mutate();
     }
   }, [intent, code, join]);
-  const org = preview.data?.tenant_name ?? "this organisation";
-  const email = me.data?.user.email ?? auth.identity()?.email ?? "your account";
+  const org = preview.data?.tenant_name ?? t("this organisation");
+  const email = me.data?.user.email ?? auth.identity()?.email ?? t("your account");
 
   if (!code || (preview.error instanceof ApiError && preview.error.status === 410))
     return (
@@ -250,15 +256,15 @@ export function JoinPage() {
           title={r.title}
           action={
             <div className="flex flex-wrap items-center justify-center gap-3">
-              {r.verify && oidc ? <Button onClick={() => void oidc.login(location.pathname, { kc_action: "VERIFY_EMAIL" })}>Send the confirmation again</Button> : null}
-              {r.final ? null : <Button onClick={() => join.mutate()}>Try again</Button>}
-              {r.switchAccount ? <Button onClick={() => auth.signOut()}>Sign in as someone else</Button> : null}
+              {r.verify && oidc ? <Button onClick={() => void oidc.login(location.pathname, { kc_action: "VERIFY_EMAIL" })}>{t("Send the confirmation again")}</Button> : null}
+              {r.final ? null : <Button onClick={() => join.mutate()}>{t("Try again")}</Button>}
+              {r.switchAccount ? <Button onClick={() => auth.signOut()}>{t("Sign in as someone else")}</Button> : null}
               <YourOrganisations />
             </div>
           }
         >
           {r.text}
-          {r.switchAccount ? ` You are signed in as ${email}.` : ""}
+          {r.switchAccount ? space + t("You are signed in as {email}.", { email }) : ""}
         </EmptyState>
       </>
     );
@@ -273,12 +279,12 @@ export function JoinPage() {
   return (
     <section aria-labelledby="join-title" className="mx-auto flex max-w-md flex-col gap-4 py-8 text-[13px]">
       <h1 id="join-title" className="text-lg font-semibold tracking-tight text-fg">
-        Join {org} as {email}?
+        {t("Join {organisation} as {email}?", { organisation: org, email })}
       </h1>
       {preview.data && domainRule(preview.data) ? <p className="text-fg-muted">{domainRule(preview.data)}</p> : null}
       <div>
         <Button variant="primary" onClick={() => join.mutate()}>
-          Join {org}
+          {t("Join {organisation}", { organisation: org })}
         </Button>
       </div>
     </section>

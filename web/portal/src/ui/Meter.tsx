@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // How much of a limit is used, as words and a bar.
 import { cx } from "./cx";
+import { t } from "../i18n";
 
 export function Meter({ label, used, limit, unit, className }: { label: string; used: number; limit: number | null | undefined; unit?: string; className?: string }) {
   const limited = limit !== null && limit !== undefined;
   const full = limited && used >= limit;
   const amount = (n: number) => `${n.toLocaleString()}${unit ? ` ${unit}` : ""}`;
-  const words = !limited ? `${amount(used)}, no limit` : `${used.toLocaleString()} of ${amount(limit)}${full ? ", at the limit" : ""}`;
+  const words = !limited ? t("{used}, no limit", { used: amount(used) }) : t(full ? "{used} of {limit}, at the limit" : "{used} of {limit}", { used: used.toLocaleString(), limit: amount(limit) });
   const part = limited ? (limit > 0 ? Math.min(1, used / limit) : 1) : 0;
   return (
     <div className={cx("flex flex-col gap-1.5", className)}>

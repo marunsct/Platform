@@ -11,6 +11,7 @@ import { QueryView, errorText, formatDate } from "../../app/states";
 import { ApiError, type ApiClient } from "../../lib/api";
 import type { MyTenant } from "../../lib/types";
 import { Badge, Button, Checkbox, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, InlineAlert, Input, OnceDialog, Section, Select, useToast, type Column, type Once } from "../../ui";
+import { t } from "../../i18n";
 
 export interface ApiKey {
   id: string;
@@ -68,14 +69,14 @@ export function KeyTable({ rows, holder }: { rows: ApiKey[]; holder?: Holder }) 
     mutationFn: (k: ApiKey) => calls(ep.client, holder).revoke(k.id),
     onSuccess: (_r, k) => {
       setAsked(null);
-      toast.success(`${k.name} revoked`, "Apps stop taking it within a minute.");
+      toast.success(t("{name} revoked", { name: k.name }), t("Apps stop taking it within a minute."));
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: listKey(holder) }),
   });
   const columns: Column<ApiKey>[] = [
     {
       id: "name",
-      header: "Name",
+      header: t("Name"),
       priority: 1,
       cell: (k) => (
         <div className="min-w-0 py-1">
@@ -84,28 +85,28 @@ export function KeyTable({ rows, holder }: { rows: ApiKey[]; holder?: Holder }) 
         </div>
       ),
     },
-    { id: "app", header: "App", cell: (k) => k.app_name },
-    ...(holder ? [] : [{ id: "organisation", header: "Organisation", cell: (k: ApiKey) => k.tenant_name }]),
-    { id: "key", header: "Key", cell: (k) => <span className="font-mono text-small whitespace-nowrap">{k.prefix}…</span> },
-    { id: "expires", header: "Expires", cell: (k) => (over(k) ? <Badge tone="warning">expired</Badge> : formatDate(k.expires_at)) },
-    { id: "used", header: "Last used", cell: (k) => (k.last_used_at ? formatDate(k.last_used_at) : "never") },
+    { id: "app", header: t("App"), cell: (k) => k.app_name },
+    ...(holder ? [] : [{ id: "organisation", header: t("Organisation"), cell: (k: ApiKey) => k.tenant_name }]),
+    { id: "key", header: t("Key"), cell: (k) => <span className="font-mono text-small whitespace-nowrap">{k.prefix}…</span> },
+    { id: "expires", header: t("Expires"), cell: (k) => (over(k) ? <Badge tone="warning">{t("expired")}</Badge> : formatDate(k.expires_at)) },
+    { id: "used", header: t("Last used"), cell: (k) => (k.last_used_at ? formatDate(k.last_used_at) : t("never")) },
   ];
   return (
     <>
       <DataTable
-        label="API keys"
+        label={t("API keys")}
         columns={columns}
         rows={rows}
         rowKey={(k) => k.id}
         rowName={(k) => k.name}
         empty={
-          <EmptyState icon={<KeyRound />} title="No API keys">
-            {holder ? `${holder.name} has none in this organisation.` : "Make one for a script that uses an app for you."}
+          <EmptyState icon={<KeyRound />} title={t("No API keys")}>
+            {holder ? t("{name} has none in this organisation.", { name: holder.name }) : t("Make one for a script that uses an app for you.")}
           </EmptyState>
         }
         actions={(k) => [
           {
-            label: "Revoke",
+            label: t("Revoke"),
             danger: true,
             onSelect: () => {
               revoke.reset();
@@ -120,9 +121,9 @@ export function KeyTable({ rows, holder }: { rows: ApiKey[]; holder?: Holder }) 
         onConfirm={() => asked && revoke.mutate(asked)}
         loading={revoke.isPending}
         danger
-        title={`Revoke ${asked?.name ?? ""}?`}
-        description={`Scripts that use it stop working in ${asked?.app_name ?? "the app"} within a minute. This cannot be undone.`}
-        confirmLabel="Revoke key"
+        title={t("Revoke {name}?", { name: asked?.name ?? "" })}
+        description={t("Scripts that use it stop working in {app} within a minute. This cannot be undone.", { app: asked?.app_name ?? t("the app") })}
+        confirmLabel={t("Revoke key")}
         error={revoke.error && errorText(revoke.error)}
       />
     </>
@@ -151,7 +152,7 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
   const o = options.data;
   const app = o?.apps.find((a) => a.app === slug) ?? o?.apps[0];
   const life = o && (days && days <= o.max_days ? days : Math.min(90, o.max_days));
-  const place = mine.find((t) => t.id === tid)?.name ?? "This organisation";
+  const place = mine.find((t) => t.id === tid)?.name ?? t("This organisation");
   // what is ticked belongs to one app of one organisation
   const forget = () => {
     setTicked([]);
@@ -162,7 +163,7 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
     mutationFn: async (body: NewKey) => {
       const made = await calls(ep.client, holder).create(tid, body);
       onClose();
-      onMade({ title: `The API key ${made.name}`, label: "API key", value: made.key, hint: `Send it to ${made.app_name} as "Authorization: Bearer <key>".` });
+      onMade({ title: t("The API key {name}", { name: made.name }), label: t("API key"), value: made.key, hint: t('Send it to {app} as "Authorization: Bearer <key>".', { app: made.app_name }) });
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: listKey(holder) }),
   });
@@ -173,22 +174,22 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
     <FormDialog
       open
       onClose={() => !create.isPending && onClose()}
-      title={holder ? `New API key for ${holder.name}` : "New API key"}
-      description={holder ? `It lets a script use one app as ${holder.name}.` : "It lets a script use one app as you."}
-      submitLabel="Make key"
+      title={holder ? t("New API key for {name}", { name: holder.name }) : t("New API key")}
+      description={holder ? t("It lets a script use one app as {name}.", { name: holder.name }) : t("It lets a script use one app as you.")}
+      submitLabel={t("Make key")}
       loading={create.isPending}
       disabled={!open}
       error={missing || (refused ? errorText(refused) : null)}
       onSubmit={() => {
         if (!app || !life) return;
-        if (!name.trim()) return setMissing("Give it a name.");
-        if (!ticked.length) return setMissing("Tick at least one thing it may do.");
+        if (!name.trim()) return setMissing(t("Give it a name."));
+        if (!ticked.length) return setMissing(t("Tick at least one thing it may do."));
         setMissing("");
         create.mutate({ app: app.app, name: name.trim(), permissions: ticked, expires_in_days: life });
       }}
     >
       {holder ? null : (
-        <Field label="Organisation">
+        <Field label={t("Organisation")}>
           {(id) => (
             <Select
               id={id}
@@ -208,17 +209,17 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
           )}
         </Field>
       )}
-      {!tid && tenants.data ? <InlineAlert tone="info">You are not in any organisation yet.</InlineAlert> : null}
+      {!tid && tenants.data ? <InlineAlert tone="info">{t("You are not in any organisation yet.")}</InlineAlert> : null}
       {tid ? (
         <QueryView query={options} rows={3}>
           {({ allowed, max_days, apps }) =>
             !allowed ? (
-              <InlineAlert tone="info">{place} does not allow API keys.</InlineAlert>
+              <InlineAlert tone="info">{t("{organisation} does not allow API keys.", { organisation: place })}</InlineAlert>
             ) : !app || !life ? (
-              <InlineAlert tone="info">{holder ? `${holder.name} holds no role in an app here. Give it one first.` : `You hold no role in an app of ${place}.`}</InlineAlert>
+              <InlineAlert tone="info">{holder ? t("{name} holds no role in an app here. Give it one first.", { name: holder.name }) : t("You hold no role in an app of {organisation}.", { organisation: place })}</InlineAlert>
             ) : (
               <>
-                <Field label="App">
+                <Field label={t("App")}>
                   {(id) => (
                     <Select
                       id={id}
@@ -236,11 +237,11 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
                     </Select>
                   )}
                 </Field>
-                <Field label="Name" hint="What it is for, such as nightly export.">
+                <Field label={t("Name")} hint={t("What it is for, such as nightly export.")}>
                   {(id) => <Input id={id} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />}
                 </Field>
                 <fieldset className="flex flex-col gap-2">
-                  <legend className="mb-2 text-body font-medium text-fg">What may it do?</legend>
+                  <legend className="mb-2 text-body font-medium text-fg">{t("What may it do?")}</legend>
                   {app.permissions.map((p) => (
                     <Checkbox
                       key={p.name}
@@ -251,12 +252,12 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
                     />
                   ))}
                 </fieldset>
-                <Field label="Expires in" hint={max_days < 365 ? `${place} allows ${max_days} days at most.` : undefined}>
+                <Field label={t("Expires in")} hint={max_days < 365 ? t("{organisation} allows {n} days at most.", { organisation: place, n: max_days }) : undefined}>
                   {(id) => (
                     <Select id={id} value={life} onChange={(e) => setDays(Number(e.target.value))}>
                       {lives(max_days).map((d) => (
                         <option key={d} value={d}>
-                          {d === 365 ? "1 year" : d === 1 ? "1 day" : `${d} days`}
+                          {d === 365 ? t("1 year") : d === 1 ? t("1 day") : t("{n} days", { n: d })}
                         </option>
                       ))}
                     </Select>
@@ -279,11 +280,11 @@ export function ApiKeys() {
   const [secret, setSecret] = useState<Once | null>(null);
   return (
     <Section
-      title="API keys"
-      description="A key lets a script use one app as you, with only the permissions you tick. It stops working when you lose the permission or leave the organisation."
+      title={t("API keys")}
+      description={t("A key lets a script use one app as you, with only the permissions you tick. It stops working when you lose the permission or leave the organisation.")}
       action={
         <Button icon={<Plus aria-hidden className="size-4" />} onClick={() => setMaking(true)}>
-          New key
+          {t("New key")}
         </Button>
       }
     >

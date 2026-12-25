@@ -15,6 +15,7 @@ import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { setSingleKeys, useSingleKeys } from "./shortcuts";
 import { lastTenant } from "./theme";
 import { PRODUCT } from "./title";
+import { t } from "../i18n";
 import { permissions } from "../lib/permissions";
 import { Avatar, Badge, cx, Menu, MenuItem, MenuLabel, MenuSeparator, Tooltip } from "../ui";
 
@@ -64,7 +65,7 @@ function TenantSwitcher({ collapsed }: { collapsed: boolean }) {
   const installation = useInOperatorArea();
   const operatorAccount = useOperatorAccount();
   const known = useOrganisationName();
-  const name = installation ? "Installation" : (known ?? (tid ? "Organisation" : "Choose organisation"));
+  const name = installation ? t("Installation") : (known ?? t(tid ? "Organisation" : "Choose organisation"));
   const role = installation || !tid ? undefined : (entry?.tenant_role ?? (me?.operator ? "operator" : undefined));
 
   if (tenants.isPending) return <div className="h-11 w-full animate-pulse rounded-sm bg-rail-hover motion-reduce:animate-none" />;
@@ -93,6 +94,7 @@ const link = "flex h-(--control-h) w-full items-center gap-2.5 rounded-sm px-2 t
 
 function NavLink({ item, tid, collapsed, onNavigate }: { item: Omit<NavItem, "admin" | "key">; tid?: string; collapsed: boolean; onNavigate?: () => void }) {
   const Icon = item.icon;
+  const label = t(item.label);
   const a = (
     <Link
       to={item.to}
@@ -103,11 +105,11 @@ function NavLink({ item, tid, collapsed, onNavigate }: { item: Omit<NavItem, "ad
       activeProps={{ className: "bg-rail-active !text-rail-fg font-medium", "aria-current": "page" }}
     >
       <Icon className="size-4 shrink-0" aria-hidden />
-      <span className={collapsed ? "sr-only" : "truncate"}>{item.label}</span>
+      <span className={collapsed ? "sr-only" : "truncate"}>{label}</span>
     </Link>
   );
   return collapsed ? (
-    <Tooltip label={item.label} describes={false} placement="right" className="w-full">
+    <Tooltip label={label} describes={false} placement="right" className="w-full">
       {a}
     </Tooltip>
   ) : (
@@ -121,7 +123,7 @@ function UserMenu({ collapsed, onShortcuts }: { collapsed: boolean; onShortcuts:
   const [theme, pick] = useThemeChoice();
   const single = useSingleKeys();
   const id = auth.identity();
-  const name = me.data?.user.display_name || id?.name || me.data?.user.email || id?.email || "Signed in";
+  const name = me.data?.user.display_name || id?.name || me.data?.user.email || id?.email || t("Signed in");
   const email = me.data?.user.email || id?.email;
   return (
     <Menu
@@ -140,16 +142,16 @@ function UserMenu({ collapsed, onShortcuts }: { collapsed: boolean; onShortcuts:
             <span className="block truncate text-small font-medium text-rail-fg">{name}</span>
             {email && email !== name ? <span className="block truncate text-caption font-normal text-rail-fg-muted">{email}</span> : null}
           </span>
-          {me.data?.operator && !collapsed ? <Badge tone="accent">operator</Badge> : null}
+          {me.data?.operator && !collapsed ? <Badge tone="accent">{t("operator")}</Badge> : null}
         </button>
       )}
     >
       {(close) => (
         <>
-          <MenuLabel>Theme</MenuLabel>
-          <MenuItem icon={<Sun />} active={theme === "light"} onSelect={() => pick("light")}>Light</MenuItem>
-          <MenuItem icon={<Moon />} active={theme === "dark"} onSelect={() => pick("dark")}>Dark</MenuItem>
-          <MenuItem icon={<Monitor />} active={theme === "system"} onSelect={() => pick("system")}>System</MenuItem>
+          <MenuLabel>{t("Theme")}</MenuLabel>
+          <MenuItem icon={<Sun />} active={theme === "light"} onSelect={() => pick("light")}>{t("Light")}</MenuItem>
+          <MenuItem icon={<Moon />} active={theme === "dark"} onSelect={() => pick("dark")}>{t("Dark")}</MenuItem>
+          <MenuItem icon={<Monitor />} active={theme === "system"} onSelect={() => pick("system")}>{t("System")}</MenuItem>
           <MenuSeparator />
           <MenuItem
             icon={<Keyboard />}
@@ -158,13 +160,13 @@ function UserMenu({ collapsed, onShortcuts }: { collapsed: boolean; onShortcuts:
               onShortcuts();
             }}
           >
-            Keyboard shortcuts
+            {t("Keyboard shortcuts")}
           </MenuItem>
           <MenuItem onSelect={() => setSingleKeys(!single)} icon={single ? <Check /> : <span className="block size-4" />}>
-            Single-key shortcuts: {single ? "on" : "off"}
+            {single ? t("Single-key shortcuts: on") : t("Single-key shortcuts: off")}
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon={<LogOut />} onSelect={() => auth.signOut()}>Sign out</MenuItem>
+          <MenuItem icon={<LogOut />} onSelect={() => auth.signOut()}>{t("Sign out")}</MenuItem>
         </>
       )}
     </Menu>
@@ -193,7 +195,7 @@ export function Rail({ collapsed = false, onCollapse, onNavigate, onShortcuts }:
   const product = config.product || PRODUCT;
   return (
     <nav
-      aria-label="Main"
+      aria-label={t("Main")}
       data-rail
       className={cx("flex h-full min-h-0 flex-col gap-3 bg-rail-bg py-3 text-rail-fg", collapsed ? "px-2" : "px-3", installation && "rail-installation")}
     >
@@ -203,11 +205,11 @@ export function Rail({ collapsed = false, onCollapse, onNavigate, onShortcuts }:
         </span>
         <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate text-body font-semibold"}>{product}</span>
         {onCollapse ? (
-          <button type="button" className={iconButton} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => onCollapse(!collapsed)}>
+          <button type="button" className={iconButton} aria-label={collapsed ? t("Expand sidebar") : t("Collapse sidebar")} onClick={() => onCollapse(!collapsed)}>
             {collapsed ? <PanelLeftOpen aria-hidden className="size-4" /> : <PanelLeftClose aria-hidden className="size-4" />}
           </button>
         ) : onNavigate ? (
-          <button type="button" className={iconButton} aria-label="Close menu" onClick={onNavigate}>
+          <button type="button" className={iconButton} aria-label={t("Close menu")} onClick={onNavigate}>
             <X aria-hidden className="size-4" />
           </button>
         ) : null}
@@ -215,12 +217,12 @@ export function Rail({ collapsed = false, onCollapse, onNavigate, onShortcuts }:
       <div className="shrink-0">
         <TenantSwitcher collapsed={collapsed} />
         {installation ? (
-          <p className={collapsed ? "sr-only" : "mt-2 px-1 text-caption font-normal text-rail-fg-muted"}>Installation: operator pages, across every organisation</p>
+          <p className={collapsed ? "sr-only" : "mt-2 px-1 text-caption font-normal text-rail-fg-muted"}>{t("Installation: operator pages, across every organisation")}</p>
         ) : null}
       </div>
       <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-0.5">
         {groups.map((g, i) => (
-          <Group key={g.label ?? i} label={g.label} collapsed={collapsed}>
+          <Group key={g.label ?? i} label={g.label && t(g.label)} collapsed={collapsed}>
             {g.items.map((n) => (
               <NavLink key={n.to} item={n} tid={installation ? undefined : tid} collapsed={collapsed} onNavigate={onNavigate} />
             ))}
@@ -228,7 +230,7 @@ export function Rail({ collapsed = false, onCollapse, onNavigate, onShortcuts }:
         ))}
       </div>
       <div className="flex shrink-0 flex-col gap-1 border-t border-rail-border pt-2">
-        <NavLink item={{ to: "/account", label: "My account", icon: UserRound }} collapsed={collapsed} onNavigate={onNavigate} />
+        <NavLink item={{ to: "/account", label: t("My account"), icon: UserRound }} collapsed={collapsed} onNavigate={onNavigate} />
         <UserMenu collapsed={collapsed} onShortcuts={onShortcuts} />
       </div>
     </nav>

@@ -8,6 +8,7 @@ import { Dialog } from "./Dialog";
 import { Kbd } from "./Kbd";
 import { useListbox } from "./listbox";
 import { Spinner } from "./Spinner";
+import { t } from "../i18n";
 
 export interface Command {
   id: string;
@@ -36,7 +37,7 @@ export interface CommandPaletteProps {
 
 export function CommandPalette({ open, onClose, ...rest }: CommandPaletteProps) {
   return (
-    <Dialog open={open} onClose={onClose} title="Search" bare variant="palette">
+    <Dialog open={open} onClose={onClose} title={t("Search")} bare variant="palette">
       <Palette onClose={onClose} {...rest} />
     </Dialog>
   );
@@ -66,14 +67,14 @@ function Palette({ onClose, commands, onQueryChange, loading }: Omit<CommandPale
         <input
           autoFocus
           role="combobox"
-          aria-label="Search pages and actions"
+          aria-label={t("Search pages and actions")}
           aria-expanded="true"
           aria-controls={id}
           aria-activedescendant={list.activeDescendant}
           aria-autocomplete="list"
           autoComplete="off"
           spellCheck={false}
-          placeholder="Search pages and actions"
+          placeholder={t("Search pages and actions")}
           value={typed}
           onChange={(e) => {
             setTyped(e.target.value);
@@ -86,11 +87,11 @@ function Palette({ onClose, commands, onQueryChange, loading }: Omit<CommandPale
         {loading ? <Spinner className="size-4 text-fg-subtle" /> : <Kbd>Esc</Kbd>}
       </div>
       <p role="status" className={shown.length || loading ? "sr-only" : "px-4 py-6 text-center text-body text-fg-muted"}>
-        {shown.length ? `Results shown: ${shown.length}` : loading ? "Searching" : "No results."}
+        {shown.length ? t("Results shown: {n}", { n: shown.length }) : loading ? t("Searching") : t("No results.")}
       </p>
-      <div id={id} role="listbox" aria-label="Results" tabIndex={-1} hidden={!shown.length} className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div id={id} role="listbox" aria-label={t("Results")} tabIndex={-1} hidden={!shown.length} className="min-h-0 flex-1 overflow-y-auto p-2">
         {groups.map((g) => (
-          <div key={`${g.name}-${g.from}`} role="group" aria-label={g.name ?? "Commands"}>
+          <div key={`${g.name}-${g.from}`} role="group" aria-label={g.name ?? t("Commands")}>
             {g.name ? (
               <div aria-hidden className="px-2 pt-2 pb-1 text-caption text-fg-muted">
                 {g.name}

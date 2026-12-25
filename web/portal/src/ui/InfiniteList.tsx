@@ -7,6 +7,7 @@ import { Button } from "./Button";
 import { cx } from "./cx";
 import { EmptyState } from "./EmptyState";
 import { TableSkeleton } from "./Skeletons";
+import { t } from "../i18n";
 
 /** What InfiniteList needs of the result of useInfiniteQuery. */
 export interface PagedQuery<D> {
@@ -45,7 +46,7 @@ export function InfiniteList<D, T>({
         {renderError ? (
           renderError(query.error, retry)
         ) : (
-          <EmptyState icon={<CircleAlert />} title="Couldn't load this" action={<Button onClick={retry}>Try again</Button>}>
+          <EmptyState icon={<CircleAlert />} title={t("Couldn't load this")} action={<Button onClick={retry}>{t("Try again")}</Button>}>
             {query.error instanceof Error ? query.error.message : null}
           </EmptyState>
         )}
@@ -60,11 +61,11 @@ export function InfiniteList<D, T>({
       {query.hasNextPage ? (
         <div className="mt-3 flex justify-center">
           <Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
-            Load more
+            {t("Load more")}
           </Button>
         </div>
       ) : null}
-      {query.isError ? <p className="mt-3 text-center text-small text-danger">Couldn't load more. Try again.</p> : null}
+      {query.isError ? <p className="mt-3 text-center text-small text-danger">{t("Couldn't load more. Try again.")}</p> : null}
     </div>
   );
 }

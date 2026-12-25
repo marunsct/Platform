@@ -22,7 +22,9 @@ const BUDGET = {
   // TanStack Router and Query, the shell's icons), which only $initial modules reach (vite.config.ts); lowering it
   // further means taking the router or the query client out of the first load, which is not a cheap change. 142 kB
   // leaves 1.8 kB of room, so that growth is still caught; the redesign's 135 kB stays the target.
-  entryScript: 142_000,
+  // 143 kB since 2026-12-25 (Japanese, web/portal/src/i18n): the t() around the texts of the frame and of its first
+  // pages, and i18n.ts, brought the entry from 141.9 to 142.4 kB. The Japanese texts are a chunk of their own.
+  entryScript: 143_000,
   routeChunk: 30_000, // gzip, the largest one
   assistantPanel: 25_000, // gzip, the assistant's own chunk (docs/review/2026-11-30-assistant-ux.md §7)
   stylesheet: 12_000, // gzip

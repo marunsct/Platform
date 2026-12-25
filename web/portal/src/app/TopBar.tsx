@@ -12,6 +12,7 @@ import { keys, useCurrentTenant } from "./queries";
 import { isMac } from "./shortcuts";
 import type { App, RoleCollection, Tenant, User } from "../lib/types";
 import { Breadcrumbs, Button, IconButton, Kbd, type Crumb } from "../ui";
+import { t } from "../i18n";
 
 /**
  * What a page has read under a key, without observing the query: an observer with no way to fetch would lend that to
@@ -70,7 +71,7 @@ export function TopBar({ onMenu, onSearch, onSearchIntent }: { onMenu: () => voi
   const mac = isMac();
   return (
     <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border bg-bg-elevated px-(--gutter)">
-      <IconButton label="Open menu" tooltip={false} onClick={onMenu} className="-ml-2 md:hidden">
+      <IconButton label={t("Open menu")} tooltip={false} onClick={onMenu} className="-ml-2 md:hidden">
         <MenuIcon aria-hidden className="size-5" />
       </IconButton>
       <div className="min-w-0 flex-1">
@@ -84,7 +85,7 @@ export function TopBar({ onMenu, onSearch, onSearchIntent }: { onMenu: () => voi
         className="text-fg-muted max-sm:w-(--control-h) max-sm:border-transparent max-sm:px-0"
         icon={<Search aria-hidden className="size-4" />}
       >
-        <span className="max-sm:sr-only">Search or jump to</span>
+        <span className="max-sm:sr-only">{t("Search or jump to")}</span>
         <span aria-hidden className="ml-3 max-sm:hidden">
           <Kbd>{mac ? "⌘ K" : "Ctrl K"}</Kbd>
         </span>
