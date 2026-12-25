@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Tests scripts/matura-compose without Docker: stand-ins for docker and curl come first on the PATH, record how they are
+# called and answer from files. Needs bash, git, openssl and python3. scripts/ci/single-server.sh runs the real thing.
+#   scripts/ci/matura-compose-test.sh           prints one line per check, and the output of a command that surprised it
+set -uo pipefail
+src=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export HOME=$work FAKE=$work/fake GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@test.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@test.invalid
+for v in $(compgen -e); do case "$v" in MATURA_* | COMPOSE_*) unset "$v" ;; esac; done
+failed=0 out="" status=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; failed=1; [ -z "${2:-}" ] || sed 's/^/        /' <<<"$2" | tail -n 25; }
+
+# --- the stand-ins
+mkdir -p "$work/bin"
+cat >"$work/bin/docker" <<'SH'
+#!/usr/bin/env bash
+# state in $FAKE: calls (every command line), up (the stack runs), container-id, volume-id, network-id (the label on them),
+# image.<name>, migrate (the status of migrate --check), hook.<step> (run before that step; its status is the step's)
+echo "[${MATURA_IMAGE_TAG:-}] $*" >>"$FAKE/calls"
+hook() { [ ! -x "$FAKE/hook.$1" ] || "$FAKE/hook.$1" "$PPID" || exit; }
+label() { [ -f "$FAKE/$1" ] && cat "$FAKE/$1"; }
+case "$1" in
+info) [ "${2:-}" != -f ] || echo /tmp; exit 0 ;;
+ps) [ ! -f "$FAKE/container-id" ] || echo c-any ;;
+volume) label volume-id ;;
+network) label network-id ;;
+wait) cat "$FAKE/realm" 2>/dev/null || echo 0 ;;
+image)
+  case "$2" in
+  inspect) [ -f "$FAKE/image.$3" ] ;;
+  ls) cd "$FAKE" && for f in image.*; do echo "${f#image.}"; done ;;
+  rm) rm "$FAKE/image.$3" ;;
+  esac ;;
+inspect)
+  case "$3" in
+  *installation*) label container-id ;;
+  *Running*) echo true ;;
+  *Config.Image*) echo postgres:16@sha256:x ;;
+  *) echo "running healthy, started again 0 times" ;;
+  esac ;;
+run)
+  dir=""
+  for a in "$@"; do case "$a" in *:/backup) dir=${a%:/backup} ;; esac; done
+  case "$*" in
+  *"backup.sh backup"*) hook backup; echo x >"$dir/matura.dump"; echo x >"$dir/keycloak.dump"; echo x >"$dir/openfga.dump"; echo x >"$dir/SHA256SUMS" ;;
+  *"backup.sh restore-test"*) hook restore-test ;;
+  *"backup.sh restore "*) hook load ;;
+  *--encrypt*) echo sealed >"$dir/prod.env.gpg" ;;
+  esac ;;
+compose)
+  [ "$2" != version ] || exit 0
+  shift; project="" envfile=""
+  while :; do case "$1" in -p) project=$2; shift 2 ;; --env-file) envfile=$2; shift 2 ;; -f | --profile) shift 2 ;; *) break ;; esac; done
+  [ -n "${MATURA_IMAGE_TAG:-}" ] || { echo "no MATURA_IMAGE_TAG" >&2; exit 1; }
+  env | grep '^MATURA_\|^COMPOSE_' >>"$FAKE/environment"
+  case "$1" in
+  config) hook config ;;
+  build) hook build; : >"$FAKE/image.$project-maturad:$MATURA_IMAGE_TAG"; : >"$FAKE/image.$project-keycloak:$MATURA_IMAGE_TAG" ;;
+  up)
+    case "$*" in *postgres*) ;; *keycloak*) ;; *) hook up ;; esac
+    : >"$FAKE/up"; for f in container volume network; do sed -n 's/^MATURA_INSTALLATION_ID=//p' "$envfile" >"$FAKE/$f-id"; done ;;
+  down) rm -f "$FAKE/up" "$FAKE/container-id" "$FAKE/network-id" ;;
+  ps) [ ! -f "$FAKE/up" ] || echo "id-${!#}" ;;
+  exec) case "$*" in *"RENAME TO"*) hook swap ;; *"count(*)"*) echo 3 ;; *operator*) echo "Password     first-password" ;; esac ;;
+  run)
+    case "$*" in
+    *--check*) if [ -f "$FAKE/ahead" ] && [ "$(cat "$FAKE/ahead")" != "$MATURA_IMAGE_TAG" ]; then exit 1; fi
+      echo "pending  0999_x.sql"; exit "$(cat "$FAKE/migrate" 2>/dev/null || echo 0)" ;;
+    *reconcile*) exit "$(cat "$FAKE/reconcile" 2>/dev/null || echo 0)" ;;
+    esac ;;
+  cp) echo root >"${!#}" ;;
+  esac ;;
+esac
+SH
+cat >"$work/bin/curl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *http_code*) printf 204 ;; esac
+SH
+chmod 755 "$work/bin/docker" "$work/bin/curl"
+export PATH=$work/bin:$PATH
+
+# --- a repository to run from: the real files, and versions that follow each other
+origin=$work/origin repo=$work/checkout
+mkdir -p "$origin"
+(cd "$src" && tar cf - scripts/matura-compose scripts/backup.sh deploy/compose keycloak/Dockerfile keycloak/realm keycloak/*.py) | tar xf - -C "$origin"
+g() { git -C "$origin" "$@"; }
+g init -q -b main && g add -A && g commit -qm one
+version() { echo "$1" >"$origin/version"; g add -A; g commit -qm "$1"; g rev-parse HEAD; }
+
+fresh() { # a new installation directory, checkout and Docker
+  rm -rf "$FAKE" "$repo" "$work/matura"; mkdir "$FAKE"; : >"$FAKE/calls"
+  (umask 022; git clone -q "$origin" "$repo"); mc=$repo/scripts/matura-compose
+}
+run() { out=$("$mc" "$@" 2>&1 </dev/null); status=$?; }
+names=(--host id.matura.test --login-host login.matura.test)
+installed() { fresh; run init "${names[@]}" --tls internal; run up; [ $status = 0 ] || fail "set-up: up" "$out"; : >"$FAKE/calls"; }
+works() { local what=$1; shift; run "$@"; if [ $status = 0 ]; then pass "$what"; else fail "$what: status $status" "$out"; fi; }
+stops() { # stops <what> <text it must say> <arguments…>
+  local what=$1 want=$2; shift 2; run "$@"
+  if [ $status = 0 ]; then fail "$what: it went on" "$out"
+  elif grep -qF -- "$want" <<<"$out"; then pass "$what"; else fail "$what: another message" "$out"; fi
+}
+is() { local what=$1; shift; if "$@"; then pass "$what"; else fail "$what" "${out:-}"; fi; }
+called() { grep -qE -- "$1" "$FAKE/calls"; }
+not_called() { ! called "$1"; }
+before() { # before <pattern> <pattern>: the first call of the one comes before the first call of the other
+  local a b; a=$(grep -nE -m1 -- "$1" "$FAKE/calls" | cut -d: -f1) b=$(grep -nE -m1 -- "$2" "$FAKE/calls" | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+at() { [ "$(git -C "$repo" rev-parse HEAD)" = "$1" ]; }
+env=$work/matura/prod.env
+setting() { sed -n "s/^$1=//p" "$env"; }
+change() { python3 -I -c 'import re,sys; p,k,v=sys.argv[1:]; s=open(p).read(); open(p,"w").write(re.sub(r"(?m)^%s=.*$"%k, lambda m: k+"="+v, s))' "$env" "$1" "$2"; }
+secrets=(MATURA_DB_SUPERUSER_PASSWORD MATURA_DB_OWNER_PASSWORD MATURA_DB_APP_PASSWORD KEYCLOAK_DB_PASSWORD OPENFGA_DB_PASSWORD
+  KC_BOOTSTRAP_ADMIN_PASSWORD MATURA_INTERNAL_TOKEN MATURA_KEYCLOAK_CLIENT_SECRET MATURA_OPENFGA_KEY MATURA_KEK)
+values() { for s in "${secrets[@]}"; do setting "$s"; done; }
+shows_no_secret() { local v; while read -r v; do ! grep -qF -- "$v" "$@" || return 1; done < <(values); }
+
+echo "# init"
+fresh
+stops "init needs the names when nobody can be asked" "init needs --host" init
+is "and writes nothing" test ! -e "$env"
+stops "one name for both is refused" "two different names" init --host a.matura.test --login-host a.matura.test --tls internal
+stops "localhost is refused" "is not a host name" init --host localhost --login-host login.matura.test --tls internal
+stops "an address is refused" "is not a host name" init --host 192.168.1.2 --login-host login.matura.test --tls internal
+stops "a public certificate for a private name is refused" "no public authority" init "${names[@]}" --tls acme
+stops "a development stack's project name is refused" "belongs to a development stack" init "${names[@]}" --tls internal --project matura
+stops "and the end-to-end tests' names" "belongs to a development stack" init "${names[@]}" --tls internal --project matura-e2e-x
+is "nothing was written by any of them" test ! -e "$env"
+MATURA_SMTP_PASSWORD='pa$$ #word' works "init" init "${names[@]}" --tls internal --smtp-host smtp.example.com --smtp-from no-reply@example.com --smtp-user me
+is "the file is for its owner only" test "$(stat -c %a "$env")" = 600
+is "every password and key is set, and no two are the same" test "$(values | grep -c .) $(values | sort -u | wc -l)" = "10 10"
+printf %s "$out" >"$work/out"; is "init prints none of them" shows_no_secret "$work/out"
+is "nor the mail password" test -z "$(grep -F 'pa$$' <<<"$out")"
+is "the mail password is kept as it was typed" grep -qxF "MATURA_SMTP_PASSWORD='pa\$\$ #word'" "$env"
+is "it says to keep a copy" grep -qF "Keep a copy of this file somewhere else, now" <<<"$out"
+cp "$env" "$work/first"
+stops "a second init is refused" "exists already" init "${names[@]}" --tls internal
+is "and changes nothing" cmp -s "$env" "$work/first"
+echo MATURA_KEK_PREVIOUS=x >>"$env"
+works "init --force" init --force --smtp-host "" --openfga on
+is "keeps every password and key" test "$(values | sha256sum)" = "$(env=$work/first values | sha256sum)"
+is "keeps what it does not know" grep -qx MATURA_KEK_PREVIOUS=x "$env"
+is "keeps answers that were not given again" test "$(setting MATURA_HOST)" = id.matura.test
+is "and says what no mail server means" grep -qF "nobody can reset a forgotten password by mail" <<<"$out"
+echo theirs >"$FAKE/volume-id"
+rm "$env"; stops "data without its settings file is not given new keys" "Bring back your copy" init "${names[@]}" --tls internal
+
+echo "# checks"
+fresh; run init "${names[@]}" --tls internal
+stops_unstarted() { stops "$@"; is "  and nothing was started" not_called 'compose .* (up|build|run|exec)'; }
+chmod 644 "$env"; stops_unstarted "a settings file others may read" "chmod 600" up; chmod 600 "$env"
+cp "$env" "$work/good"
+published=(postgres-dev matura-owner-dev matura-app-dev keycloak-dev openfga-dev matura-internal-development-token-0001
+  matura-admin-development-secret-0001 matura-openfga-development-key-0001 "$(sed -n 's/^ *MATURA_KEK: \([^ ]*\).*/\1/p' "$src/deploy/compose/compose.yaml")" admin)
+for i in "${!secrets[@]}"; do
+  change "${secrets[$i]}" "${published[$i]}"
+  stops_unstarted "a published value as ${secrets[$i]}" "${secrets[$i]} has a value that is published" up
+  is "  which is not repeated" test -z "$(grep -wF -- "${published[8]}" <<<"$out")"
+  cp "$work/good" "$env"
+done
+echo "MATURA_KEK_PREVIOUS=${published[8]}" >>"$env"; stops_unstarted "the development key as an earlier key" "published" up; cp "$work/good" "$env"
+echo "MATURA_SOCIAL_GOOGLE_CLIENT_SECRET=${published[6]}" >>"$work/matura/maturad.env"
+stops_unstarted "a published value in maturad.env" "published" up; echo >"$work/matura/maturad.env"
+change MATURA_KEK "$(head -c 30 /dev/urandom | base64)"; stops_unstarted "a key of 30 bytes" "not 32 bytes" up; cp "$work/good" "$env"
+change MATURA_DB_APP_PASSWORD short-one; stops_unstarted "a short password" "at least 32" up; cp "$work/good" "$env"
+change MATURA_PROJECT matura; stops_unstarted "the project matura" "development stack" up; cp "$work/good" "$env"
+echo somebody-else >"$FAKE/container-id"; stops_unstarted "containers of somebody else under this name" "Nothing was touched" up; rm "$FAKE/container-id"
+echo somebody-else >"$FAKE/volume-id"; stops_unstarted "a volume of somebody else under this name" "Nothing was touched" up
+stops "which down does not touch either" "Nothing was touched" down; rm "$FAKE/volume-id"
+is "  nor stop" not_called 'compose .* (down|stop)'
+cert() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=x -addext "subjectAltName=$2" \
+  -keyout "$work/$1.key" -out "$work/$1.pem" 2>/dev/null; chmod 600 "$work/$1.key"; }
+cert one DNS:id.matura.test; cert both DNS:id.matura.test,DNS:login.matura.test
+files() { run init --force --tls files --cert "$work/$1.pem" --key "$work/$2.key"; }
+stops "a certificate for one name only" "does not name login.matura.test" init --force --tls files --cert "$work/one.pem" --key "$work/one.key"
+stops "a key of another certificate" "is not the key" init --force --tls files --cert "$work/both.pem" --key "$work/one.key"
+files both both; is "a certificate for both names" test $status = 0
+is "is what the proxy gets" grep -qx 'tls /certs/cert.pem /certs/key.pem' "$work/matura/tls.caddy"
+chmod 644 "$work/both.key"; stops_unstarted "a certificate's key others may read" "chmod 600" up
+
+echo "# up"
+fresh; run init "${names[@]}" --tls internal
+one=$(g rev-parse HEAD)
+MATURA_KEK=from-the-shell MATURA_HOST=evil.example COMPOSE_PROFILES=openfga COMPOSE_FILE=/x works "up" up
+is "takes no setting from the shell" test -z "$(grep -E 'from-the-shell|evil|^COMPOSE_(PROFILES|FILE)' "$FAKE/environment")"
+is "always names its project, file and settings" test -z "$(grep ' compose ' "$FAKE/calls" | grep -v "compose version" | grep -vF -- "compose -p matura-prod --env-file $env -f $repo/deploy/compose/compose.prod.yaml")"
+is "completes the databases before it starts the rest" before 'exec -T postgres bash /docker-entrypoint-initdb.d' 'up -d --no-build$'
+is "no secret is on a command line" shows_no_secret "$FAKE/calls"
+is "nor in the log" shows_no_secret "$work/matura/log/up.log"
+: >"$FAKE/calls"; works "up again" up; is "builds nothing" not_called ' build'
+is "operator passes its arguments on" test "$(run operator add me@x.test --name 'A B'; grep -c 'exec -T maturad /maturad operator add me@x.test --name A B$' "$FAKE/calls")" = 1
+run operator add me@x.test; is "and shows the first password" grep -q first-password <<<"$out"
+is "which no file keeps" test -z "$(grep -rl first-password "$work/matura")"
+change MATURA_HOST new.matura.test; cp "$env" "$work/x"
+stops "the names cannot change once there is data" "cannot be changed any more" init --force --host other.matura.test
+installed; run ca; is "ca gives the certificate" grep -q "$work/matura/matura-root.crt" <<<"$out"
+works "down" down
+
+echo "# backup"
+installed; works "backup" backup
+newest() { find "$work/matura/backups" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1; }
+b=$(newest)
+is "its name is one that prune knows" test -n "$(grep -E '/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z$' <<<"$b")"
+is "it is checked" called 'backup.sh verify /backup'
+is "prod.env is not in it, which is said" test ! -e "$b/prod.env" -a -n "$(grep 'NOT in the backup' <<<"$out")"
+is "no secret is in it, or on a command line" test -z "$(values | grep -rFf - "$b" "$FAKE/calls")"
+run backup; is "it is said once" test -z "$(grep 'NOT in the backup' <<<"$out")"
+works "restore-test" restore-test
+echo "-----BEGIN PGP PUBLIC KEY BLOCK-----" >"$work/pub"; change MATURA_BACKUP_RECIPIENT "$work/pub"
+sleep 1; works "backup to a GPG key" backup; is "has prod.env, encrypted" test -f "$(newest)/prod.env.gpg"
+stops "an upgrade that could not test its backup" "MATURA_BACKUP_IDENTITY" upgrade
+printf '#!/bin/sh\nexit 1\n' >"$FAKE/hook.backup"; chmod +x "$FAKE/hook.backup"; n=$(find "$work/matura/backups" -mindepth 1 -maxdepth 1 | wc -l)
+sleep 1; stops "a backup that fails" "the backup failed" backup
+is "leaves nothing" test "$(find "$work/matura/backups" -mindepth 1 -maxdepth 1 | wc -l)" = "$n"
+
+echo "# upgrade and rollback"
+two() { two=$(version "two $RANDOM$RANDOM"); }
+installed; one=$(git -C "$repo" rev-parse HEAD)
+run upgrade; is "nothing to do on the newest version" grep -q "nothing to do" <<<"$out"
+two; works "upgrade --check" upgrade --check
+is "changes nothing" not_called 'compose .* (up|build|run|stop|down)|docker run|^\[[^]]*\] run|image rm'
+is "nor the checkout" at "$one"
+works "upgrade" upgrade
+is "moves the checkout" at "$two"
+is "backs up and tests the backup before it builds" before 'backup.sh restore-test' ' build$'
+is "asks the new version about the database before it starts it" before "^\\[${two:0:12}\\].*migrate --check" "^\\[${two:0:12}\\].* up -d --no-build"
+is "keeps the images of the version before" test -f "$FAKE/image.matura-prod-maturad:${one:0:12}"
+: >"$FAKE/calls"; works "rollback" rollback
+is "starts the version before" called "^\\[${one:0:12}\\].* up -d --no-build\$"
+is "and its checkout" at "$one"
+is "without touching the data" not_called 'DROP|RENAME|backup.sh restore '
+stops "there is no second rollback" "no upgrade is on record" rollback
+
+state=$work/matura/state/last-upgrade.env
+installed; one=$(git -C "$repo" rev-parse HEAD); two; echo 2 >"$FAKE/migrate"
+cat >"$FAKE/hook.up" <<SH
+#!/bin/sh
+cp "$state" "$FAKE/state-at-start"
+SH
+chmod +x "$FAKE/hook.up"
+works "upgrade with a change the old version cannot work with" upgrade
+is "it says so" grep -q "a way back from this upgrade needs the backup" <<<"$out"
+is "the way back is on record before the new version starts" grep -qx "OLD=$one" "$FAKE/state-at-start"
+is "with the status" grep -qx STATUS=2 "$FAKE/state-at-start"
+is "the old server is stopped before the database changes" before 'stop maturad' 'up -d --no-build$'
+: >"$FAKE/calls"; stops "rollback stops" "rollback --yes-replace-the-data" rollback
+is "and says what would be lost" grep -q "would be lost" <<<"$out"
+is "and changed nothing" at "$two"
+is "nor stopped anything" not_called ' stop| up -d --no-build'
+sleep 1; works "rollback with the data of the backup" rollback --yes-replace-the-data
+is "loads it" called 'backup.sh restore /backup matura matura_restoring'
+is "after a backup of what is there" before 'backup.sh backup' 'backup.sh restore '
+is "with the earlier version" at "$one"
+
+installed; two; run upgrade; echo "${two:0:12}" >"$FAKE/ahead"; : >"$FAKE/calls"
+stops "a wrong record: the old version itself says no" "cannot work with the database" rollback
+is "and nothing was changed" at "$two"
+installed; one=$(git -C "$repo" rev-parse HEAD)
+sed -i 's#keycloak:26[^@ ]*@#keycloak:99.0.0@#' "$origin/keycloak/Dockerfile"; two; run upgrade
+stops "a newer Keycloak needs the backup to go back" "Keycloak goes from" rollback
+installed; sed -i 's/postgres:16@/postgres:17@/' "$origin/deploy/compose/compose.prod.yaml"; two
+stops "another major version of PostgreSQL is refused" "cannot read the files" upgrade
+is "before a backup is made" not_called backup.sh
+sed -i 's/postgres:17@/postgres:16@/' "$origin/deploy/compose/compose.prod.yaml"; two
+installed; echo mine >>"$repo/keycloak/Dockerfile"; two; stops "changes in the checkout stop an upgrade" "not committed" upgrade
+git -C "$repo" checkout -q .; stops "an unknown version" "no commit or tag" upgrade --to nothing
+git -C "$repo" checkout -q -b mine; echo x >"$repo/x"; git -C "$repo" add x; git -C "$repo" commit -qm x
+stops "a commit that is on no main branch and no tag" "neither on the main branch nor a tag" upgrade --to mine
+
+echo "# interruptions"
+kill_at() { # kill_at <step> <signal>: the script gets the signal in that step
+  printf '#!/bin/bash\nkill -%s "$1"; sleep 0.3; exit 1\n' "$2" >"$FAKE/hook.$1"; chmod +x "$FAKE/hook.$1"; }
+for step in backup restore-test config build; do
+  installed; one=$(git -C "$repo" rev-parse HEAD); two; kill_at $step TERM
+  run upgrade; is "an upgrade ended in $step does not succeed" test $status != 0
+  is "  the checkout is where it was" at "$one"
+  is "  nothing new was started" not_called "^\\[${two:0:12}\\].* up "
+  rm "$FAKE/hook.$step"; sleep 1; works "  up works" up; works "  and so does the upgrade" upgrade
+done
+installed; one=$(git -C "$repo" rev-parse HEAD); two; kill_at build KILL
+run upgrade; is "killed outright in the build, the checkout is ahead" at "$two"
+rm "$FAKE/hook.build"; : >"$FAKE/calls"; stops "  up does not start the new version without a backup" "Finish the step to the newer version" up
+is "  and starts nothing" not_called ' up '
+sleep 1; works "  the upgrade finishes" upgrade --to "$two"
+works "  and can be taken back" rollback; is "  to the version before" at "$one"
+installed; one=$(git -C "$repo" rev-parse HEAD); two; kill_at up KILL; run upgrade; rm "$FAKE/hook.up"
+works "killed while the new version starts, up goes on with it" up; is "  the new version" at "$two"
+kill_at up KILL; run rollback; rm "$FAKE/hook.up"; works "a rollback killed while it starts goes on with up" up; is "  the earlier version" at "$one"
+works "  and rollback has nothing left to do" rollback
+
+installed; run backup; b=$(newest); : >"$FAKE/calls"
+stops "restore asks for the option" "--yes-replace-the-data" restore "$b"
+is "and stops nothing" not_called ' stop'
+sleep 1; works "restore" restore "$b" --yes-replace-the-data
+is "backs up what is there, then stops, then loads" before 'backup.sh backup' 'stop caddy'
+is "every database as its owner, beside the present one" called 'backup.sh restore /backup keycloak keycloak_restoring'
+is "all change places in one transaction" called 'psql .* -1 .*matura RENAME TO matura_replaced.*keycloak_restoring RENAME TO keycloak.*openfga_restoring RENAME TO openfga'
+is "migrates and compares before the server starts" before 'reconcile --after-restore' 'up -d --no-build$'
+for step in load swap; do
+  sleep 1; kill_at $step TERM; run restore "$b" --yes-replace-the-data; is "a restore ended in $step does not succeed" test $status != 0; rm "$FAKE/hook.$step"
+done
+stops "after the change of places, up does not serve half a restore" "a restore was interrupted" up
+sleep 1; works "  the same command finishes it" restore "$b" --yes-replace-the-data; works "  then up works" up
+sed -i 's/^KEK_ID=.*/KEK_ID=0000000000000000/' "$b/matura.info"; : >"$FAKE/calls"
+stops "a backup made with another key" "another MATURA_KEK" restore "$b" --yes-replace-the-data
+is "stops nothing" not_called ' stop'
+
+exec 8>"$work/matura/.lock"; flock 8
+stops "two at a time" "another matura-compose command" down
+exec 8>&-
+
+echo "# never"
+is "the script holds no command that deletes a volume" test -z "$(grep -nE 'volume (rm|prune)|--volumes|down +-v|system prune' "$src/scripts/matura-compose")"
+[ $failed = 0 ] && echo "all checks passed" || echo "some checks failed"
+exit $failed
