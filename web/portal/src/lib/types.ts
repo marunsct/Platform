@@ -273,7 +273,14 @@ export interface TenantApp {
   placement?: Placement;
   /** How many roles people hold in it by a grant. */
   roles_granted?: number;
+  /** What the choice made when enabling it gave (in that answer only). */
+  default_role?: { mode: DefaultRoleChoice; role: string; collection_id: string; people: number; applying: boolean };
+  /** The role everyone who joins gets by a role collection (for owners and admins). */
+  everyone_role?: { role: string; collection_id: string; collection: string };
 }
+
+/** Who gets an app's default role when it is enabled, besides nobody. */
+export type DefaultRoleChoice = "new_members" | "all_members";
 
 export interface Role {
   app: string;

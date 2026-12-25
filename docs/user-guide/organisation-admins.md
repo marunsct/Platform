@@ -165,7 +165,8 @@ is a role like anyone else's: an admin who gives themselves one is recorded in t
 
 1. Open **App access**.
 2. Click **Enable** on the app to turn it on for your organisation. (The operator
-   [registers apps](operators.md#how-to-register-an-app) first.)
+   [registers apps](operators.md#how-to-register-an-app) first.) Choose who gets the app's default role
+   ([below](#how-to-let-everyone-use-an-app)) and click **Enable** again.
 3. To give someone a role, click **Grant role**. Choose the **Member**, the **Role** and **Where** (the whole
    organisation or one workspace). Click **Grant**.
 
@@ -174,8 +175,8 @@ is a role like anyone else's: an admin who gives themselves one is recorded in t
 **You should see** the app marked **enabled** and the role in the list. People get it at their next sign-in or
 token refresh (within about 5 minutes).
 
-- Nobody gets a role by default. The app's **default role** is only the role suggested: **Grant role** starts with
-  it chosen. Enabling an app gives existing members nothing.
+- Nobody gets a role by default. The app's **default role** is the role suggested: **Grant role** starts with it
+  chosen. Enabling an app gives it to people only if you choose so.
 - The **Roles** page shows what each role allows; **owners** marks the role owners hold.
 - A member's **Manage** sheet has **Access to apps**: their collections, then per app each role with where it comes
   from (**by hand**, **collection (…)**, **directory (…)**, **owner**), **Give a role**, and **Remove** for roles
@@ -187,6 +188,22 @@ token refresh (within about 5 minutes).
 - The table under the app shows its database and other services. **requested** means it is still waiting, and the text beside it says for whom. If it stays
   so, tell the operator. For some apps Matura marks the storage ready itself, as "assumed ready", when the app has not
   confirmed it within an hour.
+
+### How to let everyone use an app
+
+When you click **Enable**, choose who gets the app's default role:
+
+- **Nobody yet. I give roles myself.** This is chosen at the start.
+- **Everyone who joins from now on**: whoever joins, by any way, can open the app at once. Members who are here
+  already get nothing, unless they hold the role collection **Everyone**.
+- **Every member, now and later**: all active members get it too. Service accounts and AI agents never do.
+
+Matura puts the role into the [role collection](#how-to-use-role-collections) **Everyone**, which it makes when you
+have none, and gives that to people. The app then shows **everyone who joins gets …**. **Every member** gives members
+all roles the collection holds, for other apps too; the dialog names them. To change it later, open the collection.
+
+Matura refuses when the default role holds every permission, when you have turned off **Give to everyone who joins** on
+the collection, and, for **Every member**, when the collection holds a **full access** role. The app then stays off.
 
 ## How to see what an app holds and who deletes it
 

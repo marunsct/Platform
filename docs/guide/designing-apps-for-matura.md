@@ -197,15 +197,16 @@ the optional package `maturapg`, which is the only one that builds pgx.
    roles:                     # starter roles only; operators edit them in Matura
      - { name: editor, permissions: [doc.read, doc.edit] }
      - { name: viewer, permissions: [doc.read] }
-   default_role: viewer       # suggested when an admin gives a role; never granted by itself
+   default_role: viewer       # offered for everyone when an app is enabled; never granted by itself
    owner_role: editor         # held by the organisation's owners without a grant
    tenancy: { modes: [shared], managers: [platform] }
    ```
 
    **Who holds which role.** Access to your app is only through roles. `owner_role` is the role an organisation's
    **owners** hold without a grant; nobody else holds a role they were not given (admins included: theirs are grants
-   like anyone's). `default_role` is the role Matura suggests where an admin picks one; it is **not** granted by
-   itself, to new members or anyone. Everyone else's roles come from grants, made by hand, by a role collection, an
+   like anyone's). `default_role` is the role Matura suggests where an admin picks one, and the role offered for
+   everyone when an organisation enables the app; it is given only if they choose so, and never when it holds every
+   permission (`"*"`, or the owner role), so make it a small one. Everyone else's roles come from grants, made by hand, by a role collection, an
    invitation, a sign-up link or a directory group; the token and the contract tables cannot tell these apart.
 
 2. **Check `perms` in code, never role names.** Roles are renamed and edited in Matura; permissions are stable
