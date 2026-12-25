@@ -1,6 +1,7 @@
 # Install and run in production
 
-Production means Kubernetes with the Helm chart. The Docker Compose setup is **for testing only**: its passwords and
+Two ways: Kubernetes with the Helm chart (this page), or one machine with Docker Compose
+([one small server](../guide/single-server.md)). The development Compose file is **for testing only**: its passwords and
 keys are public.
 
 > **Know this first.** Matura 1.0 is not released. You build the images yourself. It has not been load tested or

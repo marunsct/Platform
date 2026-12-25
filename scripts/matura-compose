@@ -720,10 +720,13 @@ make_backup() {
   if [ -n "$recipient" ]; then
     image=$(docker inspect -f '{{.Config.Image}}' "$(container postgres)")
     # shellcheck disable=SC2016 # for the shell in the container
-    docker run --rm --init --network none --user "$(id -u):$(id -g)" -v "$env:/env:ro" -v "$recipient:/recipient:ro" \
-      -v "$dir:/backup" "$image" bash -c 'umask 077; h=$(mktemp -d); gpg --homedir "$h" --batch --quiet --trust-model always \
-        --recipient-file /recipient --output /backup/prod.env.gpg --encrypt /env' </dev/null 9>&- || die "prod.env could not be encrypted into the backup"
-    ok "prod.env is in it, encrypted"
+    docker run --rm --init --network none --user "$(id -u):$(id -g)" -v "$env:/env/prod.env:ro" \
+      -v "$more:/env/maturad.env:ro" -v "$recipient:/recipient:ro" \
+      -v "$dir:/backup" "$image" bash -ec 'umask 077; h=$(mktemp -d); cd /env
+        for f in prod.env maturad.env; do
+          gpg --homedir "$h" --batch --quiet --trust-model always --recipient-file /recipient --output "/backup/$f.gpg" --encrypt "$f"
+        done' </dev/null 9>&- || die "prod.env could not be encrypted into the backup"
+    ok "prod.env and maturad.env are in it, encrypted"
   elif [ ! -f "$state/reminded" ]; then
     note "prod.env is NOT in the backup, and without it the backup cannot be used. Keep a copy of it elsewhere"
     mkdir -p "$state"; : >"$state/reminded"
@@ -814,7 +817,7 @@ Bring back the prod.env of that time, or add that key as MATURA_KEK_PREVIOUS"
   compose --profile openfga stop caddy maturad migrate keycloak-realm-update keycloak openfga openfga-migrate
   say "Loading the backup"
   for db in "${dbs[@]}"; do
-    sql -d postgres -c "DROP DATABASE IF EXISTS ${db}_restoring WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)" \
+    sql -d postgres -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS ${db}_restoring WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)" \
       -c "CREATE DATABASE ${db}_restoring OWNER ${owner[$db]}"
     if compgen -G "$dir/$db.dump*" >/dev/null; then
       tool "$dir" "${owner[$db]}" "${conf[${owner_password[$db]}]}" restore /backup "$db" "${db}_restoring" ||

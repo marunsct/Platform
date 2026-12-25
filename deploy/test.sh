@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Checks the deployment files: the Helm chart, the realm and the Compose file.
+# Checks the deployment files: the Helm chart, the realm and the Compose files, and scripts/matura-compose.
 #   deploy/test.sh          static checks (needs helm, docker compose and python3)
 #   deploy/test.sh --live   also builds the Keycloak image and imports the realm into a throwaway container, and
 #                           updates the previous release's realm (deploy/testdata/realm-1.0.json) with
@@ -873,9 +873,57 @@ check "Q1 make starts and deletes the project matura-quickstart only" bash -c "
   for t in quickstart quickstart-down; do make -n \$t | grep -F 'docker compose --env-file /dev/null -p matura-quickstart ' || exit 1; done"
 check "Q2 the seed is no setting of the chart or of the development stack" bash -c "! grep -rn 'DEV_SEED\|quickstart' $chart deploy/compose/compose.yaml Dockerfile"
 
+echo "# single server"
+prod=deploy/compose/compose.prod.yaml
+sample=$(mktemp -d); : >"$sample/maturad.env"
+# every value the file insists on, made up; MATURA_HOME and MATURA_IMAGE_TAG come from scripts/matura-compose
+{ sed -n 's/#.*//; s/\${\([A-Z_]*\):?/\n\1\n/gp' $prod | grep -E '^[A-Z_]+$' | sort -u | grep -vE '^MATURA_(HOME|IMAGE_TAG|SUBNET_PREFIX)$' | sed 's/$/=sample/'
+  echo MATURA_SUBNET_PREFIX=172.30.250; } >"$sample/prod.env"
+single() { MATURA_HOME=$sample MATURA_IMAGE_TAG=0123456789ab docker compose --env-file "${settings:-$sample/prod.env}" -f $prod --profile '*' "$@"; }
+if out=$(single config --format json 2>&1); then pass "O1 the production file is valid"; else fail "O1 the production file is valid: $(tail -n1 <<<"$out")"; fi
+# prod <what> <python over s, the services, and d, the document>
+prod() { if err=$(python3 -I -c "import json,sys; d=json.loads(sys.stdin.read()); s=d['services']
+$2" <<<"$out" 2>&1); then pass "$1"; else fail "$1: $(tail -n1 <<<"$err")"; fi; }
+prod "O1 only the proxy publishes ports, 80 and 443" "
+ports={n:sorted(p['published'] for p in v['ports']) for n,v in s.items() if v.get('ports')}; assert ports=={'caddy':['443','80']}, ports"
+prod "O1 nothing of a development stack is in it" "
+import re; t=json.dumps(d); assert not re.search('start-dev|mailpit|DEV_SEED|\"development\"|MATURA_OPERATOR_SECOND_FACTOR|localhost:60', t), t
+assert s['maturad']['environment']['MATURA_ENV']==s['keycloak']['environment']['MATURA_ENV']=='production' and s['maturad']['environment']['MATURA_AUTH']=='oidc'
+assert set(s)=={'postgres','keycloak','keycloak-realm-update','migrate','maturad','openfga-migrate','openfga','caddy'}, set(s)"
+prod "O1 every service has a memory limit, together under 3 GB" "
+m={n:int(v['mem_limit']) for n,v in s.items()}; assert sum(m[n] for n in ('postgres','keycloak','maturad','openfga','caddy')) < 3<<30, m"
+prod "O1 long-running services start again, the others do not" "
+once={'keycloak-realm-update','migrate','openfga-migrate'}
+assert all(v['restart']==('no' if n in once else 'unless-stopped') for n,v in s.items()), s"
+prod "O1 the internal API is on a port of its own, which Keycloak uses" "
+assert s['maturad']['environment']['MATURA_INTERNAL_ADDR']==':6007' and s['keycloak']['environment']['MATURA_URL']=='http://maturad:6007'"
+prod "O1 the server does not hold the owner role of its database" "
+assert 'MATURA_MIGRATE_DATABASE_URL' not in s['maturad']['environment'] and 'matura_owner' in s['migrate']['environment']['MATURA_MIGRATE_DATABASE_URL']"
+prod "O1 the proxy's address is trusted and given to no other container" "
+import ipaddress as i; p=s['caddy']['networks']['default']['ipv4_address']; c=d['networks']['default']['ipam']['config'][0]
+assert p==s['maturad']['environment']['MATURA_TRUSTED_PROXIES']==s['keycloak']['environment']['KC_PROXY_TRUSTED_ADDRESSES'], p
+assert i.ip_address(p) in i.ip_network(c['subnet']) and i.ip_address(p) not in i.ip_network(c['ip_range']), c"
+prod "O1 its own images are never looked for in a registry" "
+assert all(s[n]['pull_policy']=='never' for n in ('maturad','migrate','keycloak'))"
+prod "O1 everything carries the installation's mark" "
+assert all(v['labels'].get('dev.matura.installation') for v in [*s.values(), *d['volumes'].values(), *d['networks'].values()])"
+if stack=$(volumes -p matura) && own=$(single -p matura config --format json | python3 -I -c '
+import json,sys; print("\n".join(sorted(v["name"] for v in json.load(sys.stdin)["volumes"].values())))') && [ -n "$own" ] && [ -z "$(comm -12 <(echo "$stack") <(echo "$own"))" ]
+then pass "O1 it shares no volume with a development stack, even under its project name"
+else fail "O1 it shares no volume with a development stack, even under its project name: ${own:-}"; fi
+for name in $(sed -n 's/=sample$//p' "$sample/prod.env"); do
+  grep -v "^$name=" "$sample/prod.env" >"$sample/less.env"
+  settings=$sample/less.env; if single config -q 2>/dev/null; then fail "O1 it starts without $name"; fi; unset settings
+done
+rm -rf "$sample"
+check "O1 the file itself holds no password" bash -c "! grep -nE '(PASSWORD|TOKEN|SECRET|KEK|KEYS)(_[A-Z]+)?: +[^\$*&]' $prod"
+check "O1 no command of the script deletes a volume" bash -c "! grep -nE 'volume (rm|prune)|--volumes|down +-v|system prune' scripts/matura-compose"
+if out=$(scripts/ci/matura-compose-test.sh 2>&1); then pass "O2 scripts/matura-compose, with a stand-in for Docker ($(grep -c '^ok' <<<"$out") checks)"
+else fail "O2 scripts/matura-compose, with a stand-in for Docker"; grep -A 25 '^FAIL' <<<"$out"; fi
+
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {
-  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml;
+  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml deploy/compose/compose.prod.yaml | grep -vE 'COMPOSE_PROJECT_NAME|image: \*';
   helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key |
     grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
 

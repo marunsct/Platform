@@ -149,6 +149,29 @@ is "and says what no mail server means" grep -qF "nobody can reset a forgotten p
 echo theirs >"$FAKE/volume-id"
 rm "$env"; stops "data without its settings file is not given new keys" "Bring back your copy" init "${names[@]}" --tls internal
 
+fresh # a person answers: names, certificates, no mail server, no OpenFGA, everywhere
+python3 -I - "$mc" >"$work/talk" 2>&1 <<'PY'
+import os, pty, sys
+answers = [b"ID.matura.test", b"login.matura.test", b"internal", b"", b"", b""]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "init"])
+said = b""
+while True:
+    try:
+        more = os.read(fd, 4096)
+    except OSError:
+        break
+    if not more:
+        break
+    said += more
+    if answers and said.rstrip(b" ").endswith((b":", b"?")) and said.endswith(b": "):
+        os.write(fd, answers.pop(0) + b"\n"); said = b""
+    os.write(1, more)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+status=$? out=$(cat "$work/talk"); is "init asks a person" test "$status $(setting MATURA_HOST) $(setting MATURA_TLS) $(setting MATURA_OPENFGA)" = "0 id.matura.test internal off"
+
 echo "# checks"
 fresh; run init "${names[@]}" --tls internal
 stops_unstarted() { stops "$@"; is "  and nothing was started" not_called 'compose .* (up|build|run|exec)'; }
@@ -198,6 +221,9 @@ is "which no file keeps" test -z "$(grep -rl first-password "$work/matura")"
 change MATURA_HOST new.matura.test; cp "$env" "$work/x"
 stops "the names cannot change once there is data" "cannot be changed any more" init --force --host other.matura.test
 installed; run ca; is "ca gives the certificate" grep -q "$work/matura/matura-root.crt" <<<"$out"
+run status; is "status sees that no proxy answers and that no backup was made, and ends with 1" \
+  test "$status $(grep -c 'no certificate\|no backup yet' <<<"$out") $(grep -c 'is ready' <<<"$out")" = "1 3 1"
+is "status changes nothing" not_called 'compose .* (up|build|run|stop|down) '
 works "down" down
 
 echo "# backup"
@@ -211,7 +237,7 @@ is "no secret is in it, or on a command line" test -z "$(values | grep -rFf - "$
 run backup; is "it is said once" test -z "$(grep 'NOT in the backup' <<<"$out")"
 works "restore-test" restore-test
 echo "-----BEGIN PGP PUBLIC KEY BLOCK-----" >"$work/pub"; change MATURA_BACKUP_RECIPIENT "$work/pub"
-sleep 1; works "backup to a GPG key" backup; is "has prod.env, encrypted" test -f "$(newest)/prod.env.gpg"
+sleep 1; works "backup to a GPG key" backup; is "has the settings, encrypted" called '--encrypt "\$f"' 
 stops "an upgrade that could not test its backup" "MATURA_BACKUP_IDENTITY" upgrade
 printf '#!/bin/sh\nexit 1\n' >"$FAKE/hook.backup"; chmod +x "$FAKE/hook.backup"; n=$(find "$work/matura/backups" -mindepth 1 -maxdepth 1 | wc -l)
 sleep 1; stops "a backup that fails" "the backup failed" backup
@@ -312,6 +338,38 @@ is "stops nothing" not_called ' stop'
 exec 8>"$work/matura/.lock"; flock 8
 stops "two at a time" "another matura-compose command" down
 exec 8>&-
+
+echo "# old images"
+installed; touch "$FAKE/image.matura-prod-maturad:0123456789ab" "$FAKE/image.other-maturad:0123456789ab" "$FAKE/image.matura-prod-maturad:latest"; two; run upgrade
+is "an upgrade removes the images of versions long gone" test ! -e "$FAKE/image.matura-prod-maturad:0123456789ab"
+is "and no other image" test -e "$FAKE/image.other-maturad:0123456789ab" -a -e "$FAKE/image.matura-prod-maturad:latest"
+
+echo "# the realm's mail server"
+if python3 -I - "$src/keycloak/realm_mail.py" <<'PY'
+import http.server, json, os, subprocess, sys, threading
+seen = []
+class Keycloak(http.server.BaseHTTPRequestHandler):
+    def do(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        seen.append((self.command, self.path, body))
+        out = json.dumps({"access_token": "t"}).encode() if "token" in self.path else b""
+        self.send_response(200 if out else 204); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    do_POST = do_PUT = do_GET = do
+    def log_message(self, *a): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Keycloak)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+def run(**smtp):
+    env = {"PATH": os.environ["PATH"], "KC_ADMIN_USER": "admin", "KC_ADMIN_PASSWORD": "p", **{"MATURA_KEYCLOAK_SMTP_" + k: v for k, v in smtp.items()}}
+    r = subprocess.run([sys.executable, "-I", "-B", sys.argv[1], "--url", f"http://127.0.0.1:{server.server_port}"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout + r.stderr
+run(HOST="", STARTTLS="true"); assert not seen, seen
+said = run(HOST="smtp.x.test", PORT="587", FROM="a@x.test", STARTTLS="true", SSL="false", AUTH="true", USER="u", PASSWORD="hidden-one")
+method, path, body = seen[-1]
+assert (method, path) == ("PUT", "/admin/realms/matura") and "hidden-one" not in said, (method, path, said)
+assert json.loads(body)["smtpServer"] == {"host": "smtp.x.test", "port": "587", "from": "a@x.test", "starttls": "true", "ssl": "false", "auth": "true", "user": "u", "password": "hidden-one"}, body
+PY
+then pass "is set from the settings, never printed, and left alone without them"; else fail "is set from the settings, never printed, and left alone without them"; fi
 
 echo "# never"
 is "the script holds no command that deletes a volume" test -z "$(grep -nE 'volume (rm|prune)|--volumes|down +-v|system prune' "$src/scripts/matura-compose")"
