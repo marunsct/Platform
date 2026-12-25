@@ -81,6 +81,7 @@ func (s *Server) internalHandlers() []route {
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
 		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},
+		{"POST /internal/v1/sso-groups", s.ssoGroups},
 		{"POST /internal/v1/social-login", s.socialLogin},                          // social.go
 		{"POST /internal/v1/operator-second-factor", s.operatorSecondFactorAnswer}, // secondfactor.go
 		{"POST /internal/v1/sign-in-events", s.signInEvents},                       // signinevents.go
@@ -287,4 +288,27 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 		s.seen.Delete(in.UserID)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// ssoGroups takes the groups the identity provider sent at a sign-in that ssoLogin let through with "groups": true. A
+// route of its own, so that an extension newer than maturad never sends sso-login a field it does not know. The
+// extension sends one group more than count (store.SetSignInGroups), which shows that there were more.
+func (s *Server) ssoGroups(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Alias  string    `json:"alias"`
+		UserID uuid.UUID `json:"user_id"`
+		Groups []string  `json:"groups"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Alias == "" || in.UserID == uuid.Nil || in.Groups == nil || len(in.Groups) > 201 {
+		problem(w, http.StatusBadRequest, "bad-request", "alias, user_id and groups (at most 201) are required")
+		return
+	}
+	if err := s.store.SetSignInGroups(r.Context(), in.Alias, in.UserID, in.Groups); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
 }

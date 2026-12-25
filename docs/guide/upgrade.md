@@ -21,6 +21,8 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | The Job that updates the realm after an install and an upgrade | Run on a small cluster in every CI run |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
 | Migrations 0100 to 0119 | Applied to new databases by every test run. On a large database: **untested** and not timed |
+
+| Migrations 0100 to 0121 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
 | The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
 | `deploy/test-backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16, and in CI |
@@ -1195,6 +1197,14 @@ A nullable column on `agent` (`last_token_at`), one with a constant default on `
 index there. The locks are brief: both tables are small. An earlier build of 1.0 keeps working beside them, and rolling back
 needs no restore. "Last token" is empty until an agent gets its next token. Expect one more audit event,
 `agent.token_refused`.
+
+## Roles from groups at sign-in: migration 0121
+
+One new, empty table, `sso_group_member`. Nothing existing is changed or locked for long, and an earlier build of 1.0 keeps
+working beside it: while it serves, roles from sign-in groups are neither given nor taken away. Rolling back needs no
+restore; the roles given so far stay until someone takes them away. Connections take no groups until an owner names the
+claim, and need the new Keycloak image for it: with an earlier one, sign-ins work and no groups arrive. The realm needs no
+update.
 
 ## From a pre-1.0 build to 1.0
 

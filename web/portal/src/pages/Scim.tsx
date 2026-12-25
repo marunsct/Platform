@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { KeyRound, Plus, RefreshCw } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { CodeValue } from "../app/CodeValue";
@@ -168,6 +169,15 @@ function ScimContent() {
 
         <Section
           title="Group to role mappings"
+          description={
+            <>
+              Groups come from directory sync, or, without it, from sign-in (
+              <Link to="/t/$tid/sso" params={{ tid }} className="text-accent-text underline">
+                Single sign-on
+              </Link>
+              , Roles from groups).
+            </>
+          }
           action={
             canManage && mappings.data ? (
               <Button icon={<Plus aria-hidden className="size-3.5" />} onClick={newMapping}>

@@ -413,6 +413,11 @@ Okta or Microsoft Entra ID).
 8. Optional, owners only: in **Settings**, tick **Require single sign-on**. Owners keep a password or passkey sign-in,
    with a second factor, in case SSO breaks. Make sure an owner has set one up first.
 
+**To give roles by the groups people have there**, without directory sync: require single sign-on, then as an owner click
+**Edit** and fill in **Groups claim or attribute**. After a sign-in the page shows the groups that arrived; map them under
+**Directory sync**. A change of someone's groups arrives at their next sign-in.
+[Details](../guide/sso.md#7a-roles-from-groups-at-sign-in).
+
 **When the client secret expires or an address changes**, an owner clicks **Edit** on the connection. Leave the secret
 empty to keep it. People stay connected to their accounts.
 

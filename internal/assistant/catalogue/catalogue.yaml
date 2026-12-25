@@ -457,6 +457,7 @@ operations:
   getMFAPolicy: {class: never}
   checkSignInPolicy: {class: never}
   checkSSOLogin: {class: never}
+  setSSOGroups: {class: never}
   checkSocialLogin: {class: never}
   getOperatorSecondFactor: {class: never}
   recordSignInEvent: {class: never}

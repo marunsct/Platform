@@ -206,6 +206,7 @@
   "sso.updated": "{actor} changed the single sign-on connection.",
   "sso.refreshed": "{actor} read the identity provider's settings again.",
   "sso.deleted": "{actor} removed the single sign-on connection.",
+  "sso.groups_changed": "{person}'s groups from sign-in changed.",
   "sso.break_glass": "{person} signed in without single sign-on.",
   "sso.certificate_expiring": "The identity provider's certificate is about to expire.",
   "domain.added": "{actor} added the domain {domain}.",

@@ -714,8 +714,15 @@ func eraseDirectoryRecords(ctx context.Context, tx pgx.Tx, userID uuid.UUID) ([]
 		_ = json.Unmarshal(emails, &rec.emails) // what cannot be read holds nothing to hide
 		return rec, err
 	})
-	if err != nil || len(records) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	// what identity providers sent about them at sign-in (ssogroups.go)
+	if _, err := tx.Exec(ctx, `DELETE FROM sso_group_member WHERE user_id = $1`, userID); err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil
 	}
 	var values []string
 	for _, rec := range records {
