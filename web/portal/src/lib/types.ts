@@ -834,3 +834,24 @@ export interface MyIdentities {
   can_link: boolean;
   reason?: "sso-only";
 }
+
+/** What an app asks the person to approve for an agent, and what became of it. */
+export interface Approval {
+  id: string;
+  tenant_id: string;
+  tenant_name: string;
+  app: string;
+  app_name: string;
+  agent_id: string;
+  agent_name: string;
+  agent_kind: "service" | "agent";
+  permission: string;
+  /** The app's words. */
+  summary: string;
+  /** `expired` with `decided_at`: approved, and not used in time. */
+  state: "pending" | "approved" | "refused" | "expired" | "used";
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  used_at: string | null;
+}

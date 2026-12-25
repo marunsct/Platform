@@ -11,6 +11,7 @@ import { matching, preferred, SEARCH_ABOVE } from "../app/organisations";
 import { externalPortal } from "../app/portalAddress";
 import { useMe, useTenants } from "../app/queries";
 import { Card, PageHeader, QueryView } from "../app/states";
+import { WaitingApprovals } from "../app/WaitingApprovals";
 import { lastTenant, rememberSession, rememberTenant } from "../app/theme";
 import { TenantStatus } from "../operator/status";
 import { Badge, Button, Input, Seal } from "../ui";
@@ -71,6 +72,7 @@ export function OrganisationsPage() {
           ) : undefined
         }
       />
+      <WaitingApprovals />
       <CreateTenant open={creating} onClose={() => setCreating(false)} />
       <QueryView query={tenants}>
         {(list) => {

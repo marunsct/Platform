@@ -14,6 +14,7 @@ import { findOrganisation } from "../app/organisations";
 import { PendingDeletion } from "../app/PendingDeletion";
 import { useTenants } from "../app/queries";
 import { ErrorState, Forbidden } from "../app/states";
+import { WaitingApprovals } from "../app/WaitingApprovals";
 import { ApiError } from "../lib/api";
 import type { PortalApp } from "../lib/types";
 import { Badge, EmptyState, Input, PageHeader, Skeleton } from "../ui";
@@ -129,6 +130,7 @@ export function OrgPortalPage() {
   return (
     <>
       <PageHeader title="Your apps" description={info.data?.organisation.welcome || undefined} />
+      <WaitingApprovals slug={slug} />
       {!apps.data || !info.data ? (
         <Tiles />
       ) : apps.data.length ? (
