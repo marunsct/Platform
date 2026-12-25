@@ -69,7 +69,7 @@ func cleanSignInGroups(sent []string) (kept []string, cut bool) {
 	return kept, false
 }
 
-func sameGroup(a, b string) bool { return strings.ToLower(a) == strings.ToLower(b) }
+func sameGroup(a, b string) bool { return strings.EqualFold(a, b) }
 
 // SetSignInGroups replaces the person's groups in the organisation whose identity provider has this alias by those it
 // sent at the sign-in just made, and gives and takes the roles they are mapped to. It does nothing for a connection
