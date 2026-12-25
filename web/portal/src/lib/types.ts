@@ -607,6 +607,20 @@ export interface Entitlements {
   };
 }
 
+export interface MeterUse {
+  meter: string; // <app>.<name>
+  app: string;
+  name: string;
+  used: number;
+}
+
+/** GET /v1/tenants/{tid}/usage: newest month first, only those with a counter. */
+export interface UsageHistory {
+  months: { start: string; meters: MeterUse[] }[];
+  totals: MeterUse[]; // counted without a period
+  apps: Record<string, string>; // names by slug
+}
+
 // --- an organisation's portal, role collections and sign-in methods (docs/review/2026-11-30-portals-roles-linking.md)
 
 /** Where an organisation's members land. */

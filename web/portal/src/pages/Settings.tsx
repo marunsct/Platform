@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useState, type MouseEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LifeBuoy } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { idGroups, useMembersById } from "../app/people";
 import { keys, queries, useCurrentTenant } from "../app/queries";
-import { Card, PageHeader, QueryView, errorText } from "../app/states";
+import { Card, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { spoken, until, useSupportDecision } from "../app/support";
 import { UsageTable, usageMeters } from "../app/UsageTable";
 import { SecuritySettings } from "./Security";
@@ -14,6 +14,8 @@ import { AssistantSettings, useAssistantSettings } from "./settings/Assistant";
 import { PortalSettings, usePortalSettings } from "./settings/Portal";
 import type { SupportAccess, SupportDecision, SupportPolicy, Tenant } from "../lib/types";
 import { Button, DataTable, EmptyState, Field, FormDialog, Input, Meter, RadioCards, Section, StatusBadge, useToast } from "../ui";
+
+const UsageHistory = lazy(() => import("./settings/UsageHistory").then((m) => ({ default: m.UsageHistory })));
 
 const POLICIES: Record<SupportPolicy, { label: string; text: string }> = {
   approval: { label: "With an owner's approval", text: "An operator's request waits until an owner approves it, and lapses after 24 hours. Choosing this ends access that started without approval." },
@@ -159,6 +161,7 @@ function Requests({ tid, owner }: { tid: string; owner: boolean }) {
 function PlanAndUsage({ tid }: { tid: string }) {
   const { ep } = useApp();
   const entitlements = useQuery(queries.entitlements(ep, tid));
+  const [earlier, setEarlier] = useState(false);
   return (
     <Section title="Plan and usage" label="Plan and usage">
       <QueryView query={entitlements} forbidden="see the plan" rows={3}>
@@ -173,6 +176,16 @@ function PlanAndUsage({ tid }: { tid: string }) {
               ))}
             </Card>
             <UsageTable entitlements={e} />
+            <div>
+              <Button aria-expanded={earlier} onClick={() => setEarlier(!earlier)}>
+                Earlier months
+              </Button>
+            </div>
+            {earlier ? (
+              <Suspense fallback={<LoadingRows rows={3} />}>
+                <UsageHistory tid={tid} />
+              </Suspense>
+            ) : null}
           </div>
         )}
       </QueryView>
