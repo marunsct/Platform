@@ -93,14 +93,14 @@ test("an API key made on My account works at its app until it is revoked", async
   await page.getByRole("button", { name: "New key" }).click();
   const form = page.getByRole("dialog").filter({ hasText: "New API key" });
   await form.getByLabel("Organisation").selectOption(tenant.id);
-  await form.getByLabel("App").selectOption("agentcanvas");
+  await form.getByLabel("App", { exact: true }).selectOption("agentcanvas");
   await form.getByLabel("Name").fill("nightly export");
   const first = form.getByRole("checkbox").first();
   await expect(first).not.toBeChecked();
   await first.check();
   await form.getByRole("button", { name: "Make key" }).click();
   const shown = page.getByRole("dialog").filter({ hasText: "The API key nightly export" });
-  const key = await shown.getByLabel("API key").inputValue();
+  const key = await shown.getByLabel("API key", { exact: true }).inputValue();
   expect(key).toMatch(/^mk_[A-Za-z0-9_-]{43}$/);
   await page.keyboard.press("Escape");
   await expect(shown).toBeVisible();

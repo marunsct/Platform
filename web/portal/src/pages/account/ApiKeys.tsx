@@ -86,7 +86,7 @@ export function KeyTable({ rows, holder }: { rows: ApiKey[]; holder?: Holder }) 
     },
     { id: "app", header: "App", cell: (k) => k.app_name },
     ...(holder ? [] : [{ id: "organisation", header: "Organisation", cell: (k: ApiKey) => k.tenant_name }]),
-    { id: "key", header: "Key", cell: (k) => <span className="font-mono text-small">{k.prefix}…</span> },
+    { id: "key", header: "Key", cell: (k) => <span className="font-mono text-small whitespace-nowrap">{k.prefix}…</span> },
     { id: "expires", header: "Expires", cell: (k) => (over(k) ? <Badge tone="warning">expired</Badge> : formatDate(k.expires_at)) },
     { id: "used", header: "Last used", cell: (k) => (k.last_used_at ? formatDate(k.last_used_at) : "never") },
   ];
