@@ -2335,6 +2335,10 @@ release may add a file with a lower number. Every new migration is either marked
 Keycloak clients, platform-managed logins on data servers and the permission mirror with the database
 ([backups](../guide/backup.md#reconcile-after-a-restore)). It changes nothing without `--repair`.
 
+**Operators.** `maturad operator add <email>` makes an account an operator, creating it with a one-time password or, with
+`--mail`, a link to set one; `maturad operator remove <email>` takes the role away. Both write to the installation's
+audit log. They need maturad's own settings: no request can make an operator.
+
 One migration of a database runs at a time (an advisory lock, asked for every second). Each file runs in a transaction
 with `lock_timeout` set to `MATURA_MIGRATE_LOCK_TIMEOUT`, because every new statement on a table queues behind a
 migration that waits for it. A file that runs out of that time is rolled back and tried again after 5, 10, 20, 30 and
