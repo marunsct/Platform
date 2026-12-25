@@ -198,7 +198,7 @@ func (s *Store) outsideQuestion(ctx context.Context, tx pgx.Tx, req OutsideReque
 	}
 	if len(out.Organisations) == 0 {
 		return out, refuse("no_organisation", "none of your organisations lets outside programs use "+out.AppName+
-			"; an owner can allow it under Security")
+			"; an owner can allow it in the organisation's settings")
 	}
 	live, err := scanOutsideConsent(tx.QueryRow(ctx, `SELECT `+outsideConsentCols+outsideConsentFrom+`
 		WHERE c.user_id = $1 AND c.client_id = $2 AND c.app_id = $3`+outsideConsentLive, req.UserID, req.ClientID, out.app.ID))

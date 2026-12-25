@@ -34,7 +34,7 @@ its resource in the manifest, the metadata, and the usual check of the token.
    Names are separated by commas; `*.example.com` stands for a domain and every name under it. Keycloak must run Matura's
    image of this release and reach these hosts over https. If you set `KC_FEATURES` yourself, keep `cimd` in it.
 
-2. **Owner: let them in.** In the portal, **Security › Outside programs**. Only owners turn it on; admins may turn it off.
+2. **Owner: let them in.** In the portal, **Settings › Security policy › Outside programs**. Only owners turn it on; admins may turn it off.
 
 3. **Member: connect.** Give the program the address of the app's MCP server. After the sign-in, Matura's page shows the host
    the program comes from, the name it gives itself, where the answer goes, and the permissions, each with a box.
