@@ -88,7 +88,9 @@ Any other refusal rejects with a `MaturaError`: `code` (`not_a_member`, `app_not
 | `UserMenu` | `<details>`, `matura-user-menu` | `children` (more entries), `labels` |
 | `SignedIn`, `SignedOut` | none | `children` |
 
-- All but the last two take `className`, added to the element named. The stylesheet is optional and small.
+- All but the last two take `className`, added to the element named. The stylesheet is optional and small. On a wide screen
+  the menu opens towards the left, for a name at the right of the page; elsewhere, turn it with
+  `.matura-user-menu-items { inset-inline: 0 auto; }`.
 - `returnTo` is a path of your app. The backend checks it, so a value from the page's address does no harm.
 - Signing out needs no script. When a sign-out or a switch is refused, the browser posts the form itself, and the backend's
   error page says why.

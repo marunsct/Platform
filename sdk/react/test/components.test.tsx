@@ -124,6 +124,24 @@ describe("UserMenu", () => {
     expect(screen.getByRole("button", { name: "Abmelden", hidden: true })).not.toBeNull();
   });
 
+  it("closes with Escape and with a press elsewhere", async () => {
+    show(<><UserMenu><a href="/settings">Settings</a></UserMenu><p>elsewhere</p></>);
+    const summary = await screen.findByText("Ana");
+    const menu = summary.closest("details")!;
+    const link = screen.getByRole("link", { name: "Settings", hidden: true });
+    menu.open = true;
+    fireEvent.pointerDown(link);
+    fireEvent.keyDown(link, { key: "a" });
+    expect(menu.open).toBe(true);
+    link.focus();
+    fireEvent.keyDown(link, { key: "Escape" });
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+    menu.open = true;
+    fireEvent.pointerDown(screen.getByText("elsewhere"));
+    expect(menu.open).toBe(false);
+  });
+
   it("is not there when signed out", async () => {
     answers["GET /auth/me"] = signedOut;
     const { container } = show(<><UserMenu /><OrganisationSwitcher /><SignedOut>out</SignedOut></>);

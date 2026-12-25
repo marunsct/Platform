@@ -12,3 +12,8 @@
   padding: 0.75rem; border: 1px solid; border-radius: 0.375rem; background: Canvas; color: CanvasText;
 }
 .matura-user-menu-items p { margin: 0; overflow-wrap: anywhere; }
+/* on a narrow screen the name may stand at either side: the menu takes the page's width (give no element around it a position) */
+@media (max-width: 40rem) {
+  .matura-user-menu { position: static; }
+  .matura-user-menu-items { inset-inline: 1rem; }
+}
