@@ -259,6 +259,9 @@ func (p *Purger) retention(ctx context.Context) error {
 	} else if n > 0 {
 		p.Log.Info("data runs past their retention deleted", "count", n)
 	}
+	if _, err := p.Store.PruneApprovals(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("approvals: %w", err))
+	}
 	if p.InstallationAuditRetention > 0 {
 		days := int(p.InstallationAuditRetention / (24 * time.Hour))
 		if out, err := p.Store.PurgeInstallationAudit(ctx, days); err != nil {

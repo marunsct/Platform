@@ -26,6 +26,8 @@ type UserData struct {
 	Assistant []AssistantExport `json:"assistant_conversations"`
 	// Identities are the Google and GitHub accounts linked to theirs, as Matura last saw them (identities.go).
 	Identities []UserIdentity `json:"identities"`
+	// Approvals are what apps asked the person to approve for an agent in the last 90 days (approvals.go).
+	Approvals []Approval `json:"approvals"`
 }
 
 // UserMembership is a membership with its tenant's name, in any state.
@@ -104,15 +106,20 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 		if out.Identities, err = exportUserIdentities(ctx, tx, userID); err != nil {
 			return err
 		}
+		if out.Approvals, err = exportUserApprovals(ctx, tx, userID); err != nil {
+			return err
+		}
 		return audit(ctx, tx, uuid.Nil, "user.exported", "users/"+userID.String(), map[string]any{
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
 			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
-			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities)})
+			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities),
+			"approvals": len(out.Approvals)})
 	})
 	if err == nil {
 		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
 	}
 	out.Assistant, out.Identities = nonNilSlice(out.Assistant), nonNilSlice(out.Identities)
+	out.Approvals = nonNilSlice(out.Approvals)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)
 	return out, err
