@@ -458,7 +458,7 @@ function ConnectionSection() {
                 label={uploaded(editing) ? "Upload a new file" : "Metadata file"}
                 hint={uploaded(editing) ? "Without a file, the metadata you uploaded stays." : "Download the metadata file (XML) from your identity provider."}
               >
-                {(id) => <Input id={id} type="file" accept=".xml,application/xml,text/xml" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />}
+                {(id) => <Input id={id} type="file" accept=".xml,application/xml,text/xml" className="h-auto py-1.5 file:mr-3 file:rounded-sm file:border file:border-border-strong file:bg-bg-muted file:px-2 file:text-fg pointer-coarse:h-auto" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />}
               </Field>
             )}
           </>
