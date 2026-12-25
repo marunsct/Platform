@@ -44,7 +44,7 @@ jobs:
       - name: gofmt
         run: make fmt-check
       - name: go.mod and go.sum are tidy
-        run: go mod tidy -diff && (cd sdk/go && go mod tidy -diff)
+        run: go mod tidy -diff && (cd sdk/go && go mod tidy -diff) && (cd examples/go && go mod tidy -diff)
       - run: go vet ./...
       - run: go test -count=1 -race -timeout 25m ./...
 
@@ -258,6 +258,55 @@ jobs:
       - name: The sample app of the quick start, against a fake realm
         run: uv run --project sdk/python --locked pytest examples/fastapi
 
+  # the examples and the integration files, each against a realm of its test's own (the quick start's example: job
+  # sdk-python; all of them against Keycloak and maturad: job e2e-examples)
+  examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            sdk/typescript/package-lock.json
+            sdk/react/package-lock.json
+            examples/express/package-lock.json
+            examples/nextjs/package-lock.json
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Build the checker of the sign-in kit
+        run: |
+          go build -o bin/ ./cmd/matura-conformance
+          echo "MATURA_CONFORMANCE_BIN=$PWD/bin/matura-conformance" >> "$GITHUB_ENV"
+      # each stack runs even when an earlier one failed, so that one run shows everything
+      - name: Go
+        run: go vet ./... && go test -count=1 -v ./...
+        working-directory: examples/go
+      - name: MCP server and agent
+        if: ${{ !cancelled() }}
+        run: uv run --project examples/mcp --locked pytest -rs examples/mcp
+      - name: Packages of the TypeScript SDK and the React components
+        if: ${{ !cancelled() }}
+        run: (cd sdk/typescript && npm ci) && (cd sdk/react && npm ci)
+      - name: Express
+        if: ${{ !cancelled() }}
+        run: npm ci && npm test
+        working-directory: examples/express
+      - name: Next.js
+        if: ${{ !cancelled() }}
+        run: examples/nextjs/test.sh
+      - name: The integration files, followed as their reader would
+        if: ${{ !cancelled() }}
+        run: MATURA_CONFORMANCE=$MATURA_CONFORMANCE_BIN docs/integrate/check.sh
+
   # the three SDKs' tenant database routing and cache helpers against a real maturad, its provisioner, Postgres and
   # Valkey
   sdk-routing:
@@ -395,7 +444,7 @@ jobs:
       - name: npm audit (portal, TypeScript SDK and React package)
         if: ${{ !cancelled() }}
         run: make audit
-      - name: Lock files of the Python SDK, the browser tests and the Keycloak extension
+      - name: Lock files of the Python SDK, the sample MCP server, the browser tests and the Keycloak extension
         if: ${{ !cancelled() }}
         run: scripts/ci/osv.sh
       - name: Licences of Go dependencies
@@ -404,7 +453,7 @@ jobs:
       - name: Licences of Python dependencies
         if: ${{ !cancelled() }}
         run: scripts/ci/licences.sh python
-      - name: Licences of what the portal and the TypeScript SDK ship
+      - name: Licences of what the portal, the TypeScript SDK and the examples ship
         if: ${{ !cancelled() }}
         run: |
           (cd web/portal && npm ci) && (cd sdk/typescript && npm ci)

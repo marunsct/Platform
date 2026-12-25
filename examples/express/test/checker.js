@@ -5,7 +5,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const checker = process.env.MATURA_CONFORMANCE_BIN || fileURLToPath(new URL("../../../bin/matura-conformance", import.meta.url));
-export const missing = !process.env.MATURA_CONFORMANCE_BIN && !existsSync(checker) && "matura-conformance is not built";
+/** Why the check is skipped, or false. In CI it is not: there the test fails. */
+export const missing = process.env.CI !== "true" && !process.env.MATURA_CONFORMANCE_BIN && !existsSync(checker) && "matura-conformance is not built";
 
 /** `start` gets the settings the checker prints and starts the app with them. Returns what the checker said. */
 export async function check(app, clientId, start) {

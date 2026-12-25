@@ -259,6 +259,9 @@ func TestTheTwentyChecks(t *testing.T) {
 	if bin == "" {
 		bin = "../../bin/matura-conformance"
 		if _, err := os.Stat(bin); err != nil {
+			if os.Getenv("CI") == "true" {
+				t.Fatal("matura-conformance is not built")
+			}
 			t.Skip("matura-conformance is not built")
 		}
 	}

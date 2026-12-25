@@ -6,7 +6,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/", "/sdk/go"]
+    directories: ["/", "/sdk/go", "/examples/go"]
     schedule: { interval: weekly }
     groups:
       minor-and-patch:
@@ -23,7 +23,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: uv
-    directory: /sdk/python
+    directories: ["/sdk/python", "/examples/mcp"]
     schedule: { interval: weekly }
     groups:
       minor-and-patch:
@@ -37,7 +37,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: docker # the FROM lines
-    directories: ["/", "/keycloak"]
+    directories: ["/", "/keycloak", "/examples/express", "/examples/fastapi", "/examples/go", "/examples/mcp", "/examples/nextjs"]
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /deploy/compose
