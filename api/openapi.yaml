@@ -19963,6 +19963,9 @@ components:
           type: integer
         security_contact:
           type: string
+        region:
+          type: string
+          description: Where the installation runs, in its operator's words (`MATURA_REGION`); absent when not set.
         controls:
           type: array
           items:

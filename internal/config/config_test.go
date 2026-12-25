@@ -74,6 +74,27 @@ func TestTrustPageDefaultsOff(t *testing.T) {
 	}
 }
 
+func TestRegionSetting(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for given, want := range map[string]string{"": "", "  ": "", "Tokyo (ap-northeast-1)": "Tokyo (ap-northeast-1)",
+		" our own server room, Osaka ": "our own server room, Osaka", "eu_west/2.b": "eu_west/2.b", "東京": "東京",
+		strings.Repeat("é", 64): strings.Repeat("é", 64)} {
+		t.Setenv("MATURA_REGION", given)
+		if c, err := FromEnv(); err != nil || c.Region != want {
+			t.Errorf("%q: %q %v", given, c.Region, err)
+		}
+	}
+	for _, refused := range []string{"<b>Tokyo</b>", "Tokyo\nOsaka", "Tokyo\tOsaka", `"Tokyo"`, "{{x}}", "a|b", "[a](b)", "a:b",
+		"Tokyo\u202e", strings.Repeat("a", 65)} {
+		t.Setenv("MATURA_REGION", refused)
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_REGION") {
+			t.Errorf("%q: %v", refused, err)
+		}
+	}
+}
+
 func TestMetricsAddrCanBeTurnedOff(t *testing.T) {
 	t.Setenv("MATURA_METRICS_ADDR", "")
 	if got := metricsAddr(); got != "" {

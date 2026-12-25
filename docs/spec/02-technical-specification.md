@@ -2301,6 +2301,7 @@ operator token is told the class of an error only (`status`, `refused`, `timeout
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
 | `MATURA_SECURITY_CONTACT` | optional address the trust page gives for security reports |
+| `MATURA_REGION` | optional: where this installation runs, in your words, such as `Tokyo (ap-northeast-1)`, for the trust page and the policy templates. At most 64 letters, digits, spaces and `-_.,()/`. A label: nothing is placed or refused by it |
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
@@ -2820,7 +2821,7 @@ neither asks the server anything. There are no tenant commands (plan 23, D9).
 `GET /trust` and `GET /trust.json` (no authentication) serve `readiness.Public(report)`: public controls only, each
 `in-place`, `not-in-place`, `not-applicable` or, for a `customer-choice` control, `available` with the percentage of
 organisations that chose it, with its references, plus the product name, totals, optional security
-contact and the notice; never evidence text, tenant names or counts. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
+contact, the region (`MATURA_REGION`, when set) and the notice; never evidence text, tenant names or counts. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
 renders on request and caches both forms for 5 minutes (`Cache-Control: public, max-age=300`); recording evidence
 clears the cache on that replica. A rendering has 20 s; when it fails, the previous page is served (an error when
 there is none) and the next attempt is a minute later. The HTML has no scripts, one inline stylesheet, and

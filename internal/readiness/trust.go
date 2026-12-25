@@ -18,6 +18,7 @@ type Trust struct {
 	Applicable      int            `json:"applicable"`
 	Available       int            `json:"available"` // controls each organisation chooses for itself
 	SecurityContact string         `json:"security_contact,omitempty"`
+	Region          string         `json:"region,omitempty"` // where the installation runs, in the operator's words
 	Controls        []TrustControl `json:"controls"`
 }
 
@@ -34,7 +35,7 @@ type TrustControl struct {
 // Public builds the trust page's view of a report.
 func Public(r Report, contact string) Trust {
 	t := Trust{Product: r.Product, GeneratedAt: r.GeneratedAt, Notice: Notice, SecurityContact: contact,
-		Controls: []TrustControl{}}
+		Region: r.Summary.Region, Controls: []TrustControl{}}
 	for _, c := range r.Controls {
 		if !c.Public {
 			continue

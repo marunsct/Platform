@@ -48,6 +48,9 @@ func policyValues(rep readiness.Report) map[string]string {
 		"last_vulnerability_scan":   day(s.LastVulnScan),
 		"audit_retention":           auditRetention(s),
 	}
+	if s.Region != "" {
+		v["hosting_region"] = s.Region
+	}
 	v["sign_in_method"] = "OpenID Connect through the installation's identity provider (Keycloak)"
 	if s.Auth != "oidc" {
 		v["sign_in_method"] = "development header sign-in (" + s.Auth + "); not suitable for production"

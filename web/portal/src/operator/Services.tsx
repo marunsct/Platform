@@ -109,7 +109,7 @@ function RegisterDialog({ onClose }: { onClose: () => void }) {
             </Select>
           )}
         </Field>
-        {text("region", "Region", "Optional.")}
+        {text("region", "Region", "Optional. A label for you: Matura does not choose or refuse a server by it.")}
         <Checkbox label="Dedicated: used only by organisations an operator assigns to it" checked={form.dedicated} onChange={(e) => set({ dedicated: e.target.checked })} />
       </fieldset>
       <fieldset className="flex min-w-0 flex-col gap-4">

@@ -128,6 +128,8 @@ refuses "R10 a cluster without the sleep hook is told what to do" "maturad.preSt
 tp=(--set 'trustedProxies={10.0.0.0/8,192.168.1.5}')
 only "R14 maturad gets the trusted proxies" maturad.yaml has 'MATURA_TRUSTED_PROXIES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
 only "R14 so does Keycloak" keycloak.yaml has 'KC_PROXY_TRUSTED_ADDRESSES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
+only "E6 maturad gets the region" maturad.yaml has 'MATURA_REGION, value: "Tokyo \(ap-northeast-1\)"' --set 'maturad.region=Tokyo (ap-northeast-1)'
+lacks "E6 no region unless one is given" 'MATURA_REGION'
 lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
 
 # R15: Keycloak and OpenFGA are held to maturad's standard; metrics and plain HTTP are not open to all
@@ -970,6 +972,8 @@ prod "O1 the proxy's address is trusted and given to no other container" "
 import ipaddress as i; p=s['caddy']['networks']['default']['ipv4_address']; c=d['networks']['default']['ipam']['config'][0]
 assert p==s['maturad']['environment']['MATURA_TRUSTED_PROXIES']==s['keycloak']['environment']['KC_PROXY_TRUSTED_ADDRESSES'], p
 assert i.ip_address(p) in i.ip_network(c['subnet']) and i.ip_address(p) not in i.ip_network(c['ip_range']), c"
+prod "E6 the region reaches maturad, and is empty unless given" "
+assert s['maturad']['environment']['MATURA_REGION']=='', s['maturad']['environment']"
 prod "O1 its own images are never looked for in a registry" "
 assert all(s[n]['pull_policy']=='never' for n in ('maturad','migrate','keycloak'))"
 prod "O1 everything carries the installation's mark" "
