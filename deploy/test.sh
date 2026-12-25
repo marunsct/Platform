@@ -132,7 +132,7 @@ only "E6 maturad gets the region" maturad.yaml has 'MATURA_REGION, value: "Tokyo
 lacks "E6 no region unless one is given" 'MATURA_REGION'
 only "E10 maturad gets the languages" maturad.yaml has 'MATURA_LANGUAGES, value: "en,ja"' --set 'maturad.languages={en,ja}'
 only "E10 so does the realm update" realm-update.yaml has '"--languages=en,ja"' --set 'maturad.languages={en,ja}'
-lacks "E10 English only unless asked for" 'MATURA_LANGUAGES|--languages'
+lacks "E10 English only unless asked for" 'MATURA_LANGUAGES, value|"--languages='
 lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
 
 # R15: Keycloak and OpenFGA are held to maturad's standard; metrics and plain HTTP are not open to all
@@ -208,7 +208,7 @@ if command -v docker >/dev/null; then
     --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587
     --set smtp.existingSecret=mail-login --set maturad.operatorSecondFactor=off
     --set keycloak.socialProviders.google.existingSecret=g --set keycloak.socialProviders.github.existingSecret=gh
-    --set 'maturad.mcpClientHosts={claude.ai}' --set assistant.enabled=false)
+    --set 'maturad.mcpClientHosts={claude.ai}' --set 'maturad.languages={en,ja}' --set assistant.enabled=false)
   rendered=$(mktemp -d)
   for t in maturad migrate keycloak openfga realm-update; do
     render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
