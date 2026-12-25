@@ -649,6 +649,8 @@ kcrefuses "KC2 nor with a line break in it" "line break" MATURA_INTERNAL_TOKEN=$
 kcruns "KC2 other commands need none" "started: /opt/keycloak/bin/kc.sh show-config" -- show-config
 kcruns "KC2 a start with the token" "started: /opt/keycloak/bin/kc.sh start --optimized" MATURA_INTERNAL_TOKEN=$long -- \
   start --optimized
+kcruns "KC2 a replaced maturad is found again at once" "JAVA_OPTS_APPEND=-Dsun.net.inetaddr.ttl=1 -Dx=y" \
+  JAVA_OPTS_APPEND=-Dx=y MATURA_INTERNAL_TOKEN=$long -- start --optimized
 kcruns "KC2 slashes after the public URL are dropped" "MATURA_PUBLIC_URL=https://id.example.com:8443" "${kcenv[@]}" \
   MATURA_PUBLIC_URL=https://id.example.com:8443// -- start --optimized --import-realm
 for url in https://id.example.com/matura 'https://id.example.com?a=b' 'https://id.example.com"' 'https://${HOST}' \

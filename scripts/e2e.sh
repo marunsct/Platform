@@ -96,7 +96,8 @@ cleanup() {
     if [ $status -ne 0 ]; then
       mkdir -p e2e/test-results
       compose "${profiles[@]}" logs --no-color >e2e/test-results/compose.log 2>&1 || true
-      echo "the stack's logs are in e2e/test-results/compose.log" >&2
+      echo "the stack's logs are in e2e/test-results/compose.log; the last warnings and errors in them:" >&2
+      grep -E '^(maturad|keycloak)-1 .*(WARN|ERROR|Matura:)' e2e/test-results/compose.log | tail -n 25 | cut -c1-500 >&2 || true
     fi
     if [ -n "${E2E_KEEP:-}" ]; then
       echo "the stack is still running: docker compose -p $project down -v removes it" >&2

@@ -823,6 +823,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
+  maturad failed, and Matura's Keycloak image remembers host names for one second instead of 30, so that a new maturad
+  container is found at once. Take the new Keycloak image for it.
 - **maturad picks up a new signing key of the realm at once**, for every request that arrives with it. Requests that
   need a new key share one fetch, at most one a second; before, there was one in five minutes. The same holds when
   maturad starts before Keycloak answers.

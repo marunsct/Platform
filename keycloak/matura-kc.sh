@@ -67,4 +67,8 @@ case " $* " in *" --import-realm "*)
   ;;
 esac
 
+# maturad has another address after its container was replaced, which Java would remember for 30 seconds: every sign-in
+# in them would fail. A value of your own in JAVA_OPTS_APPEND comes later and wins.
+export JAVA_OPTS_APPEND="-Dsun.net.inetaddr.ttl=1${JAVA_OPTS_APPEND:+ $JAVA_OPTS_APPEND}"
+
 exec /opt/keycloak/bin/kc.sh "$@"

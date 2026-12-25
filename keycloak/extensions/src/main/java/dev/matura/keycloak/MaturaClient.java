@@ -7,8 +7,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -79,6 +81,8 @@ public final class MaturaClient {
     private record Cached(Answer answer, long expiresAt) {}
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    // longer than Java remembers a host name's address in Matura's image (keycloak/matura-kc.sh)
+    private static final long RETRY_MILLIS = 1_100;
 
     private final String base;
     private final URI endpoint;
@@ -277,6 +281,25 @@ public final class MaturaClient {
         return post(URI.create(base + "/internal/v1/social-login"), body);
     }
 
+    /**
+     * Sends the request, and once more when its connection failed: maturad was replaced or restarted, and a sign-in
+     * need not fail for that. The questions change nothing that asking again would do twice. A maturad that takes too
+     * long to answer is not asked again.
+     */
+    private HttpResponse<String> send(HttpRequest req) throws IOException, InterruptedException {
+        try {
+            return http.send(req, HttpResponse.BodyHandlers.ofString());
+        } catch (HttpTimeoutException e) {
+            if (!(e instanceof HttpConnectTimeoutException)) {
+                throw e;
+            }
+        } catch (IOException e) {
+            // tried again below
+        }
+        Thread.sleep(RETRY_MILLIS);
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
     private Answer post(URI uri, Map<String, Object> body) throws IOException, InterruptedException {
         HttpRequest httpReq = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(3))
@@ -284,7 +307,7 @@ public final class MaturaClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> res = http.send(httpReq, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> res = send(httpReq);
         Map<String, Object> out = res.body().isBlank() ? Map.of()
                 : JSON.readValue(res.body(), new TypeReference<Map<String, Object>>() {});
         if (res.statusCode() == 200) {
