@@ -35,6 +35,7 @@ type Issuer struct {
 	ln       net.Listener
 	srv      *http.Server
 	mux      *http.ServeMux
+	realm    *signInRealm // set by startRealm: the issuer also signs people in (signinrealm.go)
 }
 
 // StartIssuer listens on addr (host:port; port 0 picks one) and serves the issuer until Close.
@@ -83,7 +84,7 @@ func (i *Issuer) Handler() http.Handler { return i.routes() }
 func (i *Issuer) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+RealmPath+"/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{
+		doc := map[string]any{
 			"issuer":                                i.url,
 			"jwks_uri":                              i.JWKSURL(),
 			"authorization_endpoint":                i.url + "/protocol/openid-connect/auth",
@@ -92,7 +93,11 @@ func (i *Issuer) routes() *http.ServeMux {
 			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 			"grant_types_supported":                 []string{"authorization_code", "client_credentials"},
-		})
+		}
+		if i.realm != nil {
+			i.realm.describe(doc)
+		}
+		writeJSON(w, doc)
 	})
 	mux.HandleFunc("GET "+RealmPath+"/protocol/openid-connect/certs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, i.JWKS())
