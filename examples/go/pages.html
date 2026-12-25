@@ -1,0 +1,26 @@
+{{define "head"}}<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{.}}</title>
+<meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">
+<style>body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 3rem auto; padding: 0 1rem }</style></head>
+<body><main><h1>{{.}}</h1>{{end}}
+
+{{define "home"}}{{template "head" "Notes"}}
+<p>A sample app that signs people in with Matura.</p>
+<p><a href="/auth/sign-in">Sign in</a></p>
+<p><a href="/notes">Open your notes</a></p>
+</main></body></html>{{end}}
+
+{{define "notes"}}{{template "head" (print "Notes of " .Organisation)}}
+<p>Signed in as {{.Email}}</p>
+<ul aria-label="Notes">{{range .Notes}}<li>{{.}}</li>{{else}}<li>No notes yet.</li>{{end}}</ul>
+{{if .MayWrite}}<form method="post" action="/notes"><label>New note <input name="text" required maxlength="500"></label> <button>Add</button></form>
+<p><a href="/admin">Delete all notes…</a></p>
+{{else}}<p>Your role lets you read notes. Writing them takes the permission <code>note.write</code>.</p>{{end}}
+<form method="post" action="/auth/switch">{{range .Organisations}}{{if and .Selectable (not .Current)}}
+<button name="organisation" value="{{.Slug}}">Switch to {{.Name}}</button>{{end}}{{end}}</form>
+<form method="post" action="/auth/sign-out"><button>Sign out</button></form>
+</main></body></html>{{end}}
+
+{{define "admin"}}{{template "head" "Delete all notes"}}
+<form method="post" action="/admin"><button>Delete all notes</button></form>
+<p><a href="/notes">Back to the notes</a></p>
+</main></body></html>{{end}}
