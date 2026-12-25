@@ -1054,6 +1054,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Japanese (preview).** `MATURA_LANGUAGES=en,ja` (chart: `maturad.languages`; one server: `init --languages en,ja`) shows the
+  sign-in pages, the invitation page, the portal's frame and people's own pages in Japanese to browsers that ask for it; a
+  person chooses on **My account**. The admin's pages and mails are still English. The realm needs the languages too: the
+  chart and both Compose set-ups give them to it, elsewhere run `keycloak/update_realm.py --languages en,ja --apply` once
+  ([guide](docs/guide/portal.md#languages)).
 - **Set-up steps for single sign-on.** **Single sign-on** shows what to do at the identity provider, with the
   organisation's own values before anything is connected, and a message to copy for the IT administrator.
   `GET /v1/tenants/{tid}/sso/setup` (preview) has the values ([guide](docs/guide/sso.md#what-your-it-administrator-needs)).

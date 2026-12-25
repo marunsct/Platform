@@ -97,7 +97,7 @@ export function OrganisationsPage() {
                   {me?.operator ? (
                     <li>
                       <Link to="/operator" className={row}>
-                        <Seal name="Installation" id="installation">
+                        <Seal name={t("Installation")} id="installation">
                           <Server />
                         </Seal>
                         <span className="min-w-0 flex-1 truncate font-medium text-fg">{t("Installation")}</span>

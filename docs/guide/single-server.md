@@ -122,6 +122,7 @@ upgrade of Matura. What watches it is `matura-compose status` and whatever you a
 One installation is one region. Matura does not move or copy an organisation's records between regions; for a second
 region, run a second installation. An app's own data is where the app's database is.
 `init --region` names the place on the trust page and in the policy templates (`MATURA_REGION` in `prod.env`).
+`init --languages en,ja` offers Japanese beside English ([what is translated](portal.md#languages)).
 
 The containers' memory limits are 2.5 GB together. Measured in CI with one person signed in, all of them use about 0.8 GB,
 Keycloak 0.6 GB of it; memory grows with sessions and data.

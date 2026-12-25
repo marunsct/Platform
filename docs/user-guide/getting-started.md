@@ -197,6 +197,7 @@ then run `docker compose -f deploy/compose/compose.yaml up --build -d`. Empty or
 | `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off` | Operators sign in without a second factor. Empty: they need one (a new stack). |
 | `MATURA_COMPOSE_GOOGLE_CLIENT_ID=…` and `MATURA_COMPOSE_GOOGLE_CLIENT_SECRET=…` | **Continue with Google** on the sign-in page ([make the client](operators.md#how-to-turn-on-google-or-github-sign-in)). |
 | `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…` | **Continue with GitHub**, the same way. |
+| `MATURA_COMPOSE_LANGUAGES=en,ja` | The sign-in pages and people's own pages in Japanese too ([what is translated](../guide/portal.md#languages)). Empty: English only. |
 | `MATURA_COMPOSE_ASSISTANT=off` | Removes the in-product assistant. Empty: operators turn it on under **Installation** → **Assistant** ([how](../guide/assistant.md)); it starts off. |
 | `MATURA_COMPOSE_EXTERNAL_PORTALS=off` | Organisations cannot connect a portal of their own, and connected ones stop working ([organisations' own portals](operators.md#how-to-control-organisations-own-portals)). Empty: they may. |
 

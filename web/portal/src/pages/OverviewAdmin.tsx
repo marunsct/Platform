@@ -13,6 +13,7 @@ import { errorText, formatDate } from "../app/states";
 import { usageMeters } from "../app/UsageTable";
 import type { Tenant } from "../lib/types";
 import { Card, CardSkeleton, DescriptionList, Field, FormDialog, IconButton, Input, Meter, Section, useCopy, useToast } from "../ui";
+import { t } from "../i18n";
 
 const RecentActivity = lazy(() => import("../app/RecentActivity"));
 
@@ -21,7 +22,7 @@ export function CopySlug({ slug }: { slug: string }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       <span className="font-mono text-small select-all">{slug}</span>
-      <IconButton label="Copy address name" size="sm" onClick={() => void copy(slug)}>
+      <IconButton label={t("Copy address name")} size="sm" onClick={() => void copy(slug)}>
         <Copy aria-hidden className="size-3.5" />
       </IconButton>
       {state === "failed" ? <span className="text-small text-warning">Couldn't copy: select the address name and copy it.</span> : null}

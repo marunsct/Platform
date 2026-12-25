@@ -388,7 +388,8 @@ account another account uses) offer a way back; adds `FEDERATED_IDENTITY_LINK`, 
 `_ERROR` forms and `CODE_TO_TOKEN_ERROR` to the event types the realm keeps, when it keeps a list; and adds Matura's
 event listener `matura-events` to the realm's listeners, so that sign-ins reach maturad's audit log
 ([sign-in events](#sign-in-events)); and switches off the password grant of Keycloak's client `admin-cli` in this realm
-(not in the master realm, where administrators use it); and adds the client `matura-cli` of `matura login`. Flows that exist are not edited, a theme or home address chosen by hand is kept,
+(not in the master realm, where administrators use it); and adds the client `matura-cli` of `matura login`. With `--languages en,ja` (chart: `maturad.languages`) it also offers
+those [languages](portal.md#languages) on the sign-in pages. Flows that exist are not edited, a theme or home address chosen by hand is kept,
 listeners you added are kept, and users and sessions are left alone. Reach the admin address as in
 [Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
 (the service `keycloak-realm-update`).

@@ -210,6 +210,29 @@ Chrome and Edge 123, Firefox 128 and Safari 17.5, or newer. The sign-in and invi
 the CSS function `light-dark()`, which older Chrome, Edge and Safari do not know, and the portal's styles need
 Firefox 128.
 
+## Languages
+
+`MATURA_LANGUAGES=en,ja` offers English and Japanese; the first is for a browser that asks for neither. Without it there is
+English only and nothing below applies. **Preview:** the Japanese texts have not been checked by a native reader yet.
+
+- **In Japanese:** Keycloak's sign-in pages, the organisation chooser, the invitation page and, in the portal, the frame
+  (navigation, menus, search), the members' portal, Overview, Organisations and My account.
+- **Still in English:** the other pages of owners, admins and operators; mails; reasons the server gives for a refusal; the
+  assistant and these guides.
+- **Which language a person gets:** their choice on **My account** → **Appearance** → **Language** (kept in the browser),
+  else the first their browser asks for. The portal passes it to the sign-in pages. An app's own sign-in follows the browser,
+  or the app's `ui_locales`. A language picked on a sign-in page is Keycloak's to remember.
+
+| Installation | Set |
+|---|---|
+| One server | `scripts/matura-compose init --force --languages en,ja`, then `scripts/matura-compose up` |
+| Helm chart | `maturad.languages: [en, ja]` |
+| Development stack | `MATURA_COMPOSE_LANGUAGES=en,ja` in `deploy/compose/.env` |
+| Another way | `MATURA_LANGUAGES=en,ja` for maturad, and once `keycloak/update_realm.py --url <keycloak admin URL> --languages en,ja --apply` |
+
+The realm update adds languages to the realm and never removes one: to go back, unset the setting and turn off
+**Realm settings** → **Localization** → **Internationalization** in Keycloak.
+
 ## Running it
 
 Nothing extra (for local development, the Compose stack publishes its ports on 127.0.0.1 only): `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
@@ -298,6 +321,6 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 
 From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, temporary passwords in the portal (the API has them), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
 agent grants and expiry, an organisation's own webhooks, branding of the admin pages (the members' portal has its
-own, under **Settings › Portal**), a domain of an organisation's own for its portal, and translations. Doc 18's wider gates (Storybook,
+own, under **Settings › Portal**), a domain of an organisation's own for its portal, and translations of the admin pages and of mails. Doc 18's wider gates (Storybook,
 Lighthouse in CI, DTCG tokens through Style Dictionary) are still to come; its choice of Base UI, TanStack Table and
 Inter was replaced by the [portal redesign](../review/2026-11-29-portal-redesign.md).

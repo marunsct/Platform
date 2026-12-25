@@ -354,6 +354,11 @@ answer is in your organisation's audit log.
 
 To sign out of the portal, click your name at the bottom left, then **Sign out**.
 
+## How to change the language
+
+Where your installation offers Japanese, the sign-in pages and the portal follow your browser's language. To choose another,
+open **My account**, go to **Appearance** and pick a **Language**. It applies to this browser. Some pages are in English only.
+
 ## How to download your data, or delete your account
 
 1. Open **My account** and go to **Your data**.

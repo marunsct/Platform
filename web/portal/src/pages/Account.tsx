@@ -39,7 +39,7 @@ export function SecurityRows() {
       <Card className="p-4 text-body" role="region" aria-label={t("Second factor")}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="flex items-center gap-2 text-fg">
-            {t("Second factor")}: <Badge tone={configured ? "success" : "neutral"}>{configured ? t("on") : t("off")}</Badge>
+            {t("Second factor:")} <Badge tone={configured ? "success" : "neutral"}>{configured ? t("on") : t("off")}</Badge>
           </span>
           {manage ? (
             <a href={manage} className={textLink}>
@@ -91,7 +91,7 @@ function Appearance() {
             { value: "system", label: t("System") },
           ]}
         />
-        {languages ? (
+        {languages && languages.length > 1 ? (
           <Field label={t("Language")} hint={t("For this browser. The sign-in pages follow it.")}>
             {(id) => (
               <Select id={id} value={language} onChange={(e) => chooseLanguage(e.target.value)} className="sm:w-48">
@@ -222,7 +222,7 @@ export function AccountPage() {
               <Card>
                 <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
                   <Avatar name={name} id={user.id} size="lg" />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-48 flex-1">
                     <div className="flex flex-wrap items-center gap-2 font-medium text-fg">
                       {name} {operator ? <Badge tone="accent">{t("operator")}</Badge> : null}
                     </div>

@@ -168,7 +168,7 @@ function Methods() {
       {data ? (
         <Card className="text-body">
           <ul className="divide-y divide-border">
-            <Row name="Password" detail={data.password ? t("Set") : t("Not set")}>
+            <Row name={t("Password")} detail={data.password ? t("Set") : t("Not set")}>
               <Button variant="ghost" size="sm" loading={leaving === "password"} onClick={() => void setPassword()}>
                 {data.password ? t("Change") : t("Set a password")}
               </Button>
@@ -205,7 +205,7 @@ function Methods() {
             {data.organisation_sso.map((o) => (
               <Row key={o.organisation_id} name={t("{organisation} single sign-on", { organisation: o.organisation })} detail={t("Managed by {organisation}", { organisation: o.organisation })} />
             ))}
-            <Row name="Passkeys" detail={data.passkeys === 0 ? t("None") : data.passkeys === 1 ? t("1 passkey") : t("{n} passkeys", { n: data.passkeys })}>
+            <Row name={t("Passkeys")} detail={data.passkeys === 0 ? t("None") : data.passkeys === 1 ? t("1 passkey") : t("{n} passkeys", { n: data.passkeys })}>
               {manage ? (
                 <a href={manage} className={textLink} aria-label={t("Manage passkeys")}>
                   {t("Manage")} <ExternalLink className="size-3.5" aria-hidden />

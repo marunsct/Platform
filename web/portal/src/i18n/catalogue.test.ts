@@ -40,7 +40,7 @@ const WORDS: Record<string, string[]> = {
 
 /** What stays as it is in every language. */
 const SAME = new Set(["Powered by {product}"]);
-const NOT_WORDS = /^(Esc|⌘ K|Ctrl K|:|\?|—|…)$/;
+const NOT_WORDS = /^([a-z-]+|Esc|⌘ K|Ctrl K|:|\?|—|…)$/;
 
 type Node = { type: string; start: number; end: number; [k: string]: unknown };
 
@@ -76,7 +76,7 @@ for (const s of sources) {
       take((n.arguments as Node[])[0]!);
     }
     if (!TRANSLATED.includes(s.name)) return;
-    const said = n.type === "JSXText" ? (n.value as string).trim() : n.type === "JSXAttribute" && /^(aria-label|title|label|placeholder|description|hint|confirmLabel|submitLabel|alt)$/.test((n.name as { name?: string }).name ?? "") ? (n.value as { value?: unknown } | null)?.value : "";
+    const said = n.type === "JSXText" ? (n.value as string).trim() : n.type === "JSXAttribute" && /^(aria-label|name|title|label|placeholder|description|hint|confirmLabel|submitLabel|alt)$/.test((n.name as { name?: string }).name ?? "") ? (n.value as { value?: unknown } | null)?.value : "";
     if (typeof said === "string" && /[A-Za-z]/.test(said) && !NOT_WORDS.test(said)) bare.push(at(n));
   });
 }
