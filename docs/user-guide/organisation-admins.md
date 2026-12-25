@@ -444,11 +444,14 @@ Steps for Okta and Entra ID: [SCIM guide](../guide/scim.md).
 These are sign-ins for programs, not people.
 
 1. Open **Agents** and click **New agent**.
-2. Choose **AI agent** or **Service account**, name it and click **Create**.
-3. Copy the **Client secret** now. It is shown once.
-4. Give it roles under **App access**.
+2. Choose **AI agent** or **Service account** and name it. Under **Roles**, choose its role in each app it needs, then
+   click **Create**.
+3. Copy the **Client secret** now. It is shown once. **Get a token** has the whole request that gets the agent's token,
+   ready to copy; it contains the secret.
 
-**Rotate** makes a new secret (the old one stops at once). **Deactivate** stops it. More: [agents guide](../guide/agents.md).
+**App access** gives roles to people only. A later role, or one for a single workspace, goes
+[through the API](../guide/agents.md#1-create-an-agent). **Rotate** makes a new secret (the old one stops at once) and
+shows the request again. **Deactivate** stops it. More: [agents guide](../guide/agents.md).
 
 ## How to read and export the audit log
 

@@ -52,6 +52,48 @@ describe("rotating an agent secret", () => {
   });
 });
 
+describe("the credentials of an agent", () => {
+  const holds = { ...agent, grants: [{ id: "g1", tenant_id: "t1", app_id: "x", app: "canvas", workspace_id: null, subject_type: "user", subject_id: "a1", role: "runner", status: "active", version: 1 }] };
+  const made = { ...holds, client_secret: "s3cret", token_endpoint: "https://id.test/token" };
+  const routes = {
+    ...signedIn("owner"),
+    "GET /v1/apps": { body: { items: [] } },
+    "GET /v1/tenants/t1/apps": { body: { items: [{ tenant_id: "t1", app_id: "x", app: "canvas", status: "enabled", version: 1 }] } },
+    "GET /v1/apps/canvas/roles": { body: { items: [] } },
+    "GET /v1/tenants/t1/agents": { body: { items: [holds] } },
+    "POST /v1/tenants/t1/agents": { status: 201, body: made },
+    "POST /v1/tenants/t1/agents/a1:rotate-secret": { body: made },
+  };
+  const start = {
+    rotated: async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Rotate" }));
+      fireEvent.click(screen.getByRole("button", { name: "Rotate secret" }));
+    },
+    created: async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "New agent" }));
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Robot" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    },
+  };
+
+  it.each(["created", "rotated"] as const)("are in the open dialog alone when it was %s, and gone once it is closed", async (how) => {
+    const { qc, calls } = renderPortal("/t/t1/agents", routes);
+    // what the portal keeps of the server's answers
+    const kept = () => JSON.stringify([...qc.getQueryCache().getAll(), ...qc.getMutationCache().getAll()].map((x) => x.state));
+    await start[how]();
+    const block = await screen.findByLabelText("Token request");
+    expect(screen.getAllByText(/s3cret/)).toEqual([block]); // beside the field that holds it
+    expect(kept()).not.toContain("s3cret");
+    const before = posts(calls).length;
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByLabelText("Token request")).toBeNull());
+    expect(document.body.innerHTML).not.toContain("s3cret");
+    expect(screen.queryByDisplayValue("s3cret")).toBeNull();
+    expect(kept()).not.toContain("s3cret");
+    expect(posts(calls)).toHaveLength(before); // nothing was sent with it
+  });
+});
+
 describe("directory sync", () => {
   const routes = {
     ...signedIn("owner"),
