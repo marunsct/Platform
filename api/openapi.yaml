@@ -19856,7 +19856,7 @@ components:
         for:
           type: string
           format: uuid
-          description: The person who did it or, with `agent`, for whom; an active member of the organisation.
+          description: The person who did it or, with `agent`, for whom. Someone who was not a member at `time` is not the actor, and is kept as `unconfirmed_for`; the answer does not say so.
         agent:
           type: string
           format: uuid

@@ -184,15 +184,6 @@ func TestAppAuditRefusals(t *testing.T) {
 	carol := client{t: t, srv: e.srv, user: ids.New()}
 	globex := carol.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})["id"].(string)
 	theirs := e.newAgent(carol, globex, "agent", "Their bot")
-	gone := client{t: t, srv: e.srv, user: ids.New()}
-	gone.must(http.StatusOK, "GET", "/v1/me", nil)
-	e.ana.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members", map[string]any{"user_id": gone.user, "tenant_role": "member"})
-	e.ana.must(http.StatusOK, "PATCH", "/v1/tenants/"+e.tid+"/members/"+gone.user.String(), map[string]any{"status": "deactivated"})
-	locked := client{t: t, srv: e.srv, user: ids.New()}
-	locked.must(http.StatusOK, "GET", "/v1/me", nil)
-	e.ana.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members", map[string]any{"user_id": locked.user, "tenant_role": "member"})
-	e.op.must(http.StatusOK, "PATCH", "/admin/v1/users/"+locked.user.String(), map[string]any{"status": "deactivated"})
-
 	// two apps by turns: the limit of one app in an organisation is not what is tested here
 	tasks := map[string]any{}
 	for k, v := range notesManifest {
@@ -236,10 +227,6 @@ func TestAppAuditRefusals(t *testing.T) {
 		{"a null character in data", "data", `{"id": "1", "name": "a", "data": {"a": ["\u0000"]}}`},
 		{"a null character in a key", "data", `{"id": "1", "name": "a", "data": {"a\u0000": 1}}`},
 		{"not a person", "for", `{"id": "1", "name": "a", "for": "ana"}`},
-		{"not a member", "for", `{"id": "1", "name": "a", "for": "` + carol.user.String() + `"}`},
-		{"deactivated member", "for", `{"id": "1", "name": "a", "for": "` + gone.user.String() + `"}`},
-		{"deactivated account", "for", `{"id": "1", "name": "a", "for": "` + locked.user.String() + `"}`},
-		{"for an agent", "for", `{"id": "1", "name": "a", "for": "` + e.agent + `"}`},
 		{"another organisation's agent", "agent", `{"id": "1", "name": "a", "agent": "` + theirs + `"}`},
 		{"a person as agent", "agent", `{"id": "1", "name": "a", "agent": "` + e.ben.user.String() + `"}`},
 		{"unknown field", "", `{"id": "1", "name": "a", "actor": "x"}`},
@@ -358,6 +345,81 @@ func TestAppAuditErasedPerson(t *testing.T) {
 	ev := auditItems(t, page)[0]
 	if ev["actor"].(map[string]any)["email"] != pseudonym || namesOf(t, page, "users")[ev["data"].(map[string]any)["for"].(string)] != pseudonym {
 		t.Errorf("event: %v, names %v", ev, page["names"])
+	}
+	e.verify()
+}
+
+// TestAppAuditFormerPeople: what someone did is not lost because they left, or were locked out, before it arrived; and
+// the app cannot tell from the answers whom the organisation knows.
+func TestAppAuditFormerPeople(t *testing.T) {
+	e := newAppAudit(t)
+	join := func(name string) client {
+		c := client{t: t, srv: e.srv, user: ids.New(), name: name}
+		c.must(http.StatusOK, "GET", "/v1/me", nil)
+		e.ana.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members", map[string]any{"user_id": c.user, "tenant_role": "member"})
+		return c
+	}
+	removed, deactivated, locked, erased, moved := join("Rita"), join("Dan"), join("Lou"), join("Eve"), join("Mo")
+	stranger := client{t: t, srv: e.srv, user: ids.New()}
+	stranger.must(http.StatusOK, "GET", "/v1/me", nil)
+	time.Sleep(20 * time.Millisecond)
+	during := time.Now().UTC().Format(time.RFC3339Nano)
+	time.Sleep(20 * time.Millisecond)
+	members := "/v1/tenants/" + e.tid + "/members/"
+	e.ana.must(http.StatusNoContent, "DELETE", members+removed.user.String(), nil)
+	e.ana.must(http.StatusNoContent, "DELETE", members+moved.user.String(), nil)
+	e.op.must(http.StatusOK, "PATCH", "/admin/v1/users/"+moved.user.String(), map[string]any{"status": "deactivated"}) // changed since
+	e.ana.must(http.StatusOK, "PATCH", members+deactivated.user.String(), map[string]any{"status": "deactivated"})
+	e.op.must(http.StatusOK, "PATCH", "/admin/v1/users/"+locked.user.String(), map[string]any{"status": "deactivated"})
+	erased.must(http.StatusNoContent, "DELETE", "/v1/me", nil)
+	time.Sleep(20 * time.Millisecond)
+	after := time.Now().UTC().Format(time.RFC3339Nano)
+	before := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) // before any of them joined
+
+	var app any // the app's id, as the actor of what names nobody
+	e.record(map[string]any{"id": "0", "name": "a"})
+	app = e.events("action=app.event.")[0]["actor"].(map[string]any)["id"]
+	for _, c := range []struct {
+		name, who, at string
+		confirmed     bool
+		email         string
+	}{
+		{"removed", removed.user.String(), during, true, emailOf(removed)},
+		{"deactivated", deactivated.user.String(), during, true, emailOf(deactivated)},
+		{"account deactivated", locked.user.String(), during, true, emailOf(locked)},
+		{"erased", erased.user.String(), during, true, ""},
+		{"account changed since they left", moved.user.String(), during, true, ""},
+		{"after the removal", removed.user.String(), after, false, ""},
+		{"after the deactivation", deactivated.user.String(), after, false, ""},
+		{"after the account was deactivated", locked.user.String(), after, false, ""},
+		{"before they joined", removed.user.String(), before, false, ""},
+		{"never a member", stranger.user.String(), during, false, ""},
+		{"nobody", ids.New().String(), during, false, ""},
+		{"an agent", e.agent, during, false, ""},
+	} {
+		code, out := e.record(map[string]any{"id": c.name, "name": "a", "for": c.who, "time": c.at})
+		if code != http.StatusOK || len(out) != 1 || out["recorded"] != float64(1) { // one answer for all of them
+			t.Errorf("%s: %d %v", c.name, code, out)
+			continue
+		}
+		ev := e.events("limit=1&action=app.event.")[0]
+		actor, data := ev["actor"].(map[string]any), ev["data"].(map[string]any)
+		if c.confirmed {
+			if actor["kind"] != "user" || actor["id"] != c.who || actor["email"] != c.email || data["for"] != c.who || data["unconfirmed_for"] != nil {
+				t.Errorf("%s: actor %v, data %v", c.name, actor, data)
+			}
+		} else if actor["kind"] != "app" || actor["id"] != app || data["for"] != nil || data["unconfirmed_for"] != c.who {
+			t.Errorf("%s: actor %v, data %v", c.name, actor, data)
+		}
+	}
+	// an agent that is the organisation's stays the actor, for nobody
+	if code, out := e.record(map[string]any{"id": "bot", "name": "a", "agent": e.agent, "for": stranger.user}); code != http.StatusOK {
+		t.Fatalf("an agent for a stranger: %d %v", code, out)
+	}
+	ev := e.events("limit=1&action=app.event.")[0]
+	if actor := ev["actor"].(map[string]any); actor["id"] != e.agent || actor["on_behalf_of"] != nil ||
+		ev["data"].(map[string]any)["unconfirmed_for"] != stranger.user.String() {
+		t.Errorf("an agent for a stranger: %v", ev)
 	}
 	e.verify()
 }

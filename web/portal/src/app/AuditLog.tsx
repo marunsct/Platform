@@ -9,7 +9,7 @@ import { ChevronRight, ScrollText } from "lucide-react";
 import { ApiError } from "../lib/api";
 import type { AuditEvent, AuditFilter, AuditNames, AuditPage, AuditVerification } from "../lib/types";
 import { Badge, Button, cx, Details, EmptyState, FilterBar, InfiniteList, Table, Td, Th, THead, useToast, type FilterField } from "../ui";
-import { INSTALLATION_GROUPS, mergeNames, sentence, TENANT_GROUPS, type ActionGroup } from "./auditSentences";
+import { INSTALLATION_GROUPS, mergeNames, reported, sentence, TENANT_GROUPS, type ActionGroup } from "./auditSentences";
 import { auditQuery } from "./queries";
 import { ErrorState, Forbidden, LoadingRows, errorText } from "./states";
 
@@ -98,6 +98,7 @@ interface RowProps {
 
 function EventRow({ event: e, names, open, toggle, measure, index }: RowProps) {
   const details = `audit-event-${e.id}`;
+  const by = reported(e, names);
   return (
     <tr ref={measure} data-index={index} role="row" onClick={toggle} className="cursor-pointer border-b border-border last:border-b-0 hover:bg-bg-subtle">
       <Td role="cell" data-label="When" className="whitespace-nowrap text-fg-muted">
@@ -105,7 +106,14 @@ function EventRow({ event: e, names, open, toggle, measure, index }: RowProps) {
       </Td>
       <Td role="cell" data-label="Actor">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-all">
-          {actorLabel(e)}
+          {by ? (
+            <span className="wrap-anywhere">
+              {by.actor}
+              {e.actor.kind !== "app" ? <span className="text-fg-muted">, reported by {by.app}</span> : null}
+            </span>
+          ) : (
+            actorLabel(e)
+          )}
           {e.actor.kind !== "user" ? <Badge>{e.actor.kind}</Badge> : null}
           {e.actor.via?.kind === "assistant" ? <Badge>via assistant</Badge> : null}
         </div>

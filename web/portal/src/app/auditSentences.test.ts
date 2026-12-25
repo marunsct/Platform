@@ -77,6 +77,7 @@ describe("a sentence for an audit event", () => {
       expect(say("app.event.notes.workflow.exported", { actor, data })).toBe(want);
     }
     expect(say("app.event.other.page_published", { actor: app })).toBe("other: page published.");
+    expect(say("app.event.notes.page_published", { actor: app, data: { unconfirmed_for: BEN, outcome: "refused" } })).toBe("Notes: page published (refused, person not confirmed).");
   });
 
   it("does not take an app's event for one of Matura's own, whatever the app is called", () => {
