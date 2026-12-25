@@ -525,7 +525,10 @@ class Web:
         try:
             verifier = await self.realm.verifier()
             sid = await asyncio.to_thread(rules.logout_sid, verifier, token, self.sessions.now())
-        except (InvalidToken, KeysUnavailable, Unavailable) as exc:
+        except (KeysUnavailable, Unavailable) as exc:
+            log.warning("matura: a back-channel logout could not be checked: %s", exc)
+            return await self.refuse("unavailable", False)
+        except InvalidToken as exc:
             log.warning("matura: a back-channel logout was refused: %s", exc)
             response = await self.refuse("invalid_token", False)
             response.status_code = 400

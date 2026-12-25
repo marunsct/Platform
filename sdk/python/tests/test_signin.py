@@ -705,6 +705,16 @@ async def test_backchannel_logout(stored):
     assert (await other.data("/auth/me")).status_code == 200
 
 
+async def test_a_backchannel_logout_that_cannot_be_checked_may_be_sent_again(realm):
+    s = Setup(realm, store=MemoryStore())
+    token = realm.keys.token(typ="Logout", sid="kc-1", events={"http://schemas.openid.net/event/backchannel-logout": {}})
+    for down in ("openid-configuration", "certs"):
+        realm.down = {down}
+        answer = await s.browser().send("POST", "/auth/backchannel-logout", data={"logout_token": token})
+        refused(answer, 503, "unavailable")
+        assert answer.headers["retry-after"] == "5"
+
+
 async def test_backchannel_logout_during_a_refresh_wins(stored):
     stored.realm.life, stored.realm.delay = 20, 0.2
     b = await stored.signed_in()

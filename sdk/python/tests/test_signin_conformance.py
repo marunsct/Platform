@@ -22,9 +22,11 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.skipif(not PROGRAM.exists(), reason="bin/matura-conformance is not built")
+@pytest.mark.skipif(not PROGRAM.exists() and os.environ.get("CI") != "true",
+                    reason="bin/matura-conformance is not built")
 @pytest.mark.parametrize("store", [False, True], ids=["cookie", "store"])
 def test_the_twenty_checks(store, tmp_path):
+    assert PROGRAM.exists(), "CI must build bin/matura-conformance before this test"
     port = free_port()
     with open(tmp_path / "said", "w+") as said:
         checker = subprocess.Popen(

@@ -177,7 +177,11 @@ func appOrigin(raw string) (*url.URL, error) {
 	default:
 		return nil, errors.New("the app's address must be https, or http on localhost")
 	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+	host := u.Host
+	if defaults := map[string]string{"https": "443", "http": "80"}; u.Port() == defaults[u.Scheme] {
+		host = strings.TrimSuffix(host, ":"+u.Port()) // as browsers write it in Origin
+	}
+	return &url.URL{Scheme: u.Scheme, Host: host}, nil
 }
 
 func isLocalhost(host string) bool {

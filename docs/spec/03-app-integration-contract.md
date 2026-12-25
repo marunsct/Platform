@@ -846,13 +846,13 @@ holds a cookie it cannot read. Numbers, names and codes here are normative (`mat
 | `internal_issuer` | `MATURA_ISSUER_INTERNAL` | optional: where the backend reaches that realm |
 | `client_id` | `MATURA_CLIENT_ID`, else `MATURA_AUDIENCE` | the app's client |
 | `client_secret` | `MATURA_CLIENT_SECRET` | empty for a public client |
-| `app_url` | `MATURA_APP_URL` | the app's own origin, as the browser sees it |
+| `app_url` | `MATURA_APP_URL` | the app's own origin, as the browser sees it; `:443` on https and `:80` on http are dropped, as browsers do in `Origin` |
 | `session_secret` | `MATURA_SESSION_SECRET` | base64 or base64url of 32 bytes or more; several separated by commas: the first seals, all open |
 | `matura_url` | `MATURA_URL` | optional: where the backend reaches maturad, for the list of organisations |
 | `portal_url` | `MATURA_PORTAL_URL` | the portal's address for the browser; default `<matura_url>/portal/`. Set it when `matura_url` is an internal address |
 | `prefix`, `after_sign_in`, `after_sign_out` | | `/auth`, `/`, `/` |
 | `sign_out` | | `everywhere` (default) or `app` (§13.6) |
-| `store`, `error_page` | | optional: a session store (§13.3); a function from error code to a response |
+| `store`, `error_page` | | optional: a session store (§13.3); a function from error code to a response, whose status 200 becomes the code's |
 | `revocations`, `role_permissions` | | optional: handed to the SDK's verifier (§2.2, `perms_ref`) |
 
 The kit refuses to start without `issuer`, `client_id`, `app_url` or `session_secret`, with a secret that is shorter or not
@@ -875,10 +875,10 @@ In the manifest: `auth.redirect_uris` has `<app_url>/auth/callback`, `auth.post_
 | `GET /sign-in` | Starts an authorisation request (§13.5). Query: `return_to`, `organisation` (→ `matura_tenant`), `step_up=1` (→ `acr_values=2`) |
 | `GET /callback` | Finishes it: starts the session, 303 to `return_to` |
 | `POST /sign-out` | §13.6 |
-| `POST /switch` | Fields `organisation`, `return_to`. A value with `@`: 303 to `/sign-in` with it. Otherwise a refresh with `matura_tenant` (§13.4), then 303 to `return_to` |
+| `POST /switch` | Fields `organisation`, `return_to`, as `application/x-www-form-urlencoded` only. A value with `@`: 303 to `/sign-in` with it. Otherwise a refresh with `matura_tenant` (§13.4), then 303 to `return_to` |
 | `GET /me` | `{"user": {"id", "email", "name"}, "organisation": {"id", "slug"}, "organisation_roles": […], "roles": […], "permissions": […], "step_up": bool, "portal_url": …}`, never a token. `portal_url` is null when not known. A token with `perms_ref` gives `"permissions_ref": true` in place of `permissions`. With `permission=<name>`, up to 20 times, also `"allowed": {"<name>": bool}`; more: 400 `too_many_permissions` |
 | `GET /organisations` | `{"organisations": [{"id", "slug", "name", "selectable", "reason", "requires_mfa", "current"}]}` from `GET /v1/me/tenants`; 404 without `matura_url` |
-| `POST /backchannel-logout` | With a store: verifies `logout_token` (§2, `sid`; without one it is refused) and deletes the sessions of that `sid`: 200, or 400. Without a store: 404. The cross-site rule does not apply: Keycloak calls it |
+| `POST /backchannel-logout` | With a store: verifies `logout_token` (§2, `sid`; without one it is refused) and deletes the sessions of that `sid`: 200; a refused token 400 `invalid_token`; keys not available 503 `unavailable` with `Retry-After: 5`. Without a store: 404. The cross-site rule does not apply: Keycloak calls it |
 
 `organisation` matches `[a-z0-9-]{1,63}` (an address name or id), or is `@choose` or `@last`; anything else is answered as
 `not_a_member`. `return_to` is accepted when it is a path of this app: 1 to 2,000 characters, all printable ASCII without
@@ -951,9 +951,10 @@ once, so one session is never refreshed twice at a time:
 
 - in a process a lock per session `id` covers refresh, switch and sign-out. Without a store, each result is kept for 15
   seconds under the SHA-256 of the refresh token it used (at most 1,000), and a request with the old cookie gets the new
-  session from there; after a sign-out it finds "signed out". If that session is for another organisation than the
-  request's cookie, the outcome is `spent`: nothing runs in an organisation its sender did not see;
-- with a store, `lock(id)`, then read the record again before refreshing;
+  session from there, following the kept results to the newest; after a sign-out it finds "signed out". If that session is
+  for another organisation than the request's cookie, the outcome is `spent`: nothing runs in an organisation its sender did not see;
+- with a store, `lock(id)`, then read the record again before refreshing, and before writing: one deleted meanwhile (a
+  back-channel logout) stays deleted, and the request is signed out;
 - several processes without a store need sticky sessions.
 
 | Outcome (`token_errors` in the vectors) | Refresh | `/switch` |
@@ -963,7 +964,7 @@ once, so one session is never refreshed twice at a time:
 | `session_expired` | signed out; a navigation goes to `/sign-in?organisation=<tid>&return_to=…` | the same, `<asked>` |
 | `mfa_required` | as step 6 | as step 6, with `organisation=<asked>` |
 | `not_a_member`, `app_not_enabled`, `tenant_suspended`, `tenant_pending_deletion`, `access_denied` | that error; the session stays | that error; the session stays in the old organisation |
-| `unavailable` | the old access token serves while it has not expired; else 503 with `Retry-After: 5`; the session stays | 503; the session stays |
+| `unavailable` | the old access token serves while it has not expired and the verifier accepts it; else 503 with `Retry-After: 5`; the session stays | 503; the session stays |
 
 ### 13.5 Starting and finishing a sign-in
 
@@ -987,6 +988,7 @@ once, so one session is never refreshed twice at a time:
 person's Keycloak session, then clear the cookies and go to `after_sign_out`. If that is not answered 2xx, clear them and
 send the browser to the same address with `client_id` and `post_logout_redirect_uri=<app_url><after_sign_out>`. `app`:
 `POST` the refresh token to `revocation_endpoint` and clear the cookies; the portal and other apps stay signed in. Without
-a session: clear and go to `after_sign_out`. A sign-out never refreshes; it ends the newest session known for the cookie.
+a session: clear and go to `after_sign_out`. A sign-out never refreshes; it ends the newest session known for the cookie;
+when that one's refresh token is known to be `spent`, `everywhere` sends the browser as above.
 
 Never logged: tokens, codes, states, cookies. A session shown as text names the person and organisation only.

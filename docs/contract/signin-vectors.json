@@ -762,6 +762,16 @@
    }
   },
   {
+   "value": "https://notes.example.com:443",
+   "origin": "https://notes.example.com",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
    "value": "https://localhost:8000",
    "origin": "https://localhost:8000",
    "secure": true,
@@ -783,6 +793,16 @@
   },
   {
    "value": "http://localhost",
+   "origin": "http://localhost",
+   "secure": false,
+   "cookies": {
+    "session": "matura_80",
+    "signin": "matura_signin_80",
+    "retry": "matura_retry_80"
+   }
+  },
+  {
+   "value": "http://localhost:80",
    "origin": "http://localhost",
    "secure": false,
    "cookies": {
