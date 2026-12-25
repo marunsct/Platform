@@ -894,7 +894,9 @@ token the page sends it.
 - Public APIs of your app accept Matura tokens (users or service accounts) and Matura's [API keys](api-keys.md); don't
   issue your own. Owners and admins create service accounts in the portal (**Agents**).
 - AI agents acting for a user get their own identity and scoped, revocable tokens (TS15); design tool calls so the
-  agent's token, not the user's, reaches your API.
+  agent's token, not the user's, reaches your API. `"auth": {"delegation": "organisation_agents"}` in the manifest lets
+  the organisation's agents exchange a person's token for one of their own; `aud` is then an array
+  ([agents guide §3](agents.md#3-acting-for-a-person-delegation-rfc-8693)).
 
 ## 11. Testing your app
 

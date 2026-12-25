@@ -3406,8 +3406,12 @@ The mapper sends maturad the client id and, on an agent's client, the audience t
 
 Refusals: `agent_inactive`, `agent_expired`, `unknown_audience`, `audience_required`, `not_delegable` (an agent
 acting for another agent), plus the tenant refusals of §6. Standard token exchange needs the requesting agent to be
-in the subject token's audience: either the person's token was issued to the agent's client itself, or the app's
-client adds the agent as an audience (an `oidc-audience-mapper`). An agent with consent `required` also needs the
+in the subject token's audience: the person's token was issued to the agent's client itself, the app's client adds
+the agent as an audience (an `oidc-audience-mapper`), or the app's manifest sets `auth.delegation` to
+`organisation_agents`. Then `token-context` answers a person's token with `aud_also`: the client ids of the
+organisation's agents (kind `agent`, active, not expired, an active member) with a role in the app, the 20 oldest;
+`aud_left_out` says that there are more, which maturad logs once an hour. The mapper adds only names of the form
+`agent-` and 12 hexadecimal digits. Agents' own tokens and delegated tokens name no further agent. An agent with consent `required` also needs the
 person's consent (§20.5).
 
 ### 20.3 maturad's own API and audit

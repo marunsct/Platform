@@ -1055,6 +1055,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
 - **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
   app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
+- **Delegation from the manifest**: with `"auth": {"delegation": "organisation_agents"}` an organisation's AI agents that
+  hold a role in the app can exchange a person's token for the app for one in that person's name, with no audience mapper
+  made in Keycloak. The `aud` of such an app's tokens is an array when agents are named, 20 at most; for every other app
+  nothing changes. Needs this release's Keycloak image; mappers made by hand keep working
+  ([guide](docs/guide/agents.md#3-acting-for-a-person-delegation-rfc-8693)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
   and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from

@@ -290,6 +290,9 @@ type ManifestAuth struct {
 	// BackchannelLogoutURI is where Keycloak POSTs a logout token when a person's session ends (OIDC Back-Channel
 	// Logout 1.0); it is set on the app's client (P5).
 	BackchannelLogoutURI string `json:"backchannel_logout_uri,omitempty"`
+	// Delegation, when DelegationOrganisationAgents, lets the organisation's agents exchange a person's token for this
+	// app for one in that person's name, with no audience mapper made in Keycloak (delegation.go).
+	Delegation string `json:"delegation,omitempty"`
 }
 
 type PermissionDef struct {
@@ -542,6 +545,9 @@ func (m *Manifest) Normalize() error {
 		return err
 	}
 	if err := m.normalizeAuthExtras(); err != nil {
+		return err
+	}
+	if err := m.normalizeDelegation(); err != nil {
 		return err
 	}
 	return m.normalizeData()

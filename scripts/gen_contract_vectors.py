@@ -104,6 +104,11 @@ def tokens() -> tuple[dict, list[dict], dict]:
          "token": sign({**base, "perms": many, "permissions": many}),
          "principal": {**principal, "permissions": many, "has": {"note.read": True, "note.write": False,
                                                                  "note.delete": False}}},
+        # auth.delegation: a person's token also names the agents that may exchange it
+        {"name": "aud is an array (auth.delegation)", "valid": True,
+         "token": sign({**base, "aud": [AUDIENCE, "agent-3f9c2a1b7d4e"]}), "principal": principal},
+        {"name": "aud is an array without the app", "valid": False,
+         "token": sign({**base, "aud": ["billing", "agent-3f9c2a1b7d4e"], "azp": "billing"})},
         {"name": "no typ claim (an issuer that does not set one)", "token": sign(without(base, "typ")), "valid": True,
          "principal": principal},
         {"name": "at+jwt header type (RFC 9068)", "token": sign(base, typ="at+jwt"), "valid": True,

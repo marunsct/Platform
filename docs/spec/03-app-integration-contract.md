@@ -42,7 +42,7 @@ Issued by Keycloak with the Matura mapper (TS5). JWT, ES256 or RS256, 5-minute l
 |---|---|---|
 | `typ` | string | `Bearer`: this is an access token (§2.1) |
 | `iss` | string | `https://<matura-host>/realms/matura` |
-| `aud` | string | the app's client id, e.g. `devflow` |
+| `aud` | string, or string[] | the app's client id, e.g. `devflow`. An array that contains it when the manifest sets `auth.delegation`: the agents that may exchange the token are named beside it ([agents guide §3](../guide/agents.md#3-acting-for-a-person-delegation-rfc-8693)). Check that your client id is in it |
 | `sub` | uuid | Matura user id (same as the Keycloak user id) |
 | `email`, `email_verified`, `name`, `locale` | | profile basics |
 | `tid` | uuid | tenant the token is for (absent only before the user has any tenant) |
