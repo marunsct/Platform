@@ -1,0 +1,45 @@
+# What the real Keycloak does for outside MCP clients (scripts/ci/mcp-probe.sh). It checks nothing of Matura's and no
+# release waits for it: its answers, in the run's summary, are what Matura's support for such clients is built on, and
+# a new Keycloak version may change them.
+name: mcp-probe
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - keycloak/**
+      - scripts/ci/mcp-probe.sh
+      - scripts/ci/mcp_probe.py
+      - scripts/ci/mcp_client.py
+      - .github/workflows/mcp-probe.yml
+  push:
+    branches: [fix/d1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            keycloak/extensions/pom.xml
+            keycloak/Dockerfile
+            scripts/ci/keycloak-maven-repo.sh
+      - run: scripts/ci/keycloak-maven-repo.sh
+      - name: Build the Keycloak image
+        run: docker build -f keycloak/Dockerfile -t matura-keycloak:ci .
+      - name: Ask Keycloak
+        run: scripts/ci/mcp-probe.sh matura-keycloak:ci
