@@ -1,0 +1,30 @@
+{
+  "name": "notes-nextjs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Matura's sample app Notes on Next.js",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.9"
+  },
+  "scripts": {
+    "dev": "next dev -p 6013",
+    "build": "next build",
+    "start": "next start -p 6013",
+    "test": "node --test test/app.test.js"
+  },
+  "dependencies": {
+    "@matura/react": "file:../../sdk/react",
+    "@matura/sdk": "file:../../sdk/typescript",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.1.2"
+  }
+}

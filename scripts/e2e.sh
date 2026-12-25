@@ -6,14 +6,16 @@
 #   scripts/e2e.sh scripts               only the onboarding, identity and Python SDK scripts
 #   scripts/e2e.sh jobs                only the sample FastAPI and Celery app on the Valkey profile
 #   scripts/e2e.sh quickstart            only the quick start (make quickstart), as a stack of its own; not in "everything"
+#   scripts/e2e.sh examples [playwright arguments…]   only the apps of examples/, as a stack of its own; not in "everything"
 #   scripts/e2e.sh conformance           only matura-conformance against the Python SDK sample app (no stack)
 # Needs Docker with Compose, Node 24, uv, curl; Linux (the conformance checker built in Docker runs on this machine).
 #
 #   E2E_PORT_BASE   first of the ports used, default 27000: maturad +1, Keycloak +2, Mailpit +3, OpenFGA +4, the mock
 #                   identity providers +5 (OpenID Connect) and +6 (SAML), the sample app +7 (browser tests) and +8
 #                   (conformance), the conformance issuer +9, the sample FastAPI and Celery app +10, conformance's Valkey
-#                   +11 and the address the checker gives its sample as that instance +12
-#   E2E_PROJECT     Compose project name, default matura-e2e (quickstart: matura-e2e-quickstart). Its containers and VOLUMES are removed before and after.
+#                   +11 and the address the checker gives its sample as that instance +12, the apps of examples/ +20
+#                   (FastAPI), +21 (Go), +22 (MCP), +23 (Next.js) and +24 (Express)
+#   E2E_PROJECT     Compose project name, default matura-e2e (quickstart and examples: matura-e2e-<mode>). Its containers and VOLUMES are removed before and after.
 #   E2E_KEEP=1      leave the stack running afterwards (and reuse its data on the next run)
 #   E2E_INSTALL_DEPS=1  also install the browser's system packages (CI; needs root)
 set -euo pipefail
@@ -22,11 +24,12 @@ cd "$root"
 
 what=${1:-all}
 [ $# -eq 0 ] || shift
-case $what in all | portal | scripts | jobs | conformance | quickstart) ;; *)
-  echo "usage: $0 [all|portal|scripts|jobs|conformance|quickstart]" >&2; exit 2 ;; esac
+case $what in all | portal | scripts | jobs | conformance | quickstart | examples) ;; *)
+  echo "usage: $0 [all|portal|scripts|jobs|conformance|quickstart|examples]" >&2; exit 2 ;; esac
 
 overlay=e2e/compose.yaml project=${E2E_PROJECT:-matura-e2e}
 [ "$what" != quickstart ] || overlay=deploy/compose/quickstart.yaml project=${E2E_PROJECT:-matura-e2e-quickstart}
+[ "$what" != examples ] || overlay=e2e/examples.yaml project=${E2E_PROJECT:-matura-e2e-examples}
 [ "$project" != matura ] || { echo "E2E_PROJECT=matura is the development stack; this script deletes its volumes" >&2; exit 2; }
 [ "$project" != matura-quickstart ] || { echo "E2E_PROJECT=matura-quickstart is make quickstart's; this script deletes its volumes" >&2; exit 2; }
 base=${E2E_PORT_BASE:-27000}
@@ -48,7 +51,7 @@ export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$root/e2e/.browsers}
 compose() { docker compose -p "$project" -f deploy/compose/compose.yaml -f "$overlay" "$@"; }
 # the services of the Compose profiles: Valkey and the sample app that uses it
 profiles=(--profile valkey --profile jobs)
-[ "$what" != quickstart ] || profiles=(--profile valkey)
+case $what in quickstart | examples) profiles=(--profile valkey) ;; esac
 remove_stack() { compose "${profiles[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
 step() { printf '\n== %s\n' "$*"; }
 # wait_for <url>: up to three minutes
@@ -94,6 +97,13 @@ cleanup() {
   fi
   if [ -n "$stack" ]; then
     if [ $status -ne 0 ]; then
+      if [ "$what" = examples ]; then
+        for service in example-fastapi example-go example-mcp example-nextjs example-express; do
+          printf '\n--- the end of the log of %s\n' "$service"
+          compose logs --no-color --no-log-prefix --tail 60 "$service" 2>&1 || true
+        done
+        compose ps -a || true
+      fi
       mkdir -p e2e/test-results
       compose "${profiles[@]}" logs --no-color >e2e/test-results/compose.log 2>&1 || true
       echo "the stack's logs are in e2e/test-results/compose.log; the last warnings and errors in them:" >&2
@@ -121,6 +131,7 @@ start_stack() {
   local setup
   setup=$(compose ps -a -q keycloak-dev-setup)
   [ -n "$setup" ] && [ "$(docker wait "$setup")" = 0 ] || { compose logs keycloak-dev-setup >&2; return 1; }
+  [ "$what" != examples ] || return 0 # its overlay has no other identity providers
   wait_for "$MATURA_E2E_MOCKIDP/.well-known/openid-configuration"
   wait_for "$MATURA_E2E_SAMLIDP/saml/metadata"
 }
@@ -129,6 +140,12 @@ if [ "$what" != conformance ]; then
   if [ "$what" != jobs ]; then
     step "browser"
     (cd e2e && npm ci --no-audit --no-fund && npx playwright install ${E2E_INSTALL_DEPS:+--with-deps} chromium)
+  fi
+  if [ "$what" = examples ]; then
+    export MATURA_E2E_FASTAPI_PORT=$((base + 20)) MATURA_E2E_GO_PORT=$((base + 21)) MATURA_E2E_MCP_PORT=$((base + 22))
+    export MATURA_E2E_NEXTJS_PORT=$((base + 23)) MATURA_E2E_EXPRESS_PORT=$((base + 24))
+    MATURA_E2E_SESSION_SECRET=$(head -c 32 /dev/urandom | base64)
+    export MATURA_E2E_SESSION_SECRET
   fi
   step "stack ($project, maturad on $MATURA_E2E_MATURAD)"
   [ -n "${E2E_KEEP:-}" ] || remove_stack
@@ -156,6 +173,26 @@ if [ "$what" = quickstart ]; then
   compose logs --no-color maturad | grep 'not seeding: this installation already has people'
   wait_for "$MATURA_E2E_MATURAD/healthz/ready"
   quickstart_tests --grep operator
+fi
+
+if [ "$what" = examples ]; then
+  # each app's own manifest, with the port it has here
+  mkdir -p e2e/.cache/examples
+  for app in fastapi:6010 go:6011 mcp:6012 nextjs:6013 express:6014; do
+    port=MATURA_E2E_$(tr '[:lower:]' '[:upper:]' <<<"${app%:*}")_PORT
+    sed "s|http://localhost:${app#*:}/|http://localhost:${!port}/|g" "examples/${app%:*}/matura.yaml" \
+      >"e2e/.cache/examples/${app%:*}.yaml"
+    wait_for "http://localhost:${!port}/healthz"
+  done
+  tool matura
+  step "every example signs in"
+  (cd e2e && MATURA_E2E_EXAMPLES=1 MATURA_E2E_CLI=$root/e2e/.cache/matura \
+    MATURA_E2E_AGENT="docker exec -i -e AGENT_CLIENT_ID -e AGENT_CLIENT_SECRET $project-example-mcp-1 python agent.py" \
+    npx playwright test "$@") || {
+    code=$?
+    find e2e/test-results -name error-context.md -exec sh -c 'echo "--- $1"; head -c 6000 "$1"' _ {} \; || true
+    exit "$code"
+  }
 fi
 
 if [ "$what" = all ] || [ "$what" = portal ]; then

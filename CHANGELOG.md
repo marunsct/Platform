@@ -1045,6 +1045,30 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from
   `compose.yaml`. The setting behind it, `MATURA_DEV_SEED`, works in development on localhost and on an empty
   installation only.
+- **[docs/integrate](docs/integrate/README.md)**: one file each for FastAPI, Next.js, Express and Go, to copy into an app or
+  give to a coding agent: manifest, settings, code, and the command that proves sign-in works.
+- **`matura-conformance signin`** proves an app's sign-in from the outside, with twenty checks and a fix for each that fails
+  ([guide](docs/guide/conformance.md#the-sign-in-kit)). The behaviour it checks is written down in
+  [contract §13](docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), with test vectors for any language in
+  `docs/contract/signin-vectors.json`.
+- **Examples to run and copy from**: Notes for FastAPI, now on the sign-in kit, and for Go, and an MCP server with an agent
+  that calls it ([examples](examples/README.md)).
+- **Python SDK: `matura.signin`** signs people in to a FastAPI app: `signin.install(app)` adds the routes, `signin.require()`
+  gives a route its session, with a permission, a second factor or a bearer token ([README](sdk/python/README.md#sign-people-in)).
+- **Examples for Next.js and Express**: Notes on the TypeScript sign-in kit; the Next.js one also uses the React components
+  ([Next.js](examples/nextjs/README.md), [Express](examples/express/README.md)).
+- **`@matura/sdk/signin`** signs people in to an Express, Next.js or other TypeScript app: it mounts the routes of contract
+  §13, protects your own, and keeps the tokens out of the browser ([README](sdk/typescript/README.md)).
+- **Go SDK: sign-in for net/http.** The package `…/sdk/go/maturasignin` mounts sign-in, sign-out and switching organisation,
+  and protects your routes; no token reaches the browser ([README](sdk/go/README.md#sign-people-in-nethttp)).
+  `Verifier.VerifyLogoutToken` checks back-channel logout tokens.
+- **`@matura/react`**: React hooks and components for an app that uses one of the sign-in kits: who is signed in, what they
+  may do, switching organisation, a user menu and signing out ([README](sdk/react/README.md)).
+- **The sign-in kits' page for a refusal** is one a person can use, the same in all three SDKs: a heading, what happened,
+  the links that may help and one back to the app, on a phone and in dark mode too. `error_page` still replaces it.
+  `matura.signin` exports `Refused`, for a page of your own when Matura does not answer.
+- **`MATURA_APP_SECRET`** names the app's own secret, for its calls to Matura; `MATURA_CLIENT_SECRET` stays the sign-in
+  client's. `matura-migrate` and `matura data agent` read the new name first, then the earlier one.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
@@ -1056,7 +1080,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   changes them later. The credentials, also after **Rotate**, come with the request that gets a token, ready to copy.
 - **An agent's token request may name the app by its slug** (`matura_app=notes`) when the agent has a role in it. Client
   ids and resources go first, so a name that worked means what it meant ([guide](docs/guide/agents.md#2-the-agents-own-token)).
-- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
+- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
   ([backups](docs/guide/backup.md#reconcile-after-a-restore)); `keycloak.updateStrategy`; pull policies for Keycloak and
@@ -1073,6 +1097,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. Only its owner can read the file that keeps it.
 - **`matura app init`** writes a first manifest and the schema by which an editor checks it; **`matura app schema`** prints
   that schema, `docs/contract/manifest.schema.json` ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).
+  The manifest names the app's start page as an address that sign-out may return to (`auth.post_logout_redirect_uris`).
 - **`matura token create`, `list` and `revoke`** for operator tokens: a new token goes to a file, never to the output.
 - **`matura doctor [--json]`** checks the address, the clocks, the sign-in, the operator role, the second factor and the
   versions, with a fix for each problem. `GET /admin/v1/stats` has a new field `version`.

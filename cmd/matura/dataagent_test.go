@@ -490,6 +490,7 @@ func TestAgentNeedsItsSettings(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("MATURA_APP", "")
+			t.Setenv("MATURA_APP_SECRET", "")
 			t.Setenv("MATURA_CLIENT_SECRET", c.secret)
 			t.Setenv("W8_NO_URL", "")
 			t.Setenv("DATABASE_URL", "postgres://x@127.0.0.1:1/x")
@@ -498,6 +499,18 @@ func TestAgentNeedsItsSettings(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, errb.String())
 			}
 		})
+	}
+}
+
+func TestAgentReadsTheAppsOwnSecret(t *testing.T) {
+	for _, c := range []struct{ own, client, want string }{
+		{"own", "the sign-in client's", "own"}, {"", "older name", "older name"}, {"own", "", "own"}, {"", "", ""},
+	} {
+		t.Setenv("MATURA_APP_SECRET", c.own)
+		t.Setenv("MATURA_CLIENT_SECRET", c.client)
+		if got := appSecret(); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
 	}
 }
 

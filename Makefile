@@ -109,6 +109,9 @@ vulncheck:
 audit:
 	cd web/portal && npm audit
 	cd sdk/typescript && npm audit
+	cd sdk/react && npm audit
+	cd examples/express && npm audit
+	cd examples/nextjs && npm audit
 
 actionlint:
 	docker run --rm -v "$(CURDIR)":/repo:ro -w /repo $(ACTIONLINT) -color

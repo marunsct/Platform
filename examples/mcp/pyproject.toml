@@ -1,0 +1,23 @@
+[project]
+name = "notes-mcp"
+version = "0"
+description = "Sample: an MCP server protected by Matura, and an agent that calls it"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.121",
+  "matura",
+  "mcp==2.4.1", # MIT; the reference library of the Model Context Protocol
+  "uvicorn>=0.30",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources] # the SDK of this checkout, until it is published
+matura = { path = "../../sdk/python" }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

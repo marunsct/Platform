@@ -6,5 +6,6 @@
 //
 // It has Verifier and Principal (level 1), WebhookHandler and Client (level 2) and the placement calls on Client
 // (level 3). Package maturapg keeps the matura_* contract tables current in PostgreSQL and scopes transactions to a
-// tenant, with pgx. Package maturatest mints tokens and signed events for tests.
+// tenant, with pgx. Package maturasignin signs people in to a web app. Package maturatest mints tokens and signed events
+// for tests.
 package matura

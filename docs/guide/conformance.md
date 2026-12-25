@@ -114,7 +114,7 @@ never tenant A or B and never an id you name), creates a record in it through ea
 not make. Run it against a development database all the same.
 
 - The kit plays Matura for `:deleted` too: start the app with the `MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID` and
-  `MATURA_CLIENT_SECRET` the kit prints, and it answers `POST /v1/apps/<app>/placements/<tid>:deleted`. It never
+  `MATURA_APP_SECRET` the kit prints, and it answers `POST /v1/apps/<app>/placements/<tid>:deleted`. It never
   talks to a real Matura. A `report` with a count other than zero fails the check; the kit has no database login, so
   the count Matura makes with a check login is not repeated here.
 - **Not checkable is not a pass.** A line is reported as `SKIP` with the reason when the manifest has no
@@ -171,7 +171,7 @@ docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:9-alpine valkey-server --re
 Use a throw-away server: the checker makes a user `conformance.<slug>` on it (and removes it), limited as Matura's
 shared user of your `valkey` services is, and your app writes there. The checker then also answers as Matura: start your
 app **and its worker** with the further variables it prints (`MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID`,
-`MATURA_CLIENT_SECRET`). It answers the bindings calls of the manifest's `valkey` services only (credentials, bindings,
+`MATURA_APP_SECRET`). It answers the bindings calls of the manifest's `valkey` services only (credentials, bindings,
 the snapshot's list of tenants), always in the `shared` mode, and gives its own address (`--valkey-listen`, default
 `127.0.0.1:8098`, plain TCP) as the instance, forwarding to the server and recording every command. It does not answer
 placement or Postgres calls: an app whose tasks open a database session through Matura has to use a database of its own
@@ -293,3 +293,46 @@ With
 `--json` the report is `{"app", "issuer", "audience", "ok", "passed", "failed", "skipped", "checks": [{"id",
 "group", "title", "status", "reason"}]}`, with `"wanted": true` on a skipped check the manifest asks for; check ids such as `auth/notes/expired` or `isolation/notes/list-other` are
 stable, so CI can assert on them.
+
+## The sign-in kit
+
+`matura-conformance signin` proves that an app signs people in as
+[contract §13](../spec/03-app-integration-contract.md#13-the-sign-in-kit) says, whatever language it is written in. It
+plays the realm and maturad, and drives the app over HTTP as a browser would, with no browser and no manifest:
+
+```sh
+matura-conformance signin --app http://localhost:8000 --page /notes --forbidden /admin --step-up /admin --api /api/notes
+```
+
+It prints the settings to start the app with (`MATURA_ISSUER`, `MATURA_CLIENT_ID`, `MATURA_CLIENT_SECRET`,
+`MATURA_APP_URL`, two test secrets in `MATURA_SESSION_SECRET`, `MATURA_URL`), waits for the app, and prints a line per
+check: `ok`, `FAILED` with what it saw and the fix, or `-` for one that was not tested. The last line is
+`20 of 20 checks passed`. The test person has every permission, except in S18, where they have none.
+
+| Flag | Default | |
+|---|---|---|
+| `--app` | required | the app's own origin; the kit's `app_url` |
+| `--client-id` | `app` | the client id to give the app |
+| `--prefix` | `/auth` | where the kit is mounted |
+| `--page` | `/notes` | a protected page that shows the signed-in address |
+| `--forbidden` | none | a page that needs a permission; without it S18 is not tested |
+| `--step-up` | none | a page that needs a second factor; without it S13 tries only `/auth/sign-in?step_up=1` |
+| `--api` | none | an address that takes a bearer token; without it S19 is not tested |
+| `--session-secrets` | generated | two secrets with a comma between, to start the app with the same ones each time |
+| `--issuer-addr`, `--wait`, `--json` | | as above |
+
+| Checks | About |
+|---|---|
+| S1, S5 | sign-in comes back to the page asked for, and never leads out of the app |
+| S2, S3, S16, S17, S20 | the session cookie: its attributes, no token in it or in `/me`, a changed one, an older secret, one too large |
+| S4, S6, S7 | refused callbacks: another state, another issuer, a token that is not for this app |
+| S8, S9, S10 | refreshing: for the session's organisation, once for two requests at a time, and after the session has ended |
+| S11, S12, S13 | switching the organisation, and the second factor |
+| S14, S15 | signing out, and requests from another site |
+| S18, S19 | permissions and bearer tokens |
+
+An app that keeps sessions in a store is not tested for S17 and S20, which look into the cookie. S9 needs one process, sticky
+sessions or a store. S14 expects the default, `sign_out` `everywhere`. The command does not test the kit's refusal to start
+with a bad setting, back-channel logout, or your own routes' cross-site rule; the
+vectors in `docs/contract/signin-vectors.json` cover the first two. Exit codes: 0 when no check failed, 1 when one did or
+the app did not answer, 2 for bad flags. Run it against a development instance: the secrets are test values.

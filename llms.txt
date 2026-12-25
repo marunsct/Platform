@@ -3,10 +3,24 @@
 > Open-source, self-hosted enterprise readiness for any app: sign-in, organisations, roles and permissions, audit,
 > data placement and readiness controls. An app joins over OIDC, signed webhooks and SQL, with or without an SDK.
 
-- [AGENTS.md](AGENTS.md): layout, tests, rules and how to integrate an app, for coding agents
-- [README.md](README.md): quick start and installation
+## Add Matura to an app
+
+Each file is complete: manifest, settings, code, and the command that proves sign-in works.
+
+- [Sign people in to a FastAPI app with Matura](docs/integrate/fastapi.md)
+- [Sign people in to a Next.js app with Matura](docs/integrate/nextjs.md)
+- [Sign people in to an Express app with Matura](docs/integrate/express.md)
+- [Sign people in to a Go app with Matura](docs/integrate/go.md)
+- [Other languages, what comes after sign-in, mistakes to avoid](docs/integrate/README.md)
+
+## Reference
+
 - [Integration contract](docs/spec/03-app-integration-contract.md): tokens, events, tables; it wins over the guides
 - [OpenAPI document](api/openapi.yaml): every route
+- [README.md](README.md): quick start and installation
+- [AGENTS.md](AGENTS.md): layout, tests and rules, for working on Matura itself
+
+`docs/plan`, `docs/review`, `docs/research` and `docs/handover` are history: they do not describe the product.
 
 ## Guides
 

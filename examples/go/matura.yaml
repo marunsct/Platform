@@ -1,0 +1,20 @@
+# The app's manifest: `matura app apply examples/go/matura.yaml` registers it (--dry-run first says what would change).
+slug: notes-go
+name: "Notes (Go)"
+auth:
+  redirect_uris: ["http://localhost:6011/auth/callback"]
+  post_logout_redirect_uris: ["http://localhost:6011/"]
+  public_client: true # the sign-in uses PKCE and no secret; a server-side app that can keep a secret: false
+permissions:
+  - name: note.read
+  - name: note.write
+roles:
+  - name: admin
+    permissions: [note.read, note.write]
+  - name: reader
+    permissions: [note.read]
+default_role: reader # offered for everyone when an organisation enables the app
+owner_role: admin # what an organisation's owners hold
+launch: # where the portal's tile sends people: a new sign-in, so the app opens in the organisation of the tile
+  url: http://localhost:6011/auth/sign-in?return_to=/notes
+  description: The sample app in Go

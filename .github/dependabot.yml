@@ -6,14 +6,14 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/", "/sdk/go"]
+    directories: ["/", "/sdk/go", "/examples/go"]
     schedule: { interval: weekly }
     groups:
       minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: npm
-    directories: ["/web/portal", "/sdk/typescript", "/e2e"]
+    directories: ["/web/portal", "/sdk/typescript", "/sdk/react", "/examples/express", "/examples/nextjs", "/e2e"]
     schedule: { interval: weekly }
     ignore: # types of a Node newer than the oldest one the SDK supports would let code through that it does not have
       - dependency-name: "@types/node"
@@ -23,7 +23,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: uv
-    directory: /sdk/python
+    directories: ["/sdk/python", "/examples/mcp"]
     schedule: { interval: weekly }
     groups:
       minor-and-patch:
@@ -37,7 +37,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: docker # the FROM lines
-    directories: ["/", "/keycloak"]
+    directories: ["/", "/keycloak", "/examples/express", "/examples/fastapi", "/examples/go", "/examples/mcp", "/examples/nextjs"]
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /deploy/compose

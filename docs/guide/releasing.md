@@ -91,6 +91,7 @@ sha256sum --check --ignore-missing checksums.txt
 | `provisioner` | `go test -race` of `internal/placement`, `internal/api` and `internal/store` on password-auth Postgres 16 and 18 (the versions tested for registered database servers) |
 | `valkey` | on Valkey 9, Valkey 8 and Redis 7: `scripts/test-valkey.sh`, then `go test -race -run Valkey ./internal/placement ./internal/api ./internal/conformance` |
 | `portal` | `npm run typecheck && npm test` in `web/portal`, then `make portal-dist-check` |
+| `sdk-react` | Types and tests of `sdk/react`, some against the TypeScript sign-in kit |
 | `sdk-typescript`, `sdk-python` | `npm test` in `sdk/typescript`, then `require()` and `import` of the built package on Node.js 20; `uv run pytest` in `sdk/python` on 3.11 and 3.14 |
 | `sdk-routing` | `scripts/e2e-routing.sh`: the SDKs' routing, cache helpers and (Python) Celery against a real `maturad`, Postgres and Valkey |
 | `sdk-packages` | `make sdk-check` |

@@ -26,12 +26,25 @@
         "types": "./dist/cjs/portal.d.ts",
         "default": "./dist/cjs/portal.js"
       }
+    },
+    "./signin": {
+      "import": {
+        "types": "./dist/signin/index.d.ts",
+        "default": "./dist/signin/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/signin/index.d.ts",
+        "default": "./dist/cjs/signin/index.js"
+      }
     }
   },
   "typesVersions": {
     "*": {
       "portal": [
         "./dist/cjs/portal.d.ts"
+      ],
+      "signin": [
+        "./dist/cjs/signin/index.d.ts"
       ]
     }
   },

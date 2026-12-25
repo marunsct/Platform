@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -196,6 +197,10 @@ func firstManifest(slug, name string, redirects []string, confidential bool, fil
 	for i, r := range redirects {
 		uris[i] = quoted(r)
 	}
+	signedOut := ""
+	if origins := startPages(redirects); len(origins) > 0 {
+		signedOut = "\n  post_logout_redirect_uris: [" + strings.Join(origins, ", ") + "] # where sign-out may return to"
+	}
 	client := "a server-side app that can keep a secret: false"
 	if confidential {
 		client = "an app in the browser or on a phone, which cannot keep a secret: true"
@@ -207,7 +212,7 @@ func firstManifest(slug, name string, redirects []string, confidential bool, fil
 	fmt.Fprintf(&b, `# Matura app manifest. Register it with: matura app apply %s   (try --dry-run first)
 slug: %sname: %s
 auth:
-  redirect_uris: [%s]
+  redirect_uris: [%s]%s
   public_client: %-5t       # %s
 permissions:
   - name: note.read
@@ -221,8 +226,23 @@ roles:
     permissions: [note.read]
 default_role: reader         # offered for everyone when an organisation enables the app
 owner_role: admin            # what an organisation's owners hold
-`, file, plain, quoted(name), strings.Join(uris, ", "), !confidential, client)
+`, file, plain, quoted(name), strings.Join(uris, ", "), signedOut, !confidential, client)
 	return b.Bytes()
+}
+
+// startPages are the start pages of the web apps that sign-in returns to, quoted: each origin once, in order.
+func startPages(redirects []string) []string {
+	var pages []string
+	for _, r := range redirects {
+		u, err := url.Parse(r)
+		if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+			continue // an app on a phone has no page of its own to return to
+		}
+		if page := quoted(u.Scheme + "://" + u.Host + "/"); !slices.Contains(pages, page) {
+			pages = append(pages, page)
+		}
+	}
+	return pages
 }
 
 // quoted is s in double quotes: a JSON string is one in YAML too.

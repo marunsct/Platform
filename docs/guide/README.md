@@ -1,5 +1,7 @@
 # Matura guides
 
+Adding Matura to an app? Start with the file for your stack in [docs/integrate](../integrate/README.md).
+
 | Guide | For |
 |---|---|
 | [Designing an app for Matura](designing-apps-for-matura.md) | developers building a new app on Matura or moving an existing one: what lives where, permissions, tenant-safe data models, storage modes, sync, UI, testing and a ship checklist |

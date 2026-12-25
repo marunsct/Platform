@@ -1,0 +1,2016 @@
+{
+ "description": "Test vectors of the sign-in kit (contract \u00a713), written by scripts/gen_signin_vectors.py. The meaning of each section is in 'about'. Every secret and key here was made for this file.",
+ "contract": "matura.signin.v1",
+ "about": {
+  "keys": "Both keys and key ids of each secret (\u00a713.3).",
+  "secrets_setting": "Values of session_secret; 'secrets' is how many it holds, null: the kit refuses to start.",
+  "sealing": "Sealing 'plaintext' with this nonce gives exactly 'value'. 'use' names the key.",
+  "opening": "What opens with these secrets, tried by key id; 'reseal': the next change of the session is sealed under another key id.",
+  "splitting": "split: a value of 'length' characters (the alphabet repeated) becomes these cookies, given as lengths; 'clear' are the names to clear when the request carried all four. join: the value read from the request's cookies. cap: lengths of the session cookies of a request, and whether they are read at all.",
+  "return_to": "Accepted as it is, or replaced by after_sign_in.",
+  "app_url": "origin null: the kit refuses to start. 'secure': the cookies carry Secure. All have Path=/.",
+  "endpoints": "The address used for an address found in discovery.",
+  "authorization": "The authorisation request's parameters: these and no others.",
+  "organisation": "Values of 'organisation' at /sign-in and /switch; another one is answered as not_a_member.",
+  "pending_signins": "The contents of the pending sign-ins' cookie before and after. add: at /sign-in. take: at /callback.",
+  "cross_site": "Whether a request that changes something is accepted, by its headers.",
+  "navigation": "'navigation': whether require redirects. 'page': whether a refusal is a page (else JSON); for POST, at /switch and /sign-out.",
+  "errors": "Status and default text of the error page, by code.",
+  "error_page": "The kits' own page for each code, and its headers. 'portal_url' null: not known.",
+  "callback_errors": "The outcome of error=\u2026 at /callback. 'again' and 'again_with_step_up' start one more authorisation request at once; 'second' is the outcome when the pending sign-in was that one (n = 1).",
+  "token_errors": "The outcome of a refused token request (status null: no answer). 'spent': the refresh token is not accepted (\u00a713.4).",
+  "store": "The cookie and the record's fields when the kit has a store; the sealed record is in 'sealing'.",
+  "logout_tokens": "Back-channel logout tokens to verify with 'now', 30 seconds of leeway; 'sid' names the sessions to end."
+ },
+ "now": 1792140360,
+ "keys": [
+  {
+   "name": "first",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "secret_hex": "ac771f2d35173339e85c8d11877cfc99b1c903ca4b2c5b14e7dcf909fd300ab0",
+   "session": {
+    "info": "matura-session-v1",
+    "key_hex": "bc7723f8aed2ccb4ab12a28e1839581af57637fc7ea3aae5224678e37d19fd96",
+    "key_id": "6f918e8a"
+   },
+   "signin": {
+    "info": "matura-signin-v1",
+    "key_hex": "4ca1bb6ad58bb2f660948384e410ef88423553006c560ad7b5d46f3f9ba4b9ce",
+    "key_id": "bdbef049"
+   }
+  },
+  {
+   "name": "second",
+   "secret": "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k",
+   "secret_hex": "b9c9c60be4c0e3316ea721c9a648265a09417a55bacb67e25d909dff8910dbd9",
+   "session": {
+    "info": "matura-session-v1",
+    "key_hex": "6892fb81c4b17bac3038ef527bdffa1809bf94a38f47cd6d1dcf60b1dfef3b45",
+    "key_id": "35337386"
+   },
+   "signin": {
+    "info": "matura-signin-v1",
+    "key_hex": "7af9393124da911a420665e5580b59c8ddbd888702176aaa83b4e3d744c82fd1",
+    "key_id": "9358c31f"
+   }
+  },
+  {
+   "name": "long",
+   "secret": "+cTDlbCjU/nRZm1N3Q9pbqMJWCBRBrGo/75GJESSOf01Xb5dZAqaQ9GgfT6eT7P2",
+   "secret_hex": "f9c4c395b0a353f9d1666d4ddd0f696ea30958205106b1a8ffbe4624449239fd355dbe5d640a9a43d1a07d3e9e4fb3f6",
+   "session": {
+    "info": "matura-session-v1",
+    "key_hex": "546a42ceaa336bbfc0f5a71bd4ee549536f6097a002b40626445751af1824b96",
+    "key_id": "e43ce850"
+   },
+   "signin": {
+    "info": "matura-signin-v1",
+    "key_hex": "196260dffba80499e110543cb7d23f463159b0426ff6bf1256108f62f38fb247",
+    "key_id": "23663da2"
+   }
+  }
+ ],
+ "secrets_setting": [
+  {
+   "name": "one",
+   "value": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "secrets": 1
+  },
+  {
+   "name": "two, the first seals",
+   "value": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=,ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k",
+   "secrets": 2
+  },
+  {
+   "name": "spaces around the comma",
+   "value": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA= , ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k",
+   "secrets": 2
+  },
+  {
+   "name": "empty",
+   "value": "",
+   "secrets": null
+  },
+  {
+   "name": "31 bytes",
+   "value": "MNHN3rklIzf28hxvsRYaY/Tidko4rL/A1L3mt7f9UQ==",
+   "secrets": null
+  },
+  {
+   "name": "one of two is too short",
+   "value": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=,MNHN3rklIzf28hxvsRYaY/Tidko4rL/A1L3mt7f9UQ==",
+   "secrets": null
+  },
+  {
+   "name": "an empty entry",
+   "value": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=,",
+   "secrets": null
+  },
+  {
+   "name": "not base64",
+   "value": "change-me! change-me! change-me! change-me! change-me!",
+   "secrets": null
+  }
+ ],
+ "sealing": [
+  {
+   "name": "a session on https",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "use": "session",
+   "associated_data": "__Host-matura",
+   "nonce_hex": "b7c8e134bbbbbfbc723cdef7",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "value": "v1.6f918e8a.t8jhNLu7v7xyPN73map1PNJkGnhxOlNwgwRZ1oyDSAHP98-CkWdE2hNu2Up9c2k-EaYNi5j6409ZpnEFvhWkpZf_ARDlHOOEEVO3WDhc5adQ1w1C5jPkobQnA_xi1J7Om4Ir1vbYoTA1gb62Pac74K0rIgHlPtCOAQQmQRvjfE7FnEUX4O8WJKcpBzIYAnnhMaF_U8iLXh4FgiiHPgW4Kondt9t6AQFnQka5oIFDAzl3b9acdI3lYOxGSeUvI1LqkihK3ElfXgD1nuKypdUX3bvQ6xUV3FCi1g"
+  },
+  {
+   "name": "a session on http://localhost:8000",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "use": "session",
+   "associated_data": "matura_8000",
+   "nonce_hex": "8e635a2836f6228d3a0b8d04",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "value": "v1.6f918e8a.jmNaKDb2Io06C40E1Uzu92C0_DaXqNyIlanV-xkWInxSPNltFTbACdWkt9Rnaj9Op7gyuLOEWaCGkCAHBs-oqPNK-jRX1zIdQpiDsusguAzD_OAPeRnqZVMu41RRXnfSbwnYo4Gac1JJlTRM9sMfcaPAe9JOD00uYYIoLjhONli-gAlAYypsBpffwyxQXw2e0w-EMjntjBiK0cqQqR5PNWUK6_JckSd785lwiny3XOprW0ry73t3vgnTvd1beW8s_lB0pfCkNQVa3JpTh-ZXXD_Gv9AFL_IEEQ"
+  },
+  {
+   "name": "a session under the second secret",
+   "secret": "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k",
+   "use": "session",
+   "associated_data": "__Host-matura",
+   "nonce_hex": "547448d8eba1bd4928bea9ac",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "value": "v1.35337386.VHRI2OuhvUkovqms50Ga8tIrN5n3LYOYxZ4qvSo5mF-9KswzIU7e3m3IZgjN07cG980b0ffFmxTr2AQ9-TI1s1UH6dqMbcjjB8C6sl2trki7tZWGtqvs_YkzrRAI47lp270nPt3A3w8bsVl5CQuc_SYBcI8dXWgqursBnjQcpVDAV8Sox8IDnh2okIzb3Mv19ucG7v8EitCCwf0YmfwTB-4v0B8ZzSqA8TeMChBKQQtUrm5ef84oEFdhe13QHK82fgaGzzjpCZCSnmU9h28DW_nWREGc10DMIA"
+  },
+  {
+   "name": "a session under the long secret",
+   "secret": "+cTDlbCjU/nRZm1N3Q9pbqMJWCBRBrGo/75GJESSOf01Xb5dZAqaQ9GgfT6eT7P2",
+   "use": "session",
+   "associated_data": "__Host-matura",
+   "nonce_hex": "88f609a5092c6b5cc5dc4309",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "value": "v1.e43ce850.iPYJpQksa1zF3EMJhadHMvAr5MXgMI38bb7IG-WDyochbkge0Ydvx1jvG_uKbNOh_BQhU-5wAje55Mdex29p8SLW2rdNw2QnTiE8wQUVxlmfV3AJeXI6UNanv-DBL_QBZdWIZ0UTFtP1FL2jxHEpqSUNwyQUvnIWuVl6gjUljmXX5jZ2UfH7XZcbf-ghRs6Rcz2I-IE4FMqsB4QGTJGkTJkdkwxh-PUMVJlRFR9Mvox_F3oVxVbQDNwYVs-V88iYmMv7_suet8w_WvPtqjI4EQzeAC2d02VqyQ"
+  },
+  {
+   "name": "a pending sign-in",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "use": "signin",
+   "associated_data": "__Host-matura_signin",
+   "nonce_hex": "466e43dcbd80025fc091c838",
+   "plaintext": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/notes?q=a&b=%C3%A9\",\"o\":\"acme\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+   "value": "v1.bdbef049.Rm5D3L2AAl_Akcg4YvJ2S383bUokJVGRzZgcWhtLAk4wcZCdweYluCBVZIGP6HGI_OaPYyrYlHm_Q2UcjX5esNnmPm6sUjyqsGhNq7yPa05VvUEScesoEmj0j568kahwhzaFLiNZ1IOMEnHUW-bXblAtsXUf6DQ_ItZTQybu247LpVtHMF--uLnyKaBR6G_u7AEkZw94XlDX-1xLYsnCKWm-mYnsnhjjWO9g-TilUpz0LNSE9f9nHY6zm7-CAkvvgkygLZEQJ8783yyzI-UNU7b03llsnBZZE_Awjb_ic27vjox_7jkj5g"
+  },
+  {
+   "name": "text outside ASCII is UTF-8",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "use": "session",
+   "associated_data": "__Host-matura",
+   "nonce_hex": "081724f6917c27475c188e8d",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"s\u00e9ance-\u2713\"}",
+   "value": "v1.6f918e8a.CBck9pF8J0dcGI6N8o6tjLdJV2nf2efc-18yJI5m-ZTKj2s7L_mmZHXkZxHvZxjhrw0W3wTmXDLqz1F2JdlYjwBunnwePgjdoB5fQ8hOGZq2jNXoXFfS--NCpEQUiw3fYWt4ASXiRIWscyQxgTshahfFoP9lINYHvg7g_WAkvJl89gRBW7pvto9iLOREdU4mWtu2tg6Bdh-FDzr0dKvkV_AKr-3RbIIok-Ss-oz4tPXOZm0JeQucaRsp-acfo-kUQieH5vZpLPSTWnb3NDbswgK_"
+  },
+  {
+   "name": "a session's record in a store",
+   "secret": "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+   "use": "session",
+   "associated_data": "matura-store:592hyorYQ5HyxoVNTl46pw",
+   "nonce_hex": "91e4211b7230c11d503a8dbc",
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\",\"h\":\"7d271f47d9b5a3f851d901e50e009030b3cedc91d5844d9ce9a206fcccd387fc\"}",
+   "value": "v1.6f918e8a.keQhG3IwwR1QOo28nuhZZ2Zq6gGJzpcJxQsO3ud129bzNkyyH_kvJaMcxtk0JDnzn6r5PNVBj2TubEgFC5LRwq2rTFJH9ZzbRyuasN6B6b-wRIpMKMf9s0ROCn1jhXH0uKVAtun1oNXzpRf6vuaOj3OFNASap0nc7r2UKdXHPAfMOUt2rJUQEh1QRGodXLLHMKecirs8-GSrPuSSkHH3sqpdhU3QKrb1tHL_naHhOCwBJkaZdo19_MnKu-IZvIHxT-KdZpM7buI2ydpQ1hSQNOH8_-FRqtzU5oM2igbJ7ErWQRRX0kPSxycXvXy1a2FCizSm3-i9Vvm7WmNwmw892AjUoEoEE9ICdDbMje3jkygVJqpXshbqIm4edy7daWKy"
+  }
+ ],
+ "opening": [
+  {
+   "name": "the only secret",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": true,
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "reseal": false
+  },
+  {
+   "name": "the first of two secrets",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+    "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k"
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": true,
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "reseal": false
+  },
+  {
+   "name": "the second of two secrets: opens, and is sealed again with the first",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+    "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k"
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.35337386.uS-mADte-JWOrT4SrMuvl91hrGiRZzulOoVXAsyFC4XDbltRPijLZ903v_X_IGikL5K02BxDMW9h_e3PkjmB40kOeTLywkdl4VIw_3KjAlBSkLBgl6ZEMDS7tFU_I4lpLRTUJ4nZXq2LpLS8nRv601NgH1OUkwSEW6xpMFnbIVmjUZLLkObriz82fpybp0Hr5hDDTVb4pzgZhoKS4i35C5wPtTCgcMEoRO4seuk27P6DRBBLm40QmPsPHxqyXRZokILYLagY0xgSbkDBZEKNtGE_P3pRxat2Xw",
+   "opens": true,
+   "plaintext": "{\"v\":1,\"id\":\"592hyorYQ5HyxoVNTl46pw\",\"iat\":1792139760,\"end\":1792182960,\"exp\":1792140600,\"at\":\"header.claims.signature\",\"rt\":\"the-refresh-token\",\"rexp\":1792142160,\"sid\":\"keycloak-session-1\"}",
+   "reseal": true
+  },
+  {
+   "name": "a secret taken off the list",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.35337386.uS-mADte-JWOrT4SrMuvl91hrGiRZzulOoVXAsyFC4XDbltRPijLZ903v_X_IGikL5K02BxDMW9h_e3PkjmB40kOeTLywkdl4VIw_3KjAlBSkLBgl6ZEMDS7tFU_I4lpLRTUJ4nZXq2LpLS8nRv601NgH1OUkwSEW6xpMFnbIVmjUZLLkObriz82fpybp0Hr5hDDTVb4pzgZhoKS4i35C5wPtTCgcMEoRO4seuk27P6DRBBLm40QmPsPHxqyXRZokILYLagY0xgSbkDBZEKNtGE_P3pRxat2Xw",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "an unknown key id",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.00000000.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "another key's id on this value",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA=",
+    "ucnGC-TA4zFupyHJpkgmWglBelW6y2fiXZCd_4kQ29k"
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.35337386.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "one changed character",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3A-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "cut short",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6h",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "cut to less than a nonce and a tag",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpith",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "nothing after the key id",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "another version",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v2.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "another cookie's name",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "matura_8000",
+   "value": "v1.6f918e8a.BkvJ0-XzV-kYbvlPpithfrAQbo0AxPgGTAKhrcMfCgdpb5AMY_mkXgOSQu4qMGaLeM8GfXl7AdquM_cggZQlc-bHjM9HYP_SVUluwsS17sB351As-KoyE9xcHFB9Pm3CZi-G2rlGz3M7Lgxe3o-T-QFKqv3qM1Xk-EO0uvizAstBzmgW5AEuMisMqxJlae_yUYg9emjNnTk6qUXtUGQnr2MkSQzVebzEleTmlCyrXp0YqkQuXXdDdn_U6hxq2OWCJgo_7zLP2X9P5WR6_WVEBWkUxdy452gjXg",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "a pending sign-in's value as a session",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.bdbef049.7oRkfdUBFxFpyUOuVnmPlJgl9OhpoP_FMVjrmc4O51FYnwbVhsZ6VCRSvg07MSGqXtG0xib2ESdhRTxrYKoUus7OEfSd-GV9jpJxp7EhK_3tIGZJYdHFgIT5elNPY3lN1CAMGhp0dK1_msf3iGY9ymmss5Q3aL5Rnp-ueR-Qyq1Kt-J6q4R3p3KXURPaNaVtfT5mNdSnL4DRSABmtyNpqkWasqkOcVKwUYp4n3BRJ9blliDtZEyeVhoAUfZx_Bzwu8eQaMZ0nMgKleakD-Y6PUwY9QthNrn2Nw",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "a store's cookie",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.s.592hyorYQ5HyxoVNTl46pw.HzUH3DqXr4qkLvT6yYp2mnjCNxidpF2dDhpo1hbFX7E",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "not base64url",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "v1.6f918e8a.****",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  },
+  {
+   "name": "empty",
+   "use": "session",
+   "secrets": [
+    "rHcfLTUXMznoXI0Rh3z8mbHJA8pLLFsU59z5Cf0wCrA="
+   ],
+   "associated_data": "__Host-matura",
+   "value": "",
+   "opens": false,
+   "plaintext": null,
+   "reseal": false
+  }
+ ],
+ "splitting": {
+  "name": "__Host-matura",
+  "alphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+  "split": [
+   {
+    "length": 1,
+    "set": {
+     "__Host-matura": 1
+    },
+    "clear": [
+     "__Host-matura.0",
+     "__Host-matura.1",
+     "__Host-matura.2"
+    ]
+   },
+   {
+    "length": 3799,
+    "set": {
+     "__Host-matura": 3799
+    },
+    "clear": [
+     "__Host-matura.0",
+     "__Host-matura.1",
+     "__Host-matura.2"
+    ]
+   },
+   {
+    "length": 3800,
+    "set": {
+     "__Host-matura": 3800
+    },
+    "clear": [
+     "__Host-matura.0",
+     "__Host-matura.1",
+     "__Host-matura.2"
+    ]
+   },
+   {
+    "length": 3801,
+    "set": {
+     "__Host-matura.0": 3800,
+     "__Host-matura.1": 1
+    },
+    "clear": [
+     "__Host-matura",
+     "__Host-matura.2"
+    ]
+   },
+   {
+    "length": 7600,
+    "set": {
+     "__Host-matura.0": 3800,
+     "__Host-matura.1": 3800
+    },
+    "clear": [
+     "__Host-matura",
+     "__Host-matura.2"
+    ]
+   },
+   {
+    "length": 7601,
+    "set": {
+     "__Host-matura.0": 3800,
+     "__Host-matura.1": 3800,
+     "__Host-matura.2": 1
+    },
+    "clear": [
+     "__Host-matura"
+    ]
+   },
+   {
+    "length": 11400,
+    "set": {
+     "__Host-matura.0": 3800,
+     "__Host-matura.1": 3800,
+     "__Host-matura.2": 3800
+    },
+    "clear": [
+     "__Host-matura"
+    ]
+   },
+   {
+    "length": 11401,
+    "error": "session_too_large"
+   }
+  ],
+  "join": [
+   {
+    "name": "one cookie",
+    "cookies": {
+     "__Host-matura": "abc"
+    },
+    "value": "abc"
+   },
+   {
+    "name": "two parts",
+    "cookies": {
+     "__Host-matura.0": "abc",
+     "__Host-matura.1": "de"
+    },
+    "value": "abcde"
+   },
+   {
+    "name": "parts in any order",
+    "cookies": {
+     "__Host-matura.2": "f",
+     "__Host-matura.0": "abc",
+     "__Host-matura.1": "de"
+    },
+    "value": "abcdef"
+   },
+   {
+    "name": "the bare name wins over left-over parts",
+    "cookies": {
+     "__Host-matura": "abc",
+     "__Host-matura.0": "old"
+    },
+    "value": "abc"
+   },
+   {
+    "name": "a part is missing: what comes before it",
+    "cookies": {
+     "__Host-matura.0": "abc",
+     "__Host-matura.2": "f"
+    },
+    "value": "abc"
+   },
+   {
+    "name": "the first part is missing",
+    "cookies": {
+     "__Host-matura.1": "de"
+    },
+    "value": null
+   },
+   {
+    "name": "a fourth part is not read",
+    "cookies": {
+     "__Host-matura.0": "a",
+     "__Host-matura.1": "b",
+     "__Host-matura.2": "c",
+     "__Host-matura.3": "d"
+    },
+    "value": "abc"
+   },
+   {
+    "name": "another cookie",
+    "cookies": {
+     "matura": "abc"
+    },
+    "value": null
+   }
+  ],
+  "cap": [
+   {
+    "lengths": {
+     "__Host-matura": 12000
+    },
+    "read": true
+   },
+   {
+    "lengths": {
+     "__Host-matura": 12001
+    },
+    "read": false
+   },
+   {
+    "lengths": {
+     "__Host-matura.0": 5000,
+     "__Host-matura.1": 5000,
+     "__Host-matura.2": 2000
+    },
+    "read": true
+   },
+   {
+    "lengths": {
+     "__Host-matura.0": 5000,
+     "__Host-matura.1": 5000,
+     "__Host-matura.2": 2001
+    },
+    "read": false
+   }
+  ]
+ },
+ "return_to": [
+  {
+   "value": "/",
+   "accepted": true
+  },
+  {
+   "value": "/ok",
+   "accepted": true
+  },
+  {
+   "value": "/ok?x=1",
+   "accepted": true
+  },
+  {
+   "value": "/ok?x=1&y=%2F%2Fother.example",
+   "accepted": true
+  },
+  {
+   "value": "/a//b",
+   "accepted": true
+  },
+  {
+   "value": "/notes/1#top",
+   "accepted": true
+  },
+  {
+   "value": "/ok?next=https://other.example/",
+   "accepted": true
+  },
+  {
+   "value": "/%C3%A9t%C3%A9",
+   "accepted": true
+  },
+  {
+   "value": "/%5Cother.example",
+   "accepted": true
+  },
+  {
+   "value": "/%2F/other.example",
+   "accepted": true
+  },
+  {
+   "value": "/.//other.example",
+   "accepted": true
+  },
+  {
+   "value": "/@other.example",
+   "accepted": true
+  },
+  {
+   "value": "/:80",
+   "accepted": true
+  },
+  {
+   "value": "/ok?q=\"x\"",
+   "accepted": true
+  },
+  {
+   "value": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "accepted": true
+  },
+  {
+   "value": "",
+   "accepted": false
+  },
+  {
+   "value": "//",
+   "accepted": false
+  },
+  {
+   "value": "//other.example",
+   "accepted": false
+  },
+  {
+   "value": "///other.example",
+   "accepted": false
+  },
+  {
+   "value": "//other.example/ok",
+   "accepted": false
+  },
+  {
+   "value": "/\\other.example",
+   "accepted": false
+  },
+  {
+   "value": "/\\/other.example",
+   "accepted": false
+  },
+  {
+   "value": "\\\\other.example",
+   "accepted": false
+  },
+  {
+   "value": "https://other.example",
+   "accepted": false
+  },
+  {
+   "value": "https:other.example",
+   "accepted": false
+  },
+  {
+   "value": "HTTPS://other.example/ok",
+   "accepted": false
+  },
+  {
+   "value": "javascript:alert(1)",
+   "accepted": false
+  },
+  {
+   "value": "data:text/html,x",
+   "accepted": false
+  },
+  {
+   "value": "ok",
+   "accepted": false
+  },
+  {
+   "value": "?x=1",
+   "accepted": false
+  },
+  {
+   "value": "#top",
+   "accepted": false
+  },
+  {
+   "value": " /ok",
+   "accepted": false
+  },
+  {
+   "value": "/ok\n",
+   "accepted": false
+  },
+  {
+   "value": "/ok\r\nSet-Cookie: a=b",
+   "accepted": false
+  },
+  {
+   "value": "/\t/other.example",
+   "accepted": false
+  },
+  {
+   "value": "/\n/other.example",
+   "accepted": false
+  },
+  {
+   "value": "/ok\u0000",
+   "accepted": false
+  },
+  {
+   "value": "/ok\u007f",
+   "accepted": false
+  },
+  {
+   "value": "/a b",
+   "accepted": false
+  },
+  {
+   "value": "/\u00e9t\u00e9",
+   "accepted": false
+  },
+  {
+   "value": "/ok\u2028",
+   "accepted": false
+  },
+  {
+   "value": "@other.example",
+   "accepted": false
+  },
+  {
+   "value": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "accepted": false
+  }
+ ],
+ "app_url": [
+  {
+   "value": "https://notes.example.com",
+   "origin": "https://notes.example.com",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
+   "value": "https://notes.example.com/",
+   "origin": "https://notes.example.com",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
+   "value": "https://notes.example.com:8443",
+   "origin": "https://notes.example.com:8443",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
+   "value": "https://notes.example.com:443",
+   "origin": "https://notes.example.com",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
+   "value": "https://localhost:8000",
+   "origin": "https://localhost:8000",
+   "secure": true,
+   "cookies": {
+    "session": "__Host-matura",
+    "signin": "__Host-matura_signin",
+    "retry": "__Host-matura_retry"
+   }
+  },
+  {
+   "value": "http://localhost:8000",
+   "origin": "http://localhost:8000",
+   "secure": false,
+   "cookies": {
+    "session": "matura_8000",
+    "signin": "matura_signin_8000",
+    "retry": "matura_retry_8000"
+   }
+  },
+  {
+   "value": "http://localhost",
+   "origin": "http://localhost",
+   "secure": false,
+   "cookies": {
+    "session": "matura_80",
+    "signin": "matura_signin_80",
+    "retry": "matura_retry_80"
+   }
+  },
+  {
+   "value": "http://localhost:80",
+   "origin": "http://localhost",
+   "secure": false,
+   "cookies": {
+    "session": "matura_80",
+    "signin": "matura_signin_80",
+    "retry": "matura_retry_80"
+   }
+  },
+  {
+   "value": "http://127.0.0.1:8000/",
+   "origin": "http://127.0.0.1:8000",
+   "secure": false,
+   "cookies": {
+    "session": "matura_8000",
+    "signin": "matura_signin_8000",
+    "retry": "matura_retry_8000"
+   }
+  },
+  {
+   "value": "http://[::1]:8000",
+   "origin": "http://[::1]:8000",
+   "secure": false,
+   "cookies": {
+    "session": "matura_8000",
+    "signin": "matura_signin_8000",
+    "retry": "matura_retry_8000"
+   }
+  },
+  {
+   "value": "http://notes.localhost:8000",
+   "origin": "http://notes.localhost:8000",
+   "secure": false,
+   "cookies": {
+    "session": "matura_8000",
+    "signin": "matura_signin_8000",
+    "retry": "matura_retry_8000"
+   }
+  },
+  {
+   "value": "",
+   "origin": null
+  },
+  {
+   "value": "notes.example.com",
+   "origin": null
+  },
+  {
+   "value": "http://notes.example.com",
+   "origin": null
+  },
+  {
+   "value": "http://localhost.example.com",
+   "origin": null
+  },
+  {
+   "value": "http://10.0.0.5:8000",
+   "origin": null
+  },
+  {
+   "value": "http://127.0.0.1.example.com",
+   "origin": null
+  },
+  {
+   "value": "ftp://localhost",
+   "origin": null
+  },
+  {
+   "value": "https://notes.example.com/app",
+   "origin": null
+  },
+  {
+   "value": "https://notes.example.com/?x=1",
+   "origin": null
+  },
+  {
+   "value": "https://notes.example.com/#x",
+   "origin": null
+  },
+  {
+   "value": "https://user@notes.example.com",
+   "origin": null
+  },
+  {
+   "value": "https://",
+   "origin": null
+  }
+ ],
+ "endpoints": [
+  {
+   "name": "no internal address",
+   "issuer": "https://id.example.com/realms/matura",
+   "internal_issuer": null,
+   "discovery": "https://id.example.com/realms/matura/.well-known/openid-configuration",
+   "cases": [
+    {
+     "found": "https://id.example.com/realms/matura/protocol/openid-connect/token",
+     "use": "backend",
+     "address": "https://id.example.com/realms/matura/protocol/openid-connect/token"
+    },
+    {
+     "found": "https://id.example.com/realms/matura/protocol/openid-connect/auth",
+     "use": "browser",
+     "address": "https://id.example.com/realms/matura/protocol/openid-connect/auth"
+    }
+   ]
+  },
+  {
+   "name": "an internal address",
+   "issuer": "https://id.example.com/realms/matura",
+   "internal_issuer": "http://keycloak:8080/realms/matura",
+   "discovery": "http://keycloak:8080/realms/matura/.well-known/openid-configuration",
+   "cases": [
+    {
+     "found": "https://id.example.com/realms/matura/protocol/openid-connect/token",
+     "use": "backend",
+     "address": "http://keycloak:8080/realms/matura/protocol/openid-connect/token"
+    },
+    {
+     "found": "http://keycloak:8080/realms/matura/protocol/openid-connect/token",
+     "use": "backend",
+     "address": "http://keycloak:8080/realms/matura/protocol/openid-connect/token"
+    },
+    {
+     "found": "https://id.example.com/realms/matura/protocol/openid-connect/auth",
+     "use": "browser",
+     "address": "https://id.example.com/realms/matura/protocol/openid-connect/auth"
+    },
+    {
+     "found": "http://keycloak:8080/realms/matura/protocol/openid-connect/logout",
+     "use": "browser",
+     "address": "https://id.example.com/realms/matura/protocol/openid-connect/logout"
+    },
+    {
+     "found": "https://id.example.com/realms/matura-two/protocol/openid-connect/token",
+     "use": "backend",
+     "address": "https://id.example.com/realms/matura-two/protocol/openid-connect/token"
+    }
+   ]
+  }
+ ],
+ "authorization": [
+  {
+   "name": "plain",
+   "client_id": "notes",
+   "app_url": "https://notes.example.com",
+   "prefix": "/auth",
+   "state": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+   "verifier": "5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq",
+   "organisation": "",
+   "step_up": false,
+   "parameters": {
+    "response_type": "code",
+    "client_id": "notes",
+    "redirect_uri": "https://notes.example.com/auth/callback",
+    "scope": "openid",
+    "state": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+    "code_challenge": "ErXYY94y8ZGUtda0zEXmg0thXt5FnJWvqNFecsMDNpE",
+    "code_challenge_method": "S256"
+   }
+  },
+  {
+   "name": "an organisation",
+   "client_id": "notes",
+   "app_url": "https://notes.example.com",
+   "prefix": "/auth",
+   "state": "3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U",
+   "verifier": "Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl",
+   "organisation": "acme",
+   "step_up": false,
+   "parameters": {
+    "response_type": "code",
+    "client_id": "notes",
+    "redirect_uri": "https://notes.example.com/auth/callback",
+    "scope": "openid",
+    "state": "3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U",
+    "code_challenge": "D6o5WypPa8Aa826ntG5DenMnY5WYuIa6gK5aJeBVk3U",
+    "code_challenge_method": "S256",
+    "matura_tenant": "acme"
+   }
+  },
+  {
+   "name": "Matura's page",
+   "client_id": "notes",
+   "app_url": "https://notes.example.com",
+   "prefix": "/auth",
+   "state": "JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8",
+   "verifier": "waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_",
+   "organisation": "@choose",
+   "step_up": false,
+   "parameters": {
+    "response_type": "code",
+    "client_id": "notes",
+    "redirect_uri": "https://notes.example.com/auth/callback",
+    "scope": "openid",
+    "state": "JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8",
+    "code_challenge": "Hd1JeyfMOvqXpCOUS4SBjcpzpfzcsxpPBNGoy5gvLBA",
+    "code_challenge_method": "S256",
+    "matura_tenant": "@choose"
+   }
+  },
+  {
+   "name": "step-up in an organisation",
+   "client_id": "notes",
+   "app_url": "https://notes.example.com",
+   "prefix": "/auth",
+   "state": "QTTfWwgrawYbrvDJR5aTPvIqHSOqa8ttn5revwkMPIw",
+   "verifier": "MVFpjxG4dGweG7w-tVNUPWn7gmoYNVNV3z_gG0PZA19STDHKwX6z2UuBMJsyvYXW",
+   "organisation": "0192b7a4-6000-7000-8000-000000000001",
+   "step_up": true,
+   "parameters": {
+    "response_type": "code",
+    "client_id": "notes",
+    "redirect_uri": "https://notes.example.com/auth/callback",
+    "scope": "openid",
+    "state": "QTTfWwgrawYbrvDJR5aTPvIqHSOqa8ttn5revwkMPIw",
+    "code_challenge": "FQzinJp2FqkjaDgktNp_ZqNwQluekbjbD809qw8qOcM",
+    "code_challenge_method": "S256",
+    "matura_tenant": "0192b7a4-6000-7000-8000-000000000001",
+    "acr_values": "2"
+   }
+  }
+ ],
+ "organisation": [
+  {
+   "value": "acme",
+   "accepted": true
+  },
+  {
+   "value": "a",
+   "accepted": true
+  },
+  {
+   "value": "acme-2",
+   "accepted": true
+  },
+  {
+   "value": "0",
+   "accepted": true
+  },
+  {
+   "value": "0192b7a4-6000-7000-8000-000000000001",
+   "accepted": true
+  },
+  {
+   "value": "@choose",
+   "accepted": true
+  },
+  {
+   "value": "@last",
+   "accepted": true
+  },
+  {
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "accepted": true
+  },
+  {
+   "value": "",
+   "accepted": false
+  },
+  {
+   "value": "Acme",
+   "accepted": false
+  },
+  {
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "accepted": false
+  },
+  {
+   "value": "acme corp",
+   "accepted": false
+  },
+  {
+   "value": "acme/../x",
+   "accepted": false
+  },
+  {
+   "value": "@other",
+   "accepted": false
+  },
+  {
+   "value": "@",
+   "accepted": false
+  },
+  {
+   "value": "\u00e9t\u00e9",
+   "accepted": false
+  },
+  {
+   "value": "acme\n",
+   "accepted": false
+  },
+  {
+   "value": "a.b",
+   "accepted": false
+  },
+  {
+   "value": "<b>",
+   "accepted": false
+  }
+ ],
+ "pending_signins": {
+  "add": [
+   {
+    "name": "the first",
+    "now": 1792140360,
+    "before": null,
+    "new": {
+     "s": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+     "c": "5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq",
+     "r": "/",
+     "o": "",
+     "u": false,
+     "n": 0,
+     "t": 1792140360
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140360}]}"
+   },
+   {
+    "name": "a third",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330}]}",
+    "new": {
+     "s": "JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8",
+     "c": "waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_",
+     "r": "/notes",
+     "o": "acme",
+     "u": false,
+     "n": 0,
+     "t": 1792140360
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/notes\",\"o\":\"acme\",\"u\":false,\"n\":0,\"t\":1792140360}]}"
+   },
+   {
+    "name": "a fourth drops the oldest",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+    "new": {
+     "s": "QTTfWwgrawYbrvDJR5aTPvIqHSOqa8ttn5revwkMPIw",
+     "c": "MVFpjxG4dGweG7w-tVNUPWn7gmoYNVNV3z_gG0PZA19STDHKwX6z2UuBMJsyvYXW",
+     "r": "/",
+     "o": "",
+     "u": false,
+     "n": 0,
+     "t": 1792140360
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355},{\"s\":\"QTTfWwgrawYbrvDJR5aTPvIqHSOqa8ttn5revwkMPIw\",\"c\":\"MVFpjxG4dGweG7w-tVNUPWn7gmoYNVNV3z_gG0PZA19STDHKwX6z2UuBMJsyvYXW\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140360}]}"
+   },
+   {
+    "name": "one older than 600 seconds is dropped",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792139759},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792139760}]}",
+    "new": {
+     "s": "JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8",
+     "c": "waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_",
+     "r": "/",
+     "o": "",
+     "u": false,
+     "n": 0,
+     "t": 1792140360
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792139760},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140360}]}"
+   },
+   {
+    "name": "the oldest are dropped until the sealed value has at most 3800 characters",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330}]}",
+    "new": {
+     "s": "JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8",
+     "c": "waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_",
+     "r": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "o": "",
+     "u": false,
+     "n": 0,
+     "t": 1792140360
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140360}]}"
+   }
+  ],
+  "take": [
+   {
+    "name": "the middle one",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"acme\",\"u\":true,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+    "state": "3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U",
+    "found": {
+     "s": "3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U",
+     "c": "Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl",
+     "r": "/b",
+     "o": "acme",
+     "u": true,
+     "n": 0,
+     "t": 1792140330
+    },
+    "after": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}"
+   },
+   {
+    "name": "the last one left: the cookie is cleared",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300}]}",
+    "state": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+    "found": {
+     "s": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+     "c": "5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq",
+     "r": "/a",
+     "o": "",
+     "u": false,
+     "n": 0,
+     "t": 1792140300
+    },
+    "after": null
+   },
+   {
+    "name": "an unknown state",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"acme\",\"u\":true,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+    "state": "cLwloEPf8DXwMc3bpMfES9LdqH9Qeg-jbDl7ICOHKyc",
+    "found": null,
+    "after": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"acme\",\"u\":true,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}"
+   },
+   {
+    "name": "an empty state",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"acme\",\"u\":true,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+    "state": "",
+    "found": null,
+    "after": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/a\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140300},{\"s\":\"3fsvSu2wWPb82cS4YfUBo_IjIt0nK4p0HWI7XARpj6U\",\"c\":\"Zyx135ZqTsyAsRkJqXDqgm8hA-n2AoYSThq3HYczU0kWi6Q9RGFeP7P4VhIEnwjl\",\"r\":\"/b\",\"o\":\"acme\",\"u\":true,\"n\":0,\"t\":1792140330},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}"
+   },
+   {
+    "name": "601 seconds old",
+    "now": 1792140360,
+    "before": "{\"v\":1,\"p\":[{\"s\":\"z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk\",\"c\":\"5f4bp89iHHXHxbEem42ots1Nbz0L251eDraflU6TyNGRbL1IbdRwPizOZLaXk_rq\",\"r\":\"/\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792139759},{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}",
+    "state": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+    "found": null,
+    "after": "{\"v\":1,\"p\":[{\"s\":\"JN5Ghg9lSb7I7t3lz4rQgwvPQTdOBuB4gApEmxK8PS8\",\"c\":\"waKhTn8t8g2qV5YN4Cqqk7nzEw0hc8dN39dMvQvMurbN895OtvTSPKZnlPKzz79_\",\"r\":\"/c\",\"o\":\"\",\"u\":false,\"n\":0,\"t\":1792140355}]}"
+   },
+   {
+    "name": "no cookie",
+    "now": 1792140360,
+    "before": null,
+    "state": "z9RtE8H4fVLe7dDLyxb0Huye1gyofKbPFJIVDqzvzzk",
+    "found": null,
+    "after": null
+   }
+  ]
+ },
+ "cross_site": [
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://notes.example.com"
+   },
+   "accepted": true
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://notes.example.com",
+    "Sec-Fetch-Site": "same-origin"
+   },
+   "accepted": true
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Sec-Fetch-Site": "same-origin"
+   },
+   "accepted": true
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "null",
+    "Sec-Fetch-Site": "same-origin"
+   },
+   "accepted": true
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {},
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "null"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "null",
+    "Sec-Fetch-Site": "cross-site"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Sec-Fetch-Site": "same-site"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Sec-Fetch-Site": "cross-site"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Sec-Fetch-Site": "none"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://other.example"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://other.example",
+    "Sec-Fetch-Site": "same-origin"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://sub.notes.example.com",
+    "Sec-Fetch-Site": "same-site"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "http://notes.example.com"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://notes.example.com:8443"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Origin": "https://notes.example.com.other.example"
+   },
+   "accepted": false
+  },
+  {
+   "app_url": "https://notes.example.com",
+   "headers": {
+    "Referer": "https://notes.example.com/notes"
+   },
+   "accepted": false
+  }
+ ],
+ "navigation": [
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Sec-Fetch-Mode": "navigate"
+   },
+   "navigation": true,
+   "page": true
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+   },
+   "navigation": true,
+   "page": true
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "Text/HTML"
+   },
+   "navigation": true,
+   "page": true
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Sec-Fetch-Mode": "cors"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Sec-Fetch-Mode": "same-origin"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "*/*"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "application/json"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "GET",
+   "headers": {},
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "GET",
+   "headers": {
+    "Accept": "*/*",
+    "Sec-Fetch-Mode": "navigate"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "HEAD",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+   },
+   "navigation": false,
+   "page": false
+  },
+  {
+   "method": "POST",
+   "headers": {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Sec-Fetch-Mode": "navigate"
+   },
+   "navigation": false,
+   "page": true
+  }
+ ],
+ "errors": [
+  {
+   "code": "state",
+   "status": 400,
+   "text": "This sign-in was started somewhere else or took too long. Start again."
+  },
+  {
+   "code": "not_a_member",
+   "status": 403,
+   "text": "You are not a member of this organisation."
+  },
+  {
+   "code": "app_not_enabled",
+   "status": 403,
+   "text": "This organisation does not use this app."
+  },
+  {
+   "code": "tenant_suspended",
+   "status": 403,
+   "text": "This organisation is suspended."
+  },
+  {
+   "code": "tenant_pending_deletion",
+   "status": 403,
+   "text": "This organisation is being deleted."
+  },
+  {
+   "code": "no_organisation",
+   "status": 403,
+   "text": "You do not belong to an organisation yet."
+  },
+  {
+   "code": "access_denied",
+   "status": 403,
+   "text": "Sign-in was refused."
+  },
+  {
+   "code": "step_up_failed",
+   "status": 403,
+   "text": "This needs your second factor, and the sign-in did not include it."
+  },
+  {
+   "code": "forbidden",
+   "status": 403,
+   "text": "You do not have the permission this needs. Ask an administrator of your organisation."
+  },
+  {
+   "code": "sign_in_failed",
+   "status": 500,
+   "text": "Sign-in did not work. Try again."
+  },
+  {
+   "code": "session_too_large",
+   "status": 500,
+   "text": "This sign-in is too large for a cookie. Give the sign-in kit a session store."
+  },
+  {
+   "code": "unavailable",
+   "status": 503,
+   "text": "Sign-in is not available right now. Try again in a moment."
+  }
+ ],
+ "error_page": {
+  "headers": {
+   "Content-Type": "text/html; charset=utf-8",
+   "Content-Security-Policy": "default-src 'none'; style-src 'sha256-IFJ4e0d2h9WvEVNunW3dKATN54FuTxwOwJH1839LYvY='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+   "X-Frame-Options": "DENY",
+   "Referrer-Policy": "no-referrer"
+  },
+  "cases": [
+   {
+    "code": "state",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>This sign-in was started somewhere else or took too long. Start again.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "not_a_member",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You are not a member of this organisation.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "app_not_enabled",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation does not use this app.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "tenant_suspended",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation is suspended.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "tenant_pending_deletion",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This organisation is being deleted.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "no_organisation",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not belong to an organisation yet.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "access_denied",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>Sign-in was refused.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "step_up_failed",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>This needs your second factor, and the sign-in did not include it.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "forbidden",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not have the permission this needs. Ask an administrator of your organisation.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "sign_in_failed",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>Sign-in did not work. Try again.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "session_too_large",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>This sign-in is too large for a cookie. Give the sign-in kit a session store.</p>\n<ul>\n<li><a href=\"/auth/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "unavailable",
+    "prefix": "/auth",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Sign-in failed</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>Sign-in failed</h1>\n<p>Sign-in is not available right now. Try again in a moment.</p>\n<ul>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "no_organisation",
+    "prefix": "/auth",
+    "portal_url": "https://id.example.com/portal/?a=1&b=2",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not belong to an organisation yet.</p>\n<ul>\n<li><a href=\"https://id.example.com/portal/?a=1&amp;b=2\">Open the portal</a></li>\n<li><a href=\"/auth/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   },
+   {
+    "code": "forbidden",
+    "prefix": "/account/matura",
+    "portal_url": null,
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>No access</title>\n<style>:root{color-scheme:light dark}body{margin:0;font:1rem/1.5 system-ui,sans-serif;color:#1b1d21;background:#fff}main{max-width:30rem;margin:0 auto;padding:15vh 1.25rem 2rem}h1{margin:0 0 .5rem;font-size:1.5rem;line-height:1.25}p{margin:0 0 1rem}ul{margin:0;padding:0;list-style:none}a{display:inline-block;padding:.625rem 0;color:#0b57d0}@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#17181b}a{color:#a8c7fa}}</style>\n</head>\n<body>\n<main>\n<h1>No access</h1>\n<p>You do not have the permission this needs. Ask an administrator of your organisation.</p>\n<ul>\n<li><a href=\"/account/matura/sign-in?organisation=%40choose\">Choose another organisation</a></li>\n<li><a href=\"/account/matura/sign-in\">Sign in again</a></li>\n<li><a href=\"/\">Back to the app</a></li>\n</ul>\n</main>\n</body>\n</html>\n"
+   }
+  ]
+ },
+ "callback_errors": [
+  {
+   "error": "access_denied",
+   "error_description": "not_a_member",
+   "first": "not_a_member",
+   "second": "not_a_member"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "app_not_enabled",
+   "first": "app_not_enabled",
+   "second": "app_not_enabled"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "tenant_suspended",
+   "first": "tenant_suspended",
+   "second": "tenant_suspended"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "tenant_pending_deletion",
+   "first": "tenant_pending_deletion",
+   "second": "tenant_pending_deletion"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "mfa_required",
+   "first": "again_with_step_up",
+   "second": "step_up_failed"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "session_expired",
+   "first": "again",
+   "second": "access_denied"
+  },
+  {
+   "error": "access_denied",
+   "error_description": null,
+   "first": "access_denied",
+   "second": "access_denied"
+  },
+  {
+   "error": "access_denied",
+   "error_description": "<script>alert(1)</script>",
+   "first": "access_denied",
+   "second": "access_denied"
+  },
+  {
+   "error": "temporarily_unavailable",
+   "error_description": "authentication_expired",
+   "first": "unavailable",
+   "second": "unavailable"
+  },
+  {
+   "error": "server_error",
+   "error_description": null,
+   "first": "unavailable",
+   "second": "unavailable"
+  },
+  {
+   "error": "login_required",
+   "error_description": null,
+   "first": "sign_in_failed",
+   "second": "sign_in_failed"
+  },
+  {
+   "error": "interaction_required",
+   "error_description": null,
+   "first": "sign_in_failed",
+   "second": "sign_in_failed"
+  },
+  {
+   "error": "invalid_request",
+   "error_description": "not_a_member",
+   "first": "sign_in_failed",
+   "second": "sign_in_failed"
+  }
+ ],
+ "token_errors": [
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"not_a_member\"}",
+   "code_first": "not_a_member",
+   "code_second": "not_a_member",
+   "refresh": "not_a_member"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"app_not_enabled\"}",
+   "code_first": "app_not_enabled",
+   "code_second": "app_not_enabled",
+   "refresh": "app_not_enabled"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"tenant_suspended\"}",
+   "code_first": "tenant_suspended",
+   "code_second": "tenant_suspended",
+   "refresh": "tenant_suspended"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"tenant_pending_deletion\"}",
+   "code_first": "tenant_pending_deletion",
+   "code_second": "tenant_pending_deletion",
+   "refresh": "tenant_pending_deletion"
+  },
+  {
+   "status": 400,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"not_a_member\"}",
+   "code_first": "not_a_member",
+   "code_second": "not_a_member",
+   "refresh": "not_a_member"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"mfa_required\"}",
+   "code_first": "again_with_step_up",
+   "code_second": "step_up_failed",
+   "refresh": "step_up_required"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"session_expired\"}",
+   "code_first": "again",
+   "code_second": "access_denied",
+   "refresh": "session_expired"
+  },
+  {
+   "status": 403,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"something new\"}",
+   "code_first": "access_denied",
+   "code_second": "access_denied",
+   "refresh": "access_denied"
+  },
+  {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\",\"error_description\":\"Token is not active\"}",
+   "code_first": "sign_in_failed",
+   "code_second": "sign_in_failed",
+   "refresh": "spent"
+  },
+  {
+   "status": 400,
+   "body": "{\"error\":\"invalid_grant\",\"error_description\":\"not_a_member\"}",
+   "code_first": "sign_in_failed",
+   "code_second": "sign_in_failed",
+   "refresh": "spent"
+  },
+  {
+   "status": 401,
+   "body": "{\"error\":\"invalid_client\"}",
+   "code_first": "sign_in_failed",
+   "code_second": "sign_in_failed",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 400,
+   "body": "{\"error\":\"unauthorized_client\"}",
+   "code_first": "sign_in_failed",
+   "code_second": "sign_in_failed",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 404,
+   "body": "<html>not found</html>",
+   "code_first": "sign_in_failed",
+   "code_second": "sign_in_failed",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 503,
+   "body": "{\"error\":\"temporarily_unavailable\",\"error_description\":\"matura_unavailable\"}",
+   "code_first": "unavailable",
+   "code_second": "unavailable",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 429,
+   "body": "",
+   "code_first": "unavailable",
+   "code_second": "unavailable",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 502,
+   "body": "<html>bad gateway</html>",
+   "code_first": "unavailable",
+   "code_second": "unavailable",
+   "refresh": "unavailable"
+  },
+  {
+   "status": 500,
+   "body": "{\"error\":\"access_denied\",\"error_description\":\"not_a_member\"}",
+   "code_first": "unavailable",
+   "code_second": "unavailable",
+   "refresh": "unavailable"
+  },
+  {
+   "status": null,
+   "body": null,
+   "code_first": "unavailable",
+   "code_second": "unavailable",
+   "refresh": "unavailable"
+  }
+ ],
+ "store": {
+  "id": "592hyorYQ5HyxoVNTl46pw",
+  "half": "HzUH3DqXr4qkLvT6yYp2mnjCNxidpF2dDhpo1hbFX7E",
+  "cookie": "v1.s.592hyorYQ5HyxoVNTl46pw.HzUH3DqXr4qkLvT6yYp2mnjCNxidpF2dDhpo1hbFX7E",
+  "h": "7d271f47d9b5a3f851d901e50e009030b3cedc91d5844d9ce9a206fcccd387fc",
+  "associated_data": "matura-store:592hyorYQ5HyxoVNTl46pw"
+ },
+ "logout_tokens": {
+  "issuer": "https://id.example.com/realms/matura",
+  "client_id": "notes",
+  "now": 1792140360,
+  "jwks": {
+   "keys": [
+    {
+     "kty": "EC",
+     "crv": "P-256",
+     "kid": "signin-key-1",
+     "use": "sig",
+     "alg": "ES256",
+     "x": "OKlbiesLIe56gk_2IW2L9-OZgMzNHtDJgfWkTygfocI",
+     "y": "j6auZvLZ-8liXSLu6rqvNCKiF_wupT2V6J-Jq8Y6V30"
+    }
+   ]
+  },
+  "cases": [
+   {
+    "name": "valid",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.dRhbkrgENYyMFxPMw-qXdYGkQl5tCoegrSzey75sNS7Zq_29sZ3CSRpYAuQEYCLRZetz62TYYaNIg4F6xwRduw",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "a header of typ JWT",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6IkpXVCJ9.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.j-WfO3rxoH9ZXakbKi6OK6bRrqaRN_nGsU-RFultIGyLeUZQB5gbw7JHrHnx14445pkrFsVPuD-5hX6uYSiGrQ",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "no header typ",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSJ9.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.6b8o6XWeLsPnCs3b0nOFmVzYN9GTwV6r8fwVxmjU25a0BvH53coez1YBM30nxsHD1jgqXgXOKOLUT_4YHvhhFQ",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "no typ claim",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.dN0VaXNpwnIP1HNdic4Si2PDbD9TzChD2a8Hin6M-XY8f2Ml5obvU0p3YiQ6ikMnQeCD5k4i-cN_KYbxfLL2zg",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "no exp, issued just now",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwianRpIjoibG9nb3V0LTEiLCJzaWQiOiJrZXljbG9hay1zZXNzaW9uLTEiLCJldmVudHMiOnsiaHR0cDovL3NjaGVtYXMub3BlbmlkLm5ldC9ldmVudC9iYWNrY2hhbm5lbC1sb2dvdXQiOnt9fX0.hjbcLxEAyAQe4rJVeqtB2EfprZIJYnp7LtcS3kuukW67q8K_IilkKth52YN7Ai8sFqxkJhwBv0VcyrzavRXn_w",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "aud is a list",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOlsibm90ZXMiLCJvdGhlciJdLCJzdWIiOiIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCJpYXQiOjE3OTIxNDAzNTksImV4cCI6MTc5MjE0MDQ3OSwianRpIjoibG9nb3V0LTEiLCJzaWQiOiJrZXljbG9hay1zZXNzaW9uLTEiLCJldmVudHMiOnsiaHR0cDovL3NjaGVtYXMub3BlbmlkLm5ldC9ldmVudC9iYWNrY2hhbm5lbC1sb2dvdXQiOnt9fX0.R5MtzkGSUoZgTxoLUaBNVTHjYdoAkfmQIuj0wHK5ekTqNnJRdUJwiVZvJScvDMYDLLacGFpolBpS09XM1AxPfw",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "no sub",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.aaMezdjToIUHlZlLcAwFlM1j8J6d3xVmZG4PX_pljjBgIp_ZSX4_vQXBXZn80_5g8eCKkvgsGXTSPlpJVvgqwQ",
+    "valid": true,
+    "sid": "keycloak-session-1"
+   },
+   {
+    "name": "no sid",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.wnvxEWryN8o4ux4xOgCV99Vtid9gODHl8v5LFl11tW6-Q_l9-HLr7SUZrpiRCp7thFW_RGjX8uUv4KmRfATOKA",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "an empty sid",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6IiIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.LBRwBiop-lHTuY0gZhlCjI_GWkzuBjiXkXrrRKSAvcEVXmPyVQB911h9tExyZp1ZKW9fdpg8R0z_r9uI16eQ7Q",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "no exp, issued 331 seconds ago",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDAyOSwianRpIjoibG9nb3V0LTEiLCJzaWQiOiJrZXljbG9hay1zZXNzaW9uLTEiLCJldmVudHMiOnsiaHR0cDovL3NjaGVtYXMub3BlbmlkLm5ldC9ldmVudC9iYWNrY2hhbm5lbC1sb2dvdXQiOnt9fX0.3EHPScu6xepELoM0C9p_LhuUp212ZG23eydxhofqR7arwi3-ZtJXyLtWhkHmxSZ4Wy10okMQUKbxwXUR8Jf3ew",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "no iat",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImV4cCI6MTc5MjE0MDQ3OSwianRpIjoibG9nb3V0LTEiLCJzaWQiOiJrZXljbG9hay1zZXNzaW9uLTEiLCJldmVudHMiOnsiaHR0cDovL3NjaGVtYXMub3BlbmlkLm5ldC9ldmVudC9iYWNrY2hhbm5lbC1sb2dvdXQiOnt9fX0.Dusxien2XaXq1bSKVNaNErjPrBNyApdygQIFYoelw5wIf6Jstch9WvMP4IRM5jVTguEb_6Tsz1ddfYphrD5qfg",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "issued 60 seconds ahead",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDQyMCwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.eom6E9dxd-mLg-8fLJewrfXdi_PwGT6ySu6O5OtLsxabYcnQeMni3eI7OQz-FvfWXYZ34pbHHZCDVBnai-46PQ",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "expired",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDE2MCwiZXhwIjoxNzkyMTQwMzAwLCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.fNc3QpkBEOXMcemkHvRvQ9Y6gvRh9AZeXlTvzU00T9Ym6EAxMNPTbxX-pQaj_Nq9O8EWY-R7hdbvunMgebFjhQ",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "another audience",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJiaWxsaW5nIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzU5LCJleHAiOjE3OTIxNDA0NzksImp0aSI6ImxvZ291dC0xIiwic2lkIjoia2V5Y2xvYWstc2Vzc2lvbi0xIiwiZXZlbnRzIjp7Imh0dHA6Ly9zY2hlbWFzLm9wZW5pZC5uZXQvZXZlbnQvYmFja2NoYW5uZWwtbG9nb3V0Ijp7fX19.y5ujY4fHMkBHbsVXWb3dHhs_FURJil8dyz6LAGqfyb1aCofD2YSBovtNWvp99foHZQluyIJJLI-iVHDXZhoEqg",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "another issuer",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLm90aGVyLmV4YW1wbGUvcmVhbG1zL21hdHVyYSIsImF1ZCI6Im5vdGVzIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzU5LCJleHAiOjE3OTIxNDA0NzksImp0aSI6ImxvZ291dC0xIiwic2lkIjoia2V5Y2xvYWstc2Vzc2lvbi0xIiwiZXZlbnRzIjp7Imh0dHA6Ly9zY2hlbWFzLm9wZW5pZC5uZXQvZXZlbnQvYmFja2NoYW5uZWwtbG9nb3V0Ijp7fX19.yJxVNSscpLk7_4r9HCCNmw0JR1ixG0hAz0cdZclBIyq9s8lLmg6RMVgDeQ7sCpat1LXLizO-3YjxnjR1uHDarQ",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "no events",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSJ9.4lH83WIUXUQnjrUSoC_zRjVvCepd-_5-rSNv1d4rhLu9b4z9VVHH0NhWslZJAkgcw1lWdIiGyqT6sbAL0kJzdw",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "another event",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwczovL290aGVyLmV4YW1wbGUvZXZlbnQiOnt9fX0.VqweB5caslEON6DzDPN4JElz__GQx9fdlarPXpplqcPFNy_3lqhafEj-6a_WNeO06jK3AuNKN8tPhzhYwUcJbw",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "events is not an object",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6Imh0dHA6Ly9zY2hlbWFzLm9wZW5pZC5uZXQvZXZlbnQvYmFja2NoYW5uZWwtbG9nb3V0In0.bDq0OM9TOHLMa7wvy3XsgtffNXvSSLzMW-ooB-PdkC6GRLLEAf0jkg-ZYIQm2V5Igm9WTkH1ZxoyjJtF1ga6qg",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "a nonce",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319LCJub25jZSI6Im4tMSJ9.jL7WDDvBMc98Qx4iWAvzYJoDYQ5RuBVJKKDUITNPf7IBY91vBAM3P3dTuy0nZez8uYOsTXMP8DdMCQWSFhxUKg",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "an access token",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6IkpXVCJ9.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSJ9.GKBGsPi3jYWWJN5FUwStzd9ppBB1x1pdM9vDNovzX1FPdQYJdFCY3LR7ap-8KOFiMXYhLnOWDJ_0KoR01sVjJw",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "an access token with the event",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6IkpXVCJ9.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.o0XvD8jMiEjPurJyASwq-Hti6M0CVplbobDd0RBIksZhTdMkIlzleRhCfGyIUAwlcfecxAt2AcgyXdTURduM7g",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "an ID token with the event",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6IkpXVCJ9.eyJ0eXAiOiJJRCIsImlzcyI6Imh0dHBzOi8vaWQuZXhhbXBsZS5jb20vcmVhbG1zL21hdHVyYSIsImF1ZCI6Im5vdGVzIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzU5LCJleHAiOjE3OTIxNDA0NzksImp0aSI6ImxvZ291dC0xIiwic2lkIjoia2V5Y2xvYWstc2Vzc2lvbi0xIiwiZXZlbnRzIjp7Imh0dHA6Ly9zY2hlbWFzLm9wZW5pZC5uZXQvZXZlbnQvYmFja2NoYW5uZWwtbG9nb3V0Ijp7fX19.K4OeETWkT_XBCdTctDGxujxRwhSOUeZ-4hxvce2gIzZsb-7UgKMiDX4BsqlmwQWTN6Lrj6aj-mgHITp8VP-sFQ",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "an at+jwt header",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImF0K2p3dCJ9.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.Si6_jPOkqYFfrC9m4m0an4ynA4gJ7AqizmiuEPMHULuzjDabCRpsbAKROtI2jFGGrQZbTPFjz4Z913SxE28IXw",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "signed by an unknown key",
+    "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InNpZ25pbi1rZXktMSIsInR5cCI6ImxvZ291dCtqd3QifQ.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.l2lBycVVut_qwXRgeohyclBXK_JfBuVHXo04mV9baqMsN3J5-yCAsab2ezmBAA-kCa_E4DO7VVzLGsHRDfhl9g",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "alg none",
+    "token": "eyJhbGciOiJub25lIiwia2lkIjoic2lnbmluLWtleS0xIiwidHlwIjoibG9nb3V0K2p3dCJ9.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDM1OSwiZXhwIjoxNzkyMTQwNDc5LCJqdGkiOiJsb2dvdXQtMSIsInNpZCI6ImtleWNsb2FrLXNlc3Npb24tMSIsImV2ZW50cyI6eyJodHRwOi8vc2NoZW1hcy5vcGVuaWQubmV0L2V2ZW50L2JhY2tjaGFubmVsLWxvZ291dCI6e319fQ.",
+    "valid": false,
+    "sid": null
+   },
+   {
+    "name": "not a token",
+    "token": "logout",
+    "valid": false,
+    "sid": null
+   }
+  ]
+ }
+}

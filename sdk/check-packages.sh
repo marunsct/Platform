@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Pack each SDK as it would be published, install it into an empty project, and verify a test token with it.
+# Pack each SDK as it would be published, install it into an empty project, and verify a test token with it; of the
+# React components, render them on a server.
 #
-#   sdk/check-packages.sh [typescript] [python] [go]     (default: all three)
+#   sdk/check-packages.sh [typescript] [python] [go] [react]     (default: all four)
 #
 # Needs node and npm, uv, and go for the SDKs checked.
 set -euo pipefail
@@ -40,6 +41,7 @@ for (const name of ["createPortal", "authorizationUrl", "exchangeCode", "refresh
 }
 await assert.rejects(portal.fetchApps({ matura: "http://matura.example.com", organisation: "demo" }, "token"));
 console.log("typescript: @matura/sdk/portal loads from the packed SDK");
+assert.equal(typeof (await import("@matura/sdk/signin")).createSignIn, "function");
 JS
     node main.js
 
@@ -56,7 +58,8 @@ const portal = require("@matura/sdk/portal");
   assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
   await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
   assert.equal(typeof portal.createPortal, "function");
-  console.log("typescript: require() of the packed SDK and its portal entry works");
+  assert.equal(typeof require("@matura/sdk/signin").createSignIn, "function");
+  console.log("typescript: require() of the packed SDK, its portal and its sign-in entry works");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -64,12 +67,13 @@ const portal = require("@matura/sdk/portal");
 JS
     node main.cjs
 
-    # both entries have types for ES modules, for CommonJS, and for projects on the older module resolution
+    # every entry has types for ES modules, for CommonJS, and for projects on the older module resolution
     npm install --no-audit --no-fund "@types/node@$(node -p "require('$sdk/typescript/package.json').devDependencies['@types/node']")"
     cat > use.ts <<'TS'
 import { Verifier } from "@matura/sdk";
 import { createPortal } from "@matura/sdk/portal";
-export const made: unknown[] = [Verifier, createPortal];
+import { createSignIn } from "@matura/sdk/signin";
+export const made: unknown[] = [Verifier, createPortal, createSignIn];
 TS
     cp use.ts use.mts
     cp use.ts use.cts
@@ -177,11 +181,60 @@ GO
     go run ./pg
 }
 
-for target in "${@:-typescript python go}"; do
+check_react() {
+    mkdir -p "$tmp/react/app"
+    (cd "$sdk/react" && rm -rf dist && npm ci --ignore-scripts --no-audit --no-fund &&
+        npm pack --pack-destination "$tmp/react") # pack runs "prepare", which builds dist/
+    cd "$tmp/react/app"
+    echo '{"name": "empty", "private": true, "type": "module"}' > package.json
+    # the oldest React the package declares
+    npm install --no-audit --no-fund "$tmp"/react/*.tgz react@18 react-dom@18 @types/react@18
+    package=node_modules/@matura/react
+    test -f "$package/LICENSE"
+    test -f "$package/styles.css"
+    # a framework with server components reads this mark at the top of each file
+    for file in "$package"/dist/*.js "$package"/dist/cjs/*.js; do
+        grep -qx '"use client";' <<< "$(head -n 3 "$file")" || { echo "react: $file is not marked \"use client\"" >&2 && exit 1; }
+    done
+    cat > main.js <<'JS'
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+assert.match(require.resolve("@matura/react"), /dist[\\/]cjs[\\/]index\.js$/);
+require.resolve("@matura/react/styles.css");
+for (const [React, server, matura] of [
+  [await import("react"), await import("react-dom/server"), await import("@matura/react")],
+  [require("react"), require("react-dom/server"), require("@matura/react")],
+]) {
+  const h = React.createElement;
+  const page = h(matura.MaturaProvider, null, h(matura.SignInButton, { returnTo: "/notes" }), h(matura.UserMenu), h(matura.SignOutButton));
+  const html = server.renderToString(page);
+  assert.match(html, /<a href="\/auth\/sign-in\?return_to=%2Fnotes" class="matura-sign-in">Sign in<\/a><form action="\/auth\/sign-out"/);
+}
+console.log("react: the packed components render on a server with React 18, from ES modules and CommonJS");
+JS
+    node main.js
+
+    cat > use.tsx <<'TS'
+import { MaturaProvider, UserMenu, useUser } from "@matura/react";
+export const page = <MaturaProvider basePath="/auth"><UserMenu className="menu" /></MaturaProvider>;
+export const mayWrite = (): boolean => useUser().can("note.write");
+TS
+    tsc="$sdk/react/node_modules/.bin/tsc"
+    strict=(--noEmit --strict --target ES2022 --types react --lib ES2023,DOM --jsx react-jsx)
+    "$tsc" "${strict[@]}" --module nodenext use.tsx
+    "$tsc" "${strict[@]}" --module esnext --moduleResolution bundler use.tsx
+    echo '{"name": "empty", "private": true, "type": "commonjs"}' > package.json
+    "$tsc" "${strict[@]}" --module nodenext use.tsx
+    echo "react: the packed types resolve from ES modules and CommonJS"
+}
+
+for target in "${@:-typescript python go react}"; do
     for t in $target; do
         case "$t" in
-        typescript | python | go) (check_"$t") ;;
-        *) echo "unknown SDK: $t (typescript, python or go)" >&2 && exit 2 ;;
+        typescript | python | go | react) (check_"$t") ;;
+        *) echo "unknown SDK: $t (typescript, python, go or react)" >&2 && exit 2 ;;
         esac
     done
 done

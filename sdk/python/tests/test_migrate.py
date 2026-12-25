@@ -142,6 +142,25 @@ def test_one_command_migrates_all_three_modes_and_a_failure_stops_nobody(fake, t
     assert [t for what, t in fake.calls if what == "ready"] == [broken]
 
 
+@pytest.mark.parametrize(("given", "used"), [
+    ({"MATURA_APP_SECRET": "own"}, "own"),
+    ({"MATURA_CLIENT_SECRET": "older name"}, "older name"),
+    ({"MATURA_APP_SECRET": "own", "MATURA_CLIENT_SECRET": "the sign-in client's"}, "own"),
+    ({}, None),
+])
+def test_the_command_reads_the_apps_own_secret(monkeypatch, capsys, given, used):
+    for name in ("MATURA_APP_SECRET", "MATURA_CLIENT_SECRET", "MATURA_CLIENT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"MATURA_API": "http://localhost:1", "MATURA_APP": "notes", **given}.items():
+        monkeypatch.setenv(name, value)
+    secrets = []
+    monkeypatch.setattr("matura.migrate.SyncMaturaAPI", lambda _url, _app, _id, secret, **_: secrets.append(secret))
+    with pytest.raises(SystemExit):
+        main(["--all-tenants", "--alembic", "no-such-file.ini"])
+    assert secrets == ([used] if used else [])
+    assert used or "MATURA_APP_SECRET" in capsys.readouterr().err
+
+
 def test_shared_tenants_are_one_run_and_share_its_failure(fake):
     shared = [fake.tenant("shared"), fake.tenant("shared")]
     other = fake.tenant("schema")

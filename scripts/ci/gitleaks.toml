@@ -6,3 +6,16 @@ useDefault = true
 description = "the SDKs' shared test vectors: tokens signed with keys made for them (scripts/gen_contract_vectors.py)"
 targetRules = ["jwt"]
 paths = ['''^docs/contract/test-vectors\.json$''']
+
+[[allowlists]]
+description = "the sign-in kit's test vectors: session secrets, sealed values and tokens made for them (scripts/gen_signin_vectors.py)"
+targetRules = ["jwt", "generic-api-key"]
+paths = ['''^docs/contract/signin-vectors\.json$''']
+
+[[allowlists]]
+description = "the sign-in kits' tests: session secrets made up for them"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^sdk/python/tests/(fake_realm|test_signin)\.py$''',
+  '''^sdk/go/maturasignin/signin_test\.go$''',
+]
