@@ -1045,6 +1045,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `docs/contract/signin-vectors.json`.
 - **Python SDK: `matura.signin`** signs people in to a FastAPI app: `signin.install(app)` adds the routes, `signin.require()`
   gives a route its session, with a permission, a second factor or a bearer token ([README](sdk/python/README.md#sign-people-in)).
+- **Examples for Next.js and Express**: Notes on the TypeScript sign-in kit; the Next.js one also uses the React components
+  ([Next.js](examples/nextjs/README.md), [Express](examples/express/README.md)).
 - **`@matura/sdk/signin`** signs people in to an Express, Next.js or other TypeScript app: it mounts the routes of contract
   §13, protects your own, and keeps the tokens out of the browser ([README](sdk/typescript/README.md)).
 - **Go SDK: sign-in for net/http.** The package `…/sdk/go/maturasignin` mounts sign-in, sign-out and switching organisation,

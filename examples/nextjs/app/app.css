@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 0 auto; padding: 0 1rem; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; min-height: 2rem; padding: 1rem 0; }
+header > a:first-child { margin-inline-end: auto; }
+input, button { font: inherit; }
