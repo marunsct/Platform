@@ -1047,6 +1047,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   gives a route its session, with a permission, a second factor or a bearer token ([README](sdk/python/README.md#sign-people-in)).
 - **`@matura/sdk/signin`** signs people in to an Express, Next.js or other TypeScript app: it mounts the routes of contract
   §13, protects your own, and keeps the tokens out of the browser ([README](sdk/typescript/README.md)).
+- **Go SDK: sign-in for net/http.** The package `…/sdk/go/maturasignin` mounts sign-in, sign-out and switching organisation,
+  and protects your routes; no token reaches the browser ([README](sdk/go/README.md#sign-people-in-nethttp)).
+  `Verifier.VerifyLogoutToken` checks back-channel logout tokens.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).

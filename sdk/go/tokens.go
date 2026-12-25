@@ -176,33 +176,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Principal, error)
 // VerifyClaims checks a token, also against Revocations, and returns its claims. Errors wrap ErrInvalidToken, or
 // ErrKeysUnavailable when no signing key could be loaded.
 func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[2] == "" {
-		return nil, invalid("malformed token")
-	}
-	header, err := b64JSON(parts[0])
+	header, claims, err := v.signed(ctx, token)
 	if err != nil {
 		return nil, err
-	}
-	alg, _ := header["alg"].(string)
-	if !slices.Contains(Algorithms, alg) {
-		return nil, invalid("the algorithm %v is not allowed", header["alg"])
-	}
-	kid, _ := header["kid"].(string)
-	claims, err := b64JSON(parts[1])
-	if err != nil {
-		return nil, err
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil, invalid("malformed token")
-	}
-	key, err := v.key(ctx, kid, alg)
-	if err != nil {
-		return nil, err
-	}
-	if !signatureOK(alg, key, []byte(parts[0]+"."+parts[1]), sig) {
-		return nil, invalid("signature verification failed")
 	}
 	if err := v.checkClaims(claims); err != nil {
 		return nil, err
@@ -220,6 +196,37 @@ func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, err
 		}
 	}
 	return c, nil
+}
+
+// signed checks a token's form and signature only, and returns its header and claims.
+func (v *Verifier) signed(ctx context.Context, token string) (header, claims map[string]any, err error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[2] == "" {
+		return nil, nil, invalid("malformed token")
+	}
+	if header, err = b64JSON(parts[0]); err != nil {
+		return nil, nil, err
+	}
+	alg, _ := header["alg"].(string)
+	if !slices.Contains(Algorithms, alg) {
+		return nil, nil, invalid("the algorithm %v is not allowed", header["alg"])
+	}
+	kid, _ := header["kid"].(string)
+	if claims, err = b64JSON(parts[1]); err != nil {
+		return nil, nil, err
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, nil, invalid("malformed token")
+	}
+	key, err := v.key(ctx, kid, alg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !signatureOK(alg, key, []byte(parts[0]+"."+parts[1]), sig) {
+		return nil, nil, invalid("signature verification failed")
+	}
+	return header, claims, nil
 }
 
 func signatureOK(alg string, key crypto.PublicKey, data, sig []byte) bool {
@@ -249,14 +256,27 @@ func (v *Verifier) checkClaims(c map[string]any) error {
 			return invalid("the token has no %q claim", name)
 		}
 	}
+	if err := v.checkTimesAndParties(c); err != nil {
+		return err
+	}
+	if sub, ok := c["sub"].(string); !ok || sub == "" {
+		return invalid("sub must be a string")
+	}
+	return nil
+}
+
+// checkTimesAndParties checks the times a token has, its issuer and its audience.
+func (v *Verifier) checkTimesAndParties(c map[string]any) error {
 	now := float64(v.now().UnixNano()) / 1e9
 	leeway := v.leeway.Seconds()
-	exp, ok := c["exp"].(float64)
-	if !ok {
-		return invalid("exp must be a number")
-	}
-	if exp <= now-leeway {
-		return invalid("token expired")
+	if exp, present := c["exp"]; present {
+		n, ok := exp.(float64)
+		if !ok {
+			return invalid("exp must be a number")
+		}
+		if n <= now-leeway {
+			return invalid("token expired")
+		}
 	}
 	if nbf, present := c["nbf"]; present {
 		n, ok := nbf.(float64)
@@ -296,9 +316,6 @@ func (v *Verifier) checkClaims(c map[string]any) error {
 	}
 	if !found {
 		return invalid("audience doesn't match")
-	}
-	if sub, ok := c["sub"].(string); !ok || sub == "" {
-		return invalid("sub must be a string")
 	}
 	return nil
 }
