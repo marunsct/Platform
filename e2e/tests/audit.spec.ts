@@ -20,7 +20,7 @@ test("owner: exports today's events and sees why a destination fails", async ({ 
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   await page.getByLabel("From").fill(today);
   await page.getByLabel("To", { exact: true }).fill(today);
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export" }).click()]);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export", exact: true }).click()]);
   expect(download.suggestedFilename()).toBe(`audit-${tenant.slug}-from-${today}-to-${today}.ndjson`);
   const events = readFileSync((await download.path())!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(events.map((e) => e.action)).toContain("tenant.created");
