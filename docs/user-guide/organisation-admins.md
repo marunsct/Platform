@@ -461,8 +461,8 @@ are there too, with the address they came from.
 
 Each entry is a sentence, such as "Ana Ito gave Ben Okoro the role editor in Notes." It uses today's names; someone who
 has left and changed their account since shows as a short id. An entry that begins with an app's name, such as "Notes: Ana
-Ito: Exported 3 notes.", was written by that app about what happened inside it. Open an entry to see its code (`grant.added`) and its data;
-exports hold the codes.
+Ito: Exported 3 notes.", was written by that app about what happened inside it. Open an entry to see its code
+(`grant.added`) and its data; exports hold the codes.
 
 1. Open **Audit log**. Choose under **What**: people, access, apps, sign-in and security, agents or the organisation.
    Filter also by who did it and by date. Click an entry to see its details.
