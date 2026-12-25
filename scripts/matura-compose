@@ -15,6 +15,10 @@
 #                                        back up, test the backup, build the new version, start it, check the result
 #   matura-compose rollback [--yes-replace-the-data]
 #                                        return to the version before the last upgrade (with the option: and to its data)
+#   matura-compose adopt [--check]       move a development stack (deploy/compose/compose.yaml, real sign-in) here, with its
+#                                        data; --check only looks. It asks what init asks, or takes init's options, and
+#                                        --from <project> when there are several. The old stack is stopped, never changed
+#   matura-compose adopt --back          stop this installation and start the development stack again
 #   matura-compose logs [service]        the last lines of the logs
 #   matura-compose ca                    the root certificate to install on your devices (--tls internal)
 #   matura-compose down                  stop everything; the data stays
@@ -39,9 +43,10 @@ repo=$(dirname "$(dirname "$self")")
 file=$repo/deploy/compose/compose.prod.yaml
 home=$(realpath -m -- "${MATURA_HOME:-$HOME/matura}")
 env=$home/prod.env more=$home/maturad.env backups=$home/backups state=$home/state
-last=$state/last-upgrade.env deployed=$state/deployed unfinished=$state/unfinished-restore
+last=$state/last-upgrade.env deployed=$state/deployed unfinished=$state/unfinished-restore adopted=$state/adopt
 smtp_password_given=${MATURA_SMTP_PASSWORD-}
 identity=${MATURA_BACKUP_IDENTITY:-}
+old_admin_password_given=${MATURA_OLD_KEYCLOAK_PASSWORD-}
 umask 077
 # Compose takes a variable of the shell before the one of the file: a development stack's must not get in here
 for name in $(compgen -e); do
@@ -49,7 +54,7 @@ for name in $(compgen -e); do
 done
 
 declare -A conf=()
-project="" tag="" installation="" undo_to="" tee_pid="" temp=""
+project="" tag="" installation="" undo_to="" tee_pid="" temp="" adopting=""
 profiles=()
 dbs=(matura keycloak openfga)
 declare -A owner=([matura]=matura_owner [keycloak]=keycloak [openfga]=openfga)
@@ -65,6 +70,9 @@ on_exit() {
   if [ -n "$undo_to" ]; then
     if (move_checkout reset -q --keep "$undo_to"); then echo "The checkout is back at ${undo_to:0:12}. What ran before still runs."
     else echo "The checkout could not be put back. Do it with: git -C $repo reset --keep $undo_to"; fi
+  fi
+  if [ -n "$adopting" ] && [ "$status" != 0 ]; then
+    printf '\nThe development stack is stopped, and its data is as it was.\n  To go on with the move: %s adopt\n  To go back to it:       %s adopt --back\n' "$self" "$self" >&2
   fi
   if [ -n "$tee_pid" ]; then
     exec >&3 2>&4
@@ -246,6 +254,13 @@ load() {
   [ "${conf[MATURA_OPENFGA]}" != on ] || profiles=(--profile openfga)
   need_docker
   check_ours
+  # until a move is complete, what is here is half of it, with the published passwords of the development stack
+  if [ "$(stage)" = moving ]; then
+    case "$command" in adopt | restore | status | logs | down) ;;
+    *) die "a move from the development stack is not finished. Go on with it: $self adopt
+Or go back to that stack: $self adopt --back" ;;
+    esac
+  fi
 }
 
 # check_ours: what carries this project's name in Docker was made with this prod.env
@@ -310,10 +325,11 @@ have_images() {
   docker image inspect "$project-maturad:$1" >/dev/null 2>&1 && docker image inspect "$project-keycloak:$1" >/dev/null 2>&1
 }
 build() { clean_checkout; parallel=1 compose build; } # one after the other: 4 GB of memory
-counts() {
+new_matura() { sql -d matura -c "$1"; }
+counts() { # counts [query command]: of this installation, or of the stack that the command asks
   local t
   for t in tenant app_user membership role_grant app tenant_app workspace invitation; do
-    printf '%s %s\n' "$t" "$(sql -d matura -c "select count(*) from $t")"
+    printf '%s %s\n' "$t" "$("${1:-new_matura}" "select count(*) from $t")"
   done
 }
 
@@ -349,9 +365,9 @@ trouble() { # trouble <what> <service…>: stops, with what helps to find the ca
   die "$what"
 }
 
-check_ports() {
+check_ports() { running caddy || free_ports; }
+free_ports() {
   local p
-  running caddy && return 0
   for p in 80 443; do
     if (exec 5<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
       die "another program has port $p, which Matura's proxy needs. Stop it (sudo ss -ltnp 'sport = :$p' names it)"
@@ -392,6 +408,7 @@ bring_up() {
 # --- commands ---------------------------------------------------------------------------------------------------------
 
 declare -A asked=([MATURA_HOST]="--host" [MATURA_LOGIN_HOST]="--login-host" [MATURA_TLS]="--tls")
+tell() { if [ -t 0 ]; then printf '\n%s\n' "$*"; fi; } # what a question is about, for a person who is asked
 # ask <KEY> <question> [default]: the flag's value, else a person's answer, else what the file had or the default
 ask() {
   local key=$1 answer default=${conf[$1]:-${3:-}}
@@ -445,11 +462,16 @@ Bring back your copy of that file: new keys cannot open that data. (Or take anot
     check_ours
   fi
 
+  tell "This server needs two names of its own that every device which signs in can find, in public DNS, in your router or in
+each device's hosts file. After the first start they stay as they are: passkeys and apps hold them."
   ask MATURA_HOST "Name under which people reach Matura, such as id.example.com"
   ask MATURA_LOGIN_HOST "Name of the sign-in pages, such as login.example.com"
-  if [ -n "$data" ] && [ "$had_host $had_login" != "${conf[MATURA_HOST]} ${conf[MATURA_LOGIN_HOST]}" ]; then
+  if [ -n "$data" ] && [ "$(stage)" != moving ] && [ "$had_host $had_login" != "${conf[MATURA_HOST]} ${conf[MATURA_LOGIN_HOST]}" ]; then
     die "the names cannot be changed any more: Keycloak's realm, passkeys and every app hold them (now $had_host and $had_login)"
   fi
+  tell "A certificate proves to browsers that they reached this server. Do the names above exist in public DNS, and can the
+internet reach ports 80 and 443 of this machine? Then answer acme, and the rest happens by itself. For a home or office
+network answer internal: you then install one file on each device. With a certificate of your own for both names: files."
   ask MATURA_TLS "Certificates: acme (public names that the internet reaches), internal (an authority of its own) or files (yours)"
   case "${conf[MATURA_TLS]}" in
   files)
@@ -461,6 +483,8 @@ Bring back your copy of that file: new keys cannot open that data. (Or take anot
     conf[MATURA_TLS_CERT]="" conf[MATURA_TLS_KEY]="" ;;
   *) conf[MATURA_TLS_CERT]="" conf[MATURA_TLS_KEY]="" conf[MATURA_ACME_EMAIL]="" ;;
   esac
+  tell "Matura mails invitations and new passwords through a mail server that you may send with, over TLS. Without one you pass
+invitation links on yourself. (A - takes an answer in brackets away.)"
   ask MATURA_SMTP_HOST "Mail server (may stay empty)"
   if [ -n "${conf[MATURA_SMTP_HOST]}" ]; then
     ask MATURA_SMTP_SECURITY "Its encryption: starttls or tls" starttls
@@ -482,11 +506,15 @@ Bring back your copy of that file: new keys cannot open that data. (Or take anot
   fi
   conf[MATURA_KEYCLOAK_SMTP_STARTTLS]=true conf[MATURA_KEYCLOAK_SMTP_SSL]=false
   if [ "${conf[MATURA_SMTP_SECURITY]}" = tls ]; then conf[MATURA_KEYCLOAK_SMTP_STARTTLS]=false conf[MATURA_KEYCLOAK_SMTP_SSL]=true; fi
+  tell "Only apps that ask Matura who may open which single document need this. Off is right for all others."
   ask MATURA_OPENFGA "Fine-grained permissions with OpenFGA, for apps that ask for them: on or off" off
   conf[MATURA_OPENFGA_URL]=""
   [ "${conf[MATURA_OPENFGA]}" != on ] || conf[MATURA_OPENFGA_URL]=http://openfga:6004
+  tell "Operators manage the whole installation. You can let only some addresses open their pages. Empty is right at home."
   ask MATURA_OPERATOR_ADDRESSES "Addresses operators work from, such as 203.0.113.0/24 (empty: everywhere)"
+  tell "Only a label: customers read it on the trust page and in the security documents."
   ask MATURA_REGION "Where this machine is, such as Tokyo, for the trust page and security documents (may stay empty)"
+  tell "The languages of the sign-in pages and of people's own pages."
   ask MATURA_LANGUAGES "What sign-in and people's own pages are offered in, the default first (en, or en,ja with Japanese)" en
   if [ -n "${flag[MATURA_SUBNET_PREFIX]:-}" ]; then conf[MATURA_SUBNET_PREFIX]=${flag[MATURA_SUBNET_PREFIX]}
   else conf[MATURA_SUBNET_PREFIX]=${conf[MATURA_SUBNET_PREFIX]:-172.30.250}; fi
@@ -557,6 +585,7 @@ TEXT
 No mail server: Matura sends no invitation and no password mail. Admins pass invitation links on themselves, and
 nobody can reset a forgotten password by mail.
 TEXT
+  [ "$command" = init ] || return 0
   cat <<TEXT
 
 Next:  $self up
@@ -644,6 +673,7 @@ command_status() {
     age=$((($(date +%s) - $(stat -c %Y "$newest/SHA256SUMS")) / 3600))
     if [ "$age" -le 48 ]; then ok "newest backup: $newest, $age hours old"; else bad "newest backup: $newest, $age hours old. Do backups still run?"; fi
   else bad "no backup yet: $self backup"; fi
+  if [ "$(stage)" = moving ]; then bad "a move from the development stack is not finished: $self adopt"; fi
   if [ -f "$unfinished" ]; then bad "a restore was interrupted: $self restore $(cat "$unfinished") --yes-replace-the-data"; fi
   [ "$wrong" = 0 ] || { printf '\nSomething is wrong (!!).\n'; return 1; }
   printf '\nAll is well.\n'
@@ -805,14 +835,20 @@ command_restore() {
   mkdir -p "$state"
   echo "$head" | replace "$deployed" 600
   restore_data "$dir"
+  # it took the place of a move that was not finished
+  if [ "$(stage)" = moving ]; then sed 's/^STAGE=.*/STAGE=back/' "$adopted" | replace "$adopted" 600; fi
   bring_up
   say "Restored from $dir. What was there before is in $made"
 }
 
+stage() { [ ! -f "$adopted" ] || field "$adopted" STAGE; } # how far a move from a development stack is, if there was one
+
 # restore_data <dir>: puts the backup in the place of the databases. It is loaded beside them first; until all three
 # change places in one transaction, an interruption leaves the present data as it is.
 restore_data() {
-  local dir=$1 db id key status swap=()
+  local dir=$1 db id key status
+  [ -z "$(field "$dir/matura.info" ADOPTED_FROM 2>/dev/null || true)" ] ||
+    die "$dir is the data of a development stack, with its published passwords: only adopt can put it in place"
   may_open "$dir"
   id=$(field "$dir/matura.info" KEK_ID 2>/dev/null || true)
   if [ -n "$id" ]; then
@@ -826,24 +862,7 @@ Bring back the prod.env of that time, or add that key as MATURA_KEK_PREVIOUS"
   super "$dir" verify /backup || die "the backup is damaged. Nothing was changed"
   say "Backing up what is there now"
   make_backup
-  say "Stopping Matura and sign-in"
-  compose --profile openfga stop caddy maturad migrate keycloak-realm-update keycloak openfga openfga-migrate
-  say "Loading the backup"
-  for db in "${dbs[@]}"; do
-    sql -d postgres -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS ${db}_restoring WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)" \
-      -c "CREATE DATABASE ${db}_restoring OWNER ${owner[$db]}"
-    if compgen -G "$dir/$db.dump*" >/dev/null; then
-      tool "$dir" "${owner[$db]}" "${conf[${owner_password[$db]}]}" restore /backup "$db" "${db}_restoring" ||
-        die "$db could not be loaded. The present data is as it was: $self up"
-    elif [ "$db" = openfga ]; then note "the backup has no openfga database: it starts empty"
-    else die "the backup has no $db database. The present data is as it was: $self up"; fi
-    swap+=(-c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db'"
-      -c "ALTER DATABASE $db RENAME TO ${db}_replaced" -c "ALTER DATABASE ${db}_restoring RENAME TO $db")
-  done
-  echo "$dir" | replace "$unfinished" 600 # until the steps below are done, nothing serves
-  sql -1 -o /dev/null -d postgres "${swap[@]}" || { rm -f "$unfinished"; die "the databases could not change places. The present data is as it was: $self up"; }
-  ok "the restored databases are in place"
-  compose run --rm --no-deps migrate || trouble "the restored database could not be migrated" postgres
+  load_data "$dir"
   say "Comparing with Keycloak"
   compose up -d --no-build --wait keycloak || trouble "Keycloak did not start" keycloak
   status=0
@@ -854,8 +873,459 @@ Bring back the prod.env of that time, or add that key as MATURA_KEK_PREVIOUS"
     [ -n "$repair" ] || note "to repair what can be repaired without losing anything, run the same command again with --repair" ;;
   *) die "the comparison failed. Finish the restore by running the same command again" ;;
   esac
-  for db in "${dbs[@]}"; do sql -d postgres -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)"; done
+  drop_replaced
   rm -f "$unfinished"
+}
+drop_replaced() { local db; for db in "${dbs[@]}"; do sql -d postgres -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)"; done; }
+
+# load_data <dir>: stops what serves, loads a backup beside the databases, changes them over, and migrates them
+load_data() {
+  local dir=$1 db swap=()
+  say "Stopping Matura and sign-in"
+  compose --profile openfga stop caddy maturad migrate keycloak-realm-update keycloak openfga openfga-migrate
+  say "Loading the backup"
+  for db in "${dbs[@]}"; do
+    sql -d postgres -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS ${db}_restoring WITH (FORCE)" -c "DROP DATABASE IF EXISTS ${db}_replaced WITH (FORCE)" \
+      -c "CREATE DATABASE ${db}_restoring OWNER ${owner[$db]}"
+    if compgen -G "$dir/$db.dump*" >/dev/null; then
+      tool "$dir" "${owner[$db]}" "${conf[${owner_password[$db]}]}" restore /backup "$db" "${db}_restoring" ||
+        die "$db could not be loaded. The present data is as it was: $self up"
+      [ -z "$adopting" ] || diff <(every_count "${db}_restoring") <(LC_ALL=C sort "$dir/$db.counts") >/dev/null ||
+        die "the copy of $db does not have the rows of the original"
+    elif [ "$db" = openfga ]; then note "the backup has no openfga database: it starts empty"
+    else die "the backup has no $db database. The present data is as it was: $self up"; fi
+    swap+=(-c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db'"
+      -c "ALTER DATABASE $db RENAME TO ${db}_replaced" -c "ALTER DATABASE ${db}_restoring RENAME TO $db")
+  done
+  [ -n "$adopting" ] || echo "$dir" | replace "$unfinished" 600 # until the steps below are done, nothing serves
+  sql -1 -o /dev/null -d postgres "${swap[@]}" || { rm -f "$unfinished"; die "the databases could not change places. The present data is as it was: $self up"; }
+  ok "the restored databases are in place"
+  compose run --rm --no-deps migrate || trouble "the restored database could not be migrated" postgres
+}
+
+# --- a development stack moves here -----------------------------------------------------------------------------------
+
+# Its containers are looked at, stopped and started again, by their ids; nothing in it is changed or removed.
+declare -A old=() # service: container
+old_project="" old_commit="" old_folder=""
+# the services of deploy/compose/compose.yaml in the order they start; whatever else carries the project's name is an
+# app, and is left alone
+old_services=(postgres openfga-migrate openfga valkey sign-in-mode-check mailpit keycloak keycloak-dev-setup keycloak-realm-update maturad)
+# what maturad has in that file, and is asked for, carried over or replaced by hand here
+old_known=" ENV AUTH ISSUER JWKS_URL DATABASE_URL MIGRATE_DATABASE_URL KEK KEK_PREVIOUS INTERNAL_TOKEN KEYCLOAK_URL KEYCLOAK_CLIENT_SECRET \
+PUBLIC_URL SMTP_ADDR SMTP_FROM SMTP_USER SMTP_PASSWORD OPENFGA_URL OPENFGA_TOKEN OPERATOR_SECOND_FACTOR LANGUAGES MCP_CLIENT_HOSTS REGION \
+SOCIAL_GOOGLE_CLIENT_ID SOCIAL_GOOGLE_CLIENT_SECRET SOCIAL_GITHUB_CLIENT_ID SOCIAL_GITHUB_CLIENT_SECRET ASSISTANT EXTERNAL_PORTALS "
+
+old_env() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${old[$1]}" | sed -n "s/^$2=//p" | head -n 1; }
+old_running() { [ -n "${old[$1]:-}" ] && [ "$(docker inspect -f '{{.State.Running}}' "${old[$1]}")" = true ]; }
+old_sql() { docker exec "${old[postgres]}" psql -X -q -At -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "$2" </dev/null; }
+old_address() { docker port "${old[$1]}" "$2/tcp" | awk '/^127/ && !n++'; } # where this computer reaches it
+old_ready() { docker exec "${old[postgres]}" pg_isready -q -h 127.0.0.1 -U postgres </dev/null; }
+old_counts() { counts old_matura; }
+old_matura() { old_sql matura "$1"; }
+
+find_old() { # find_old [project]: the development stack's containers
+  local want=${1:-} id p mark service once stacks=()
+  for id in $(docker ps -aq --filter label=com.docker.compose.service=maturad); do
+    IFS='|' read -r p mark <<<"$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "dev.matura.installation"}}' "$id")"
+    [ -n "$mark" ] || [[ " ${stacks[*]} " = *" $p "* ]] || stacks+=("$p") # a mark: made by this script, for real use
+  done
+  if [ -n "$want" ]; then
+    [[ " ${stacks[*]} " = *" $want "* ]] || die "Docker has no development stack of Matura called '$want' (it has: ${stacks[*]:-none})"
+  else
+    [ "${#stacks[@]}" != 0 ] || die "Docker has no development stack of Matura. If yours was removed with 'down', start it first"
+    [ "${#stacks[@]}" = 1 ] || die "there are several development stacks: ${stacks[*]}. Choose one: $self adopt --from <name>"
+    want=${stacks[0]}
+  fi
+  old_project=$want
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=$want"); do
+    IFS='|' read -r service once <<<"$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' "$id")"
+    [ "$once" = True ] || old[$service]=$id
+  done
+}
+
+# look_old: refuses a stack that cannot be moved, and says what it holds
+look_old() {
+  local files n s status
+  for s in maturad postgres keycloak; do
+    [ -n "${old[$s]:-}" ] || die "the stack $old_project has no container for $s. Start it as you always do, then run this again"
+  done
+  [ "$(old_env maturad MATURA_ENV)" = development ] || die "$old_project is not a development stack (MATURA_ENV)"
+  [ "$(old_env maturad MATURA_AUTH)" = oidc ] ||
+    die "$old_project signs people in without passwords (MATURA_AUTH=dev): it has no accounts that could move"
+  [ -z "$(old_env maturad MATURA_DEV_SEED)" ] || die "$old_project is the quick start: the passwords of its people are public, so it does not move"
+  case "$(old_env maturad MATURA_KEK_PROVIDER)" in "" | local) ;; *) die "$old_project keeps its key in a key service, which this command does not know" ;; esac
+  [ -n "$(old_env maturad MATURA_KEK)" ] || die "$old_project has no MATURA_KEK: its stored secrets cannot be opened again"
+  if ! old_running postgres; then
+    [ "$(stage)" = moving ] || die "$old_project does not run. Start it as you always do, then run this again"
+    docker start "${old[postgres]}" >/dev/null
+  fi
+  wait_for 60 old_ready || die "the database of $old_project does not answer"
+  ok "the development stack $old_project"
+
+  files=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "${old[maturad]}")
+  old_folder=$(git -C "$(dirname "${files%%,*}")" rev-parse --show-toplevel 2>/dev/null || true)
+  [ -z "$old_folder" ] || old_commit=$(git -C "$old_folder" rev-parse --verify -q HEAD || true)
+  if [ -z "$old_commit" ]; then note "its checkout is not there any more: make sure that $repo is at least as new as what it was built from"
+  elif git -C "$repo" merge-base --is-ancestor "$old_commit" HEAD 2>/dev/null; then ok "$repo is as new as its checkout, or newer"
+  else die "$old_folder is at ${old_commit:0:12}, which this checkout does not contain, and data does not move to an older version. \
+Bring this one up to date first: git -C $repo pull --ff-only"; fi
+
+  if old_running keycloak; then
+    status=0
+    old_admin || status=$?
+    [ "$status" = 0 ] || die "its Keycloak does not take the administrator's password it was started with. If you changed it: \
+MATURA_OLD_KEYCLOAK_PASSWORD=<the present one> $self adopt"
+    ok "its Keycloak lets the administrator in"
+  elif [ "$(stage)" != moving ]; then die "the Keycloak of $old_project does not run. Start the stack as you always do, then run this again"; fi
+
+  say "What it holds"
+  old_counts | sed 's/^/       /'
+  apps_own=$(old_sql postgres "select string_agg(datname, ' ' order by datname) from pg_database where not datistemplate and datname not in ('postgres', 'matura', 'keycloak', 'openfga') and datname not like 'restore\_test\_%'")
+  if [ -n "$apps_own" ]; then
+    note "its PostgreSQL also has databases of your apps: $apps_own. They do not move: that container (and Valkey's) keeps running for them"
+  fi
+  n=$(old_sql openfga "select case when to_regclass('tuple') is null then 0 else (select count(*) from tuple) end" 2>/dev/null || echo 0)
+  fga_rows=$n
+  [ "$n" = 0 ] || note "$n fine-grained permissions in OpenFGA"
+  while read -r s; do
+    [ -z "$s" ] || [[ $old_known = *" ${s#MATURA_} "* ]] || note "its setting $s is not carried over: if you want it, put it in $more"
+  done <<<"$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${old[maturad]}" | sed -n 's/^\(MATURA_[A-Z0-9_]*\)=..*/\1/p')"
+  for s in "${!old[@]}"; do
+    [[ " ${old_services[*]} " = *" $s "* ]] || note "its container $s is not Matura's: it is left as it is"
+  done
+}
+apps_own="" fga_rows=0
+
+old_admin_password() { if [ -n "$old_admin_password_given" ]; then printf %s "$old_admin_password_given"; else old_env keycloak KC_BOOTSTRAP_ADMIN_PASSWORD; fi; }
+old_admin() { # Keycloak's administrator can sign in; the password goes in through a pipe, never on a command line
+  local at
+  at=$(old_address keycloak "$(old_env keycloak KC_HTTP_PORT)")
+  old_admin_password | curl -s -f -m 20 --noproxy '*' -o /dev/null -d grant_type=password -d client_id=admin-cli \
+    --data-urlencode "username=$(old_env keycloak KC_BOOTSTRAP_ADMIN_USERNAME)" --data-urlencode password@- \
+    "http://$at/realms/master/protocol/openid-connect/token"
+}
+
+# carry_answers: what the development stack was told becomes the default of init's questions
+carry_answers() {
+  local address from
+  address=$(old_env maturad MATURA_SMTP_ADDR)
+  case "$address" in
+  "" | mailpit:*) ;;
+  *)
+    from=$(old_env maturad MATURA_SMTP_FROM)
+    if [[ $from =~ \<([^\>]+)\> ]]; then from=${BASH_REMATCH[1]}; fi
+    conf[MATURA_SMTP_HOST]=${address%:*} conf[MATURA_SMTP_PORT]=${address##*:} conf[MATURA_SMTP_FROM]=$from
+    conf[MATURA_SMTP_USER]=$(old_env maturad MATURA_SMTP_USER) conf[MATURA_SMTP_PASSWORD]=$(old_env maturad MATURA_SMTP_PASSWORD)
+    conf[MATURA_SMTP_SECURITY]=starttls
+    [ "${address##*:}" != 465 ] || conf[MATURA_SMTP_SECURITY]=tls ;;
+  esac
+  [ "$fga_rows" = 0 ] || conf[MATURA_OPENFGA]=on
+  conf[MATURA_LANGUAGES]=$(old_env maturad MATURA_LANGUAGES)
+  conf[MATURA_MCP_CLIENT_HOSTS]=$(old_env maturad MATURA_MCP_CLIENT_HOSTS)
+  conf[MATURA_REGION]=$(old_env maturad MATURA_REGION)
+}
+
+# carry_settings: Google, GitHub and the switches go to maturad.env, unless it has them
+carry_settings() {
+  local name value lines=() carried=""
+  for name in MATURA_SOCIAL_GOOGLE_CLIENT_ID MATURA_SOCIAL_GOOGLE_CLIENT_SECRET MATURA_SOCIAL_GITHUB_CLIENT_ID \
+    MATURA_SOCIAL_GITHUB_CLIENT_SECRET MATURA_ASSISTANT MATURA_EXTERNAL_PORTALS MATURA_OPERATOR_SECOND_FACTOR; do
+    value=$(old_env maturad "$name")
+    # an installation that people had signed in to early on does not ask operators for one unless it is told to
+    [ "$name" != MATURA_OPERATOR_SECOND_FACTOR ] || value=required
+    [ -n "$value" ] && ! grep -q "^$name=" "$more" || continue
+    case "$value" in *[\'\\[:cntrl:]]*) die "$name holds a character that cannot be carried over: put it in $more yourself" ;; esac
+    lines+=("$name='$value'") carried="$carried $name"
+  done
+  [ "${#lines[@]}" != 0 ] || return 0
+  { cat "$more"; printf '%s\n' "${lines[@]}"; } | replace "$more" 600
+  ok "in $more:$carried"
+}
+
+every_count() { # every_count <database>: the rows of every table, as backup.sh writes them down
+  sql -d "$1" -c "SELECT format('%I.%I', schemaname, relname) || ' ' || (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I.%I', schemaname, relname), false, true, '')))[1]::text
+    FROM pg_stat_user_tables" | LC_ALL=C sort
+}
+
+old_backup() { # old_backup <dir> <backup.sh arguments…>: scripts/backup.sh beside the development stack's database
+  local dir=$1 network; shift
+  network=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "${old[postgres]}" | head -n 1)
+  MATURA_BACKUP_URL="postgres://postgres:$(old_env postgres POSTGRES_PASSWORD)@postgres:5432" docker run --rm --init --network "$network" \
+    --user "$(id -u):$(id -g)" -v "$repo/scripts:/tools:ro" -v "$dir:/backup" -e MATURA_BACKUP_URL \
+    "$(docker inspect -f '{{.Config.Image}}' "${old[postgres]}")" bash /tools/backup.sh "$@" </dev/null 9>&-
+}
+
+record() { # record <stage> <backup> <containers>: how far the move is
+  mkdir -p "$state"
+  printf 'STAGE=%s\nFROM=%s\nFOLDER=%s\nBACKUP=%s\nCONTAINERS=%s\n' "$1" "$old_project" "$old_folder" "$2" "$3" | replace "$adopted" 600
+}
+
+# new_secrets: everything the repository publishes for development gets a value of this installation's own. Nothing but
+# this script reaches the databases and Keycloak meanwhile: the proxy is not started
+new_secrets() {
+  local previous name mail=() image
+  say "Sealing the stored secrets under this installation's own key"
+  previous=$(old_env maturad MATURA_KEK) name=$(old_env maturad MATURA_KEK_PREVIOUS)
+  MATURA_KEK_PREVIOUS=$previous${name:+,$name}${conf[MATURA_KEK_PREVIOUS]:+,${conf[MATURA_KEK_PREVIOUS]}} \
+    compose run --rm --no-deps maturad keys rewrap || die "a stored secret could not be sealed again (above: its table and column)"
+  compose run --rm --no-deps maturad keys status || die "a stored secret still needs the development stack's key (above: its table and column)"
+  ok "nothing needs the published key any more"
+
+  say "Giving Keycloak its own passwords and addresses"
+  compose up -d --no-build --wait keycloak || trouble "Keycloak did not start" keycloak
+  image=$(sed -n 's/^ *image: \(python:[^ ]*\).*/\1/p' "$file" | head -n 1)
+  [ -z "${conf[MATURA_SMTP_HOST]}" ] || for name in HOST PORT FROM USER PASSWORD; do
+    mail+=(-e "MATURA_KEYCLOAK_SMTP_$name")
+    export "MATURA_KEYCLOAK_SMTP_$name=${conf[MATURA_SMTP_$name]:-}"
+  done
+  if ! KC_ADMIN_PASSWORD=${conf[KC_BOOTSTRAP_ADMIN_PASSWORD]} MATURA_KEYCLOAK_CLIENT_SECRET=${conf[MATURA_KEYCLOAK_CLIENT_SECRET]} \
+    OLD_ADMIN_USER=$(old_env keycloak KC_BOOTSTRAP_ADMIN_USERNAME) OLD_ADMIN_PASSWORD=$(old_admin_password) \
+    OLD_CLIENT_SECRET=$(old_env maturad MATURA_KEYCLOAK_CLIENT_SECRET) \
+    docker run --rm --init --network "${project}_default" --label "dev.matura.installation=$installation" -v "$repo/keycloak:/keycloak:ro" \
+    -e KC_ADMIN_USER=admin -e KC_ADMIN_PASSWORD -e OLD_ADMIN_USER -e OLD_ADMIN_PASSWORD -e MATURA_KEYCLOAK_CLIENT_SECRET -e OLD_CLIENT_SECRET \
+    -e "MATURA_PUBLIC_URL=https://${conf[MATURA_HOST]}" "${mail[@]}" -e "MATURA_KEYCLOAK_SMTP_AUTH=${conf[MATURA_SMTP_USER]:+true}" \
+    -e "MATURA_KEYCLOAK_SMTP_STARTTLS=${conf[MATURA_KEYCLOAK_SMTP_STARTTLS]}" -e "MATURA_KEYCLOAK_SMTP_SSL=${conf[MATURA_KEYCLOAK_SMTP_SSL]}" \
+    "$image" python3 -I -B /keycloak/adopt_realm.py --url http://keycloak:6002 --issuer "https://${conf[MATURA_LOGIN_HOST]}/realms/matura" \
+    </dev/null 9>&- >"$state/adopt-realm.txt"; then
+    cat "$state/adopt-realm.txt"
+    die "Keycloak still holds something of the development stack. Nothing was opened to anyone"
+  fi
+  for name in HOST PORT FROM USER PASSWORD; do unset "MATURA_KEYCLOAK_SMTP_$name"; done
+  grep -v '^\* ' "$state/adopt-realm.txt" | sed 's/^/       /'
+}
+
+# for_people <query command>: what the move leaves for people to do. The command answers from the one stack or the other
+for_people() {
+  local ask=$1 host=${conf[MATURA_HOST]:-<name>} login=${conf[MATURA_LOGIN_HOST]:-<sign-in name>} line app url at
+  cat <<TEXT
+What changes for people and apps, because the sign-in address changes to https://$login:
+  - Everyone signs in again, at https://$host/portal/ with the same password.
+  - Passkeys and security keys of the old address cannot work at the new one, and are not taken along: people sign in with
+    their password and register them again. Authenticator apps and recovery codes keep working.
+  - Operators are asked for a second factor; whoever has none sets it up at the next sign-in.
+  - Links in invitations that were sent before no longer open: send those invitations again.
+  - Each app needs the new issuer, https://$login/realms/matura, and Matura's new address, https://$host.
+TEXT
+  if [ "${conf[MATURA_TLS]:-internal}" = internal ]; then echo "    With --tls internal it must also trust the root certificate ($self ca)."; fi
+  echo "    The apps, and where their sign-in returns to now (change it in the app's manifest if the app moves too, then: matura app apply):"
+  $ask "select slug || '  ' || coalesce((select string_agg(u, ' ') from jsonb_array_elements_text(manifest->'auth'->'redirect_uris') u), '-') from app order by slug" |
+    sed 's/^/      /'
+  while read -r app url; do
+    [ -n "$url" ] || continue
+    at=${url#*://} at=${at%%[/?]*} at=${at##*@}
+    case "$at" in \[*) at=${at%%]*} at=${at#[} ;; *) at=${at%%:*} ;; esac
+    [[ $at = localhost || $at != *.* || $at = *.internal || $at = *.local || $at = *.lan || $at =~ ^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\. ]] || continue
+    echo "  - $app gets its events at $url, an address inside your network, which Matura outside development calls only"
+    echo "    when you allow it: MATURA_OUTBOUND_ALLOW=$at in $more. A changed address must be https."
+  done <<<"$($ask "select a.slug || ' ' || w.url from webhook_endpoint w join app a on a.id = w.app_id where w.status <> 'disabled' order by 1")"
+  while read -r line; do
+    [ -z "$line" ] || echo "  - The registered server $line: check on the page Services that it can be reached from the new set-up."
+  done <<<"$($ask "select name || ' (' || host || ')' from service_instance order by name" 2>/dev/null || true)"
+}
+
+command_adopt() {
+  local from="" check="" back="" yes="" init=() head had ids="" id s dir running before after n
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --from) [ $# -gt 1 ] || usage; from=$2; shift 2 ;;
+    --from=*) from=${1#--from=}; shift ;;
+    --check) check=1; shift ;;
+    --back) back=1; shift ;;
+    --yes-replace-the-data) yes=1; shift ;;
+    --*=*) init+=("$1"); shift ;;
+    --*) [ $# -gt 1 ] || usage; init+=("$1" "$2"); shift 2 ;;
+    *) usage ;;
+    esac
+  done
+  if [ -n "$back" ]; then
+    [ -z "$from$check$yes${init[*]}" ] || usage
+    adopt_back; return
+  fi
+  [ ! -f "$env" ] || [ "${#init[@]}" = 0 ] || die "$env has the answers already. To go on with them: $self adopt${from:+ --from $from}
+To change one: $self init --force, with the option"
+  need_docker
+  [ "$(stage)" != moving ] || [ -n "$from" ] || from=$(field "$adopted" FROM)
+  if [ "$(stage)" = moved ] && [ -z "$yes" ]; then # the data is here: never copied over again unasked
+    [ -z "$from" ] || [ "$from" = "$(field "$adopted" FROM)" ] || die "the data of $(field "$adopted" FROM) is here already"
+    load; one_at_a_time; log_to adopt; at
+    [ -z "$check" ] || { say "The move is done. To go back: $self adopt --back"; return 0; }
+    check_files; check_ports
+    adopt_finish; return
+  fi
+
+  say "Looking at the development stack"
+  find_old "$from"
+  look_old
+  if [ -f "$env" ]; then
+    load; at_head
+    [ "$fga_rows" = 0 ] || [ "${conf[MATURA_OPENFGA]}" = on ] ||
+      die "the development stack has fine-grained permissions, and $env has them off: $self init --force --openfga on"
+    if [ "$(stage)" != moving ] && docker volume inspect "${project}_prod_pgdata" >/dev/null 2>&1; then had=1; else had=""; fi
+  else had=""; fi
+  if [ -f "$env" ]; then check_ports; else free_ports; fi
+  check_files
+  n=$(free_space)
+  [ -z "$n" ] || [ "$n" -ge 8 ] || die "only $n GB free where Docker keeps its data; the build and the copy need about 8"
+
+  if [ -n "$check" ]; then
+    say "What adopt will do"
+    if [ -f "$env" ]; then echo "  1. Use the settings of $env: https://${conf[MATURA_HOST]}, sign-in at https://${conf[MATURA_LOGIN_HOST]}, certificates: ${conf[MATURA_TLS]}"
+    else echo "  1. Ask for the two names of this server, where certificates come from, and the mail server; make new passwords and keys"; fi
+    cat <<TEXT
+  2. Build Matura while the development stack goes on running (15 minutes, the first time)
+  3. Back up its three databases to $backups, and restore the backup once as a test
+  4. Stop the development stack: from here nobody can sign in, for about five minutes. Its containers and volumes stay as they are
+  5. Copy the databases, and compare the number of rows of every table
+  6. Replace every password and key that is published for development, and prove that the old ones are refused
+  7. Start the new stack and compare organisations, people, roles and apps
+  You can go back at any time: $self adopt --back
+
+TEXT
+    for_people old_matura
+    [ -z "$had" ] || note "this installation was started before: adopt goes on only if it is empty"
+    say "Nothing was changed. To move: $self adopt${from:+ --from $from}"
+    return 0
+  fi
+
+  if [ ! -f "$env" ]; then
+    carry_answers
+    say "Questions about the new set-up"
+    command_init "${init[@]}"
+    conf=()
+  fi
+  carry_settings
+  load; one_at_a_time; log_to adopt; at_head
+  [ ! -t 0 ] || read -r -p "
+The next steps take about 20 minutes, the last five without sign-in. Copy $env to a safe place now, if you
+have not. Then press Enter to begin (Ctrl-C ends here): " _ || die "nothing was moved"
+  clean_checkout
+  compose config -q || die "the settings do not fit this version"
+  have_images "$tag" || { say "Building Matura (the development stack goes on running)"; build || die "the build failed. The development stack runs as before"; }
+
+  start_postgres
+  if [ -n "$had" ]; then
+    n=$(sql -d matura -c "select case when to_regclass('tenant') is null then 0 else 1 end")
+    [ "$n" = 0 ] || n=$(sql -d matura -c "select (select count(*) from tenant) + (select count(*) from app_user) + (select count(*) from app)")
+    if [ "$n" != 0 ]; then
+      [ -n "$yes" ] || die "this installation has data of its own, and adopt fills an empty one. Nothing was changed. To replace its data by
+the development stack's (it is backed up first): $self adopt --yes-replace-the-data"
+      say "Backing up what is in the new set-up now"
+      make_backup
+    fi
+  fi
+
+  dir=$backups/adopt-$(date -u +%Y-%m-%dT%H%M%SZ)
+  mkdir -p "$backups"; mkdir "$dir" || die "could not make $dir"
+  if old_running maturad; then
+    say "Backing up the development stack, and restoring the backup here once as a test (that stack goes on running)"
+    old_backup "$dir" backup /backup && super "$dir" restore-test /backup || die "the development stack cannot be backed up. It runs as before"
+  fi
+
+  say "Stopping the development stack (sign-in is away from here on)"
+  if [ "$(stage)" = moving ]; then ids=$(field "$adopted" CONTAINERS) # a run before this one has stopped some already
+  else for s in "${old_services[@]}"; do if old_running "$s"; then ids="$ids $s=${old[$s]}"; fi; done; fi
+  record moving "$dir" "$ids"
+  adopting=1 running=()
+  for s in "${old_services[@]}"; do
+    case "$s" in postgres | valkey) ;; *) if old_running "$s"; then running+=("${old[$s]}"); fi ;; esac
+  done
+  [ "${#running[@]}" = 0 ] || docker stop -t 60 "${running[@]}" >/dev/null || die "the development stack could not be stopped"
+  ok "stopped; its containers and volumes stay"
+  # once more, now that nobody writes: what was done during the first backup is in this one
+  old_backup "$dir" backup /backup && old_backup "$dir" verify /backup || die "the development stack could not be backed up"
+  printf 'ADOPTED_FROM=%s\nKEK_ID=%s\nCOMMIT=%s\n' "$old_project" "$(kek_id "$(old_env maturad MATURA_KEK)")" "$old_commit" >"$dir/matura.info"
+  old_counts >"$dir/counts.txt"
+  ok "its data: $dir"
+  if [ -z "$apps_own" ]; then
+    for s in valkey postgres; do if old_running "$s"; then docker stop -t 60 "${old[$s]}" >/dev/null; fi; done
+  fi
+
+  head=$(head_commit)
+  echo "$head" | replace "$deployed" 600
+  start_postgres
+  load_data "$dir"
+  new_secrets
+  say "Comparing the database with Keycloak"
+  s=0
+  compose run --rm --no-deps maturad reconcile || s=$?
+  case "$s" in 0) ok "everything agrees" ;; 2) note "read the list above (docs/guide/backup.md): it was so in the development stack too" ;;
+  *) die "the comparison failed" ;; esac
+  say "Comparing with the development stack"
+  before=$(cat "$dir/counts.txt") after=$(counts)
+  [ "$before" = "$after" ] || { diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") || true; die "the copy is not complete"; }
+  ok "organisations, people, memberships, roles and apps: all as before"
+  drop_replaced
+  rm -f -- "$last" # an upgrade of the data that was here before: there is no way back to it
+  record moved "$dir" "$ids" # before anybody can sign in and write: from here the data here is never replaced unasked
+  adopt_finish
+}
+
+# at_head: this checkout is the version to run, and no other one was started from it
+at_head() {
+  local head
+  head=$(head_commit)
+  tag=${head:0:12}
+  [ ! -f "$unfinished" ] || die "a restore was interrupted. Finish it first: $self restore $(cat "$unfinished") --yes-replace-the-data"
+  # half a move has served nobody: it may go on with a newer checkout
+  [ "$(stage)" = moving ] || [ ! -f "$deployed" ] || [ "$(cat "$deployed")" = "$head" ] ||
+    die "an upgrade or rollback is not finished. Run: $self up, which says how to go on"
+}
+
+adopt_finish() {
+  local n project_old
+  project_old=$(field "$adopted" FROM)
+  say "Starting"
+  adopting=1
+  bring_up
+  adopting=""
+  counts | sed 's/^/       /'
+  n=$(compose logs --no-log-prefix --since 5m maturad 2>/dev/null | grep -c '"level":"ERROR"' || true)
+  if [ "$n" = 0 ]; then ok "no errors in maturad's log"; else note "$n error lines in maturad's log: $self logs maturad"; fi
+  say "Matura now runs at https://${conf[MATURA_HOST]}/portal/. The development stack $project_old is stopped, and is as it was."
+  for_people new_matura
+  sed -n 's/^\* /  - /p' "$state/adopt-realm.txt" 2>/dev/null || true
+  cat <<TEXT
+
+To go back: $self adopt --back
+Until you are sure, do not run "docker compose down" for $project_old, nor any "prune" of Docker's: they remove what you go back to.
+Make this installation's first own backup: $self backup
+$(field "$adopted" BACKUP) opens with the published key: delete it, too, when you are sure.
+TEXT
+}
+
+adopt_back() {
+  local ids word id url issuer dir
+  load; one_at_a_time; log_to adopt-back
+  [ -f "$adopted" ] || die "no development stack was moved here: there is nothing to go back to"
+  if [ -f "$deployed" ]; then at; else tag=none; fi
+  old_project=$(field "$adopted" FROM) old_folder=$(field "$adopted" FOLDER) dir=$(field "$adopted" BACKUP) ids=$(field "$adopted" CONTAINERS)
+  for word in $ids; do
+    id=${word#*=}
+    docker inspect -f '{{.State.Running}}' "$id" >/dev/null 2>&1 || die "the development stack's container ${word%%=*} was removed. Nothing was changed.
+Its data is in Docker's volumes, if you did not remove those too. Stop this installation ($self down) and start that stack as
+you used to${old_folder:+, in $old_folder}: MATURA_COMPOSE_AUTH=oidc docker compose -p $old_project -f deploy/compose/compose.yaml up -d"
+    old[${word%%=*}]=$id
+  done
+  say "Stopping this installation (its data stays)"
+  (profiles=(--profile openfga); compose down)
+  say "Starting the development stack $old_project"
+  docker start "${old[postgres]}" >/dev/null || die "its database did not start: docker logs ${old[postgres]}"
+  wait_for 60 old_ready || die "its database does not answer: docker logs ${old[postgres]}"
+  for word in $ids; do [ "${word%%=*}" = postgres ] || docker start "${word#*=}" >/dev/null || die "its container ${word%%=*} did not start: docker logs ${word#*=}"; done
+  url=http://$(old_address maturad 6001) issuer=$(old_env maturad MATURA_ISSUER)
+  wait_for 180 curl -sf -m 5 --noproxy '*' -o /dev/null "$url/healthz/ready" || die "its maturad does not answer: docker logs ${old[maturad]}"
+  wait_for 180 curl -sf -m 5 --noproxy '*' -o /dev/null "$issuer/.well-known/openid-configuration" || die "its Keycloak does not answer: docker logs ${old[keycloak]}"
+  old_counts | sed 's/^/       /'
+  if [ -f "$dir/counts.txt" ] && [ "$(old_counts)" = "$(cat "$dir/counts.txt")" ]; then ok "all as before the move"; else note "the counts differ from those of the move"; fi
+  [ "$(stage)" = moving ] || record back "$dir" "$ids"
+  say "The development stack runs again at $(old_env maturad MATURA_PUBLIC_URL)/portal/"
+  cat <<TEXT
+   What was done in the new set-up since the move is not in it. That stays in the new set-up's volumes.
+   Give your apps their earlier issuer again: $issuer
+TEXT
+  if [ "$(stage)" = moving ]; then echo "   To move once more: $self adopt"
+  else printf '   To return to the new set-up as you left it: %s up\n   To move once more, with the data of then:   %s adopt --yes-replace-the-data\n' "$self" "$self"; fi
 }
 
 # --- versions ---------------------------------------------------------------------------------------------------------
@@ -1024,6 +1494,7 @@ main() {
   backup) command_backup "$@" ;;
   restore-test) command_restore_test "$@" ;;
   restore) command_restore "$@" ;;
+  adopt) command_adopt "$@" ;;
   upgrade) command_upgrade "$@" ;;
   rollback) command_rollback "$@" ;;
   help | --help | -h) usage 0 ;;

@@ -58,6 +58,10 @@ unable to open what new replicas write.
    # {"state":"succeeded","result":{"rewrapped":5,"unchanged":1,"failed":{}},…}
    ```
 
+   Without a token, or while no `maturad` serves, run `maturad keys rewrap` with maturad's settings (in its
+   container: `/maturad keys rewrap`). It ends with status 1 while
+   `failed` names anything; `maturad keys status` shows what step 4 checks.
+
    One replica runs the jobs; one whose replica restarts is started again. An operator token with the `keys:rewrap`
    scope may do both calls; the job and its result are kept for a day after it ended.
 

@@ -1079,7 +1079,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `NewAPIKeys`), and routes of the sign-in kits that take bearer tokens take keys too once `MATURA_URL` and
   `MATURA_APP_SECRET` are set ([guide](docs/guide/api-keys.md)).
 - **Matura on one small server.** `scripts/matura-compose` runs a production Compose file with TLS and passwords of its own:
-  `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)).
+  `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)). `adopt` moves a
+  development stack with its data there, and back ([guide](docs/guide/single-server.md#move-a-development-stack-here)).
+- **`maturad keys rewrap` and `maturad keys status`** rotate the key-encryption key without an operator token
+  ([guide](docs/guide/key-rotation.md#local-key-encryption-key)).
 - **Apps write their own actions into the organisation's audit log**: `POST /v1/apps/{app}/tenants/{tid}/audit`, and in the
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor

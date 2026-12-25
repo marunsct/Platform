@@ -51,6 +51,38 @@ key that opens every stored secret, and no backup is of use without it.
 Only the proxy is published. It passes on Matura and, of Keycloak, only what signing in needs: not its administration, not the
 `master` realm.
 
+## Move a development stack here
+
+`adopt` moves a [development stack](../user-guide/getting-started.md) with real sign-in, and all its data, to this set-up on the
+same machine. The development stack is stopped and otherwise left alone, so you can go back. Use a second clone of the
+repository, as under [Install](#install), but do not run `init` or `up`:
+
+```sh
+scripts/matura-compose adopt --check   # what it found, what it would do, what changes for people and apps
+scripts/matura-compose adopt           # asks what init asks, then moves; about 20 minutes, 5 of them without sign-in
+scripts/matura-compose adopt --back    # stop this installation, start the development stack again
+```
+
+It takes `init`'s options too. It backs the stack up and restores the backup once as a test; copies the three databases and
+compares every table's row count; seals stored secrets under the new key; gives Keycloak's administrator and
+maturad's client new passwords and proves that the published ones are refused; and only then opens the proxy. If it is
+interrupted, run it again.
+
+The sign-in address changes, so:
+
+- Everyone signs in again, with the same password. **Passkeys and security keys are bound to the old address**: they are
+  removed from the copy and must be registered again. Operators need a second factor from now on.
+- Every app needs the new issuer, and with `--tls internal` the root certificate. An app on this machine may stay where it is
+  ([below](#apps-on-the-same-machine)). An app that gets events at an address inside your network needs
+  `MATURA_OUTBOUND_ALLOW=<that address>` in `~/matura/maturad.env`.
+- Google, GitHub and organisations' own identity providers need the new redirect address, which `adopt` prints.
+
+An app's own database in the development stack's PostgreSQL does not move: that container then keeps running for it.
+
+What you do in the new set-up is not in the old one if you go back. When you are sure, remove the old stack
+(`docker compose -p matura down --volumes`: its data is then gone) and the backup `~/matura/backups/adopt-…`, which opens
+with the published key.
+
 ## Back up
 
 `matura-compose backup` writes to `~/matura/backups/<time>/`, checks the files and removes backups older than 14 days
