@@ -1039,6 +1039,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from
   `compose.yaml`. The setting behind it, `MATURA_DEV_SEED`, works in development on localhost and on an empty
   installation only.
+- **[docs/integrate](docs/integrate/README.md)**: one file each for FastAPI, Next.js, Express and Go, to copy into an app or
+  give to a coding agent: manifest, settings, code, and the command that proves sign-in works.
 - **`matura-conformance signin`** proves an app's sign-in from the outside, with twenty checks and a fix for each that fails
   ([guide](docs/guide/conformance.md#the-sign-in-kit)). The behaviour it checks is written down in
   [contract §13](docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), with test vectors for any language in
@@ -1061,7 +1063,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   changes them later. The credentials, also after **Rotate**, come with the request that gets a token, ready to copy.
 - **An agent's token request may name the app by its slug** (`matura_app=notes`) when the agent has a role in it. Client
   ids and resources go first, so a name that worked means what it meant ([guide](docs/guide/agents.md#2-the-agents-own-token)).
-- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
+- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
   ([backups](docs/guide/backup.md#reconcile-after-a-restore)); `keycloak.updateStrategy`; pull policies for Keycloak and

@@ -10,6 +10,9 @@ sign-in works. Copy it into your app's repository, or give it to a coding agent.
 | Node.js, Express | [express.md](express.md) | [`@matura/sdk/signin`](../../sdk/typescript/README.md#express) |
 | Go, net/http | [go.md](go.md) | [`maturasignin`](../../sdk/go/README.md#sign-people-in-nethttp) |
 
+**To see it run**, start an [example](https://github.com/marunsct/Platform/tree/main/examples): FastAPI, Go, an MCP server for AI agents, Next.js and Express. **For React
+pages**, [`@matura/react`](https://github.com/marunsct/Platform/tree/main/sdk/react) has a user menu, an organisation switcher and `useUser()`; it works with every kit.
+
 **Another language or framework.** Any OpenID Connect library signs people in: authorisation code with PKCE, then on every
 request check the access token's signature, issuer, audience (your client id) and expiry, and that it is an access token
 ([contract §2.1](../spec/03-app-integration-contract.md)). To build the whole kit, follow
@@ -21,7 +24,8 @@ matura-conformance signin --app http://localhost:8000 --page /notes --forbidden 
 
 **An API without pages** needs no kit: it checks bearer tokens
 ([Python](../../sdk/python/README.md), [TypeScript](../../sdk/typescript/README.md#verify-tokens-express-nextjs),
-[Go](../../sdk/go/README.md)). For AI agents and MCP servers see the [agents guide](../guide/agents.md).
+[Go](../../sdk/go/README.md)). For AI agents and MCP servers see the [agents guide](../guide/agents.md) and
+[`examples/mcp`](https://github.com/marunsct/Platform/tree/main/examples/mcp).
 
 ## After sign-in
 

@@ -24,6 +24,9 @@ var integrateStacks = []string{"fastapi", "nextjs", "express", "go"}
 var integrateHeadings = []string{"What you get", "Before you start", "1. The manifest", "2. Environment",
 	"3. Add these files", "4. Prove it", "5. Check a permission", "6. Next", "Mistakes to avoid"}
 
+// goEnv is the environment before TestMain hides the home directory, with the build cache in it.
+var goEnv = os.Environ()
+
 func integrateFile(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "integrate", name+".md"))
@@ -113,7 +116,9 @@ var flagRE = regexp.MustCompile(`(?m)^  -(\S+)( \S+)?`)
 // TestIntegrateCommands holds each command to the flags its own -h lists: nothing is run with them.
 func TestIntegrateCommands(t *testing.T) {
 	conformance := filepath.Join(t.TempDir(), "matura-conformance")
-	if out, err := exec.Command("go", "build", "-o", conformance, "../matura-conformance").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-o", conformance, "../matura-conformance")
+	build.Env = goEnv
+	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	help := func(tool string, sub []string) string {

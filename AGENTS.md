@@ -1,6 +1,7 @@
-# Working on Matura, and with it
+# Working on Matura
 
-For coding agents, and people in a hurry. The rules are [CONTRIBUTING.md](CONTRIBUTING.md)'s; this is where to look.
+For coding agents, and people in a hurry. The rules are [CONTRIBUTING.md](CONTRIBUTING.md)'s; this is where to look. To add
+Matura to an app of your own, go to [docs/integrate](docs/integrate/README.md).
 
 **What it is.** Matura is a self-hosted enterprise-readiness layer that runs beside an app: Keycloak signs people in,
 `maturad` (Go, PostgreSQL) holds organisations, members, roles, consent, audit and data placement, and a portal shows
@@ -19,6 +20,7 @@ them. An app joins over OIDC, signed webhooks and SQL, with an SDK or without. M
 | `sdk/python`, `sdk/typescript`, `sdk/go` | three SDKs with the same behaviour (`docs/contract/test-vectors.json`) |
 | `web/portal` | the portal's source; its build is committed in `internal/portal/dist` |
 | `keycloak`, `deploy` | realm and Java extension; Compose stack, Helm chart, examples |
+| `docs/integrate` | adding Matura to an app, one file per stack; `check.sh` there follows them and proves the result |
 | `docs/spec` | what is true. `docs/plan`, `docs/review` and `docs/handover` are history: where they differ, the spec wins |
 
 ## Run and test
@@ -49,59 +51,14 @@ says `ok` with `MATURA_TEST_DATABASE_URL` unset has tested little: look for `SKI
 - **`internal/portal/dist` comes from `make portal` only**, with the Node release of `.node-version`. Never edit it.
 - A new setting goes into `internal/config` and the settings table of `docs/spec/02-technical-specification.md`.
 - What an operator or app developer notices gets a line in `CHANGELOG.md`. New source files start with the SPDX line.
-- After changing `docs/guide/README.md`, run `scripts/llms-txt.sh`.
+- After changing `docs/guide/README.md` or a title in `docs/integrate`, run `scripts/llms-txt.sh`. After changing a sign-in kit or
+  a file of `docs/integrate`, run `docs/integrate/check.sh`: people copy that code.
 - Dependencies need an OSI-approved licence ([ADR 0002](docs/adr/0002-licence-policy.md)). The repository is public: report a
   vulnerability as [SECURITY.md](SECURITY.md) says, never in an issue, commit or pull request.
 
 ## Integrate an app
 
-Read [the contract](docs/spec/03-app-integration-contract.md), then [the design guide](docs/guide/designing-apps-for-matura.md);
-[the developer guide](docs/user-guide/developers.md) has a small app that runs. The packages are not published yet:
-install the SDK from `sdk/`.
-
-**Level 1, sign-in** (users, organisation and permissions on every request):
-
-1. Write the manifest, `matura.yaml`: `slug`, `auth.redirect_uris`, `permissions`, `roles`, `default_role`, `owner_role`,
-   `tenancy` (schema `Manifest` in `api/openapi.yaml`).
-2. Register it, as an operator:
-
-   ```sh
-   go build -o bin/ ./cmd/matura ./cmd/matura-conformance
-   export MATURA_URL=http://localhost:6001
-   bin/matura login                                # real sign-in, in the browser. Development mode: export MATURA_DEV_USER=<a UUID>
-   bin/matura doctor                               # address, clocks, sign-in, role, versions, each with its fix (--json for programs)
-   bin/matura app apply --dry-run matura.yaml      # what would change
-   bin/matura app apply matura.yaml                # secrets are printed once; in a pipeline use --secrets-file
-   ```
-
-3. Sign people in with authorisation code and PKCE. On every request check the access token: signature, `iss`, `aud` (your
-   client id), `exp`, and that it is an access token (§2.1). The person is `sub`, the organisation `tid`.
-4. Check a permission from `perms`, never a role's name.
-
-**Level 2, directory** (names and members of people who are not signed in, and removals):
-
-5. Create the contract tables: `docs/contract/sql/`, or the SDK.
-6. Name `events.webhook_url` in the manifest and apply. Verify `Matura-Signature` on the raw body, record the event id,
-   apply by `version`, answer 2xx, also to types you do not know.
-7. Read the change feed at start-up and hourly. Poll the revocations.
-
-**Prove it**, against a development database:
-
-```sh
-bin/matura-conformance --app http://localhost:8000 --manifest matura.yaml --webhook-secret "$MATURA_WEBHOOK_SECRET"
-```
-
-It prints the issuer, audience and secret to start the app with, and exits with an error when a check fails.
-
-## Five mistakes to avoid
-
-1. **One database role in shared mode.** Row-level security does not bind the role that owns the contract tables, nor
-   a superuser. Use an owner role and a runtime role, and check at start-up: Python `check_runtime_role`, TypeScript `checkRuntimeRole`, Go `maturapg.CheckRuntimeRole`.
-2. **An empty webhook secret.** Refuse to start without `MATURA_WEBHOOK_SECRET`; a signature made with an empty key proves
-   nothing.
-3. **Ignoring `perms_ref`.** A token of a person with more than 40 permissions carries it instead of `perms`. Read them
-   from `matura_app_role` (the SDKs' `RolePermissions`); do not read "no `perms`" as "everything" or as "nothing".
-4. **Trusting `tid` without membership.** Take the organisation from the token, never from a header or address, and
-   remember that a removed member's token lives for minutes: check `matura_membership` or poll the revocations.
-5. **Printing secrets in CI.** `matura app apply --secrets-file PATH` writes them to a file only you can read. Give each job
-   an operator token of its own (`matura token create`), not a person's.
+One file for each stack has the manifest, the settings, the code and the command that proves sign-in works:
+[FastAPI](docs/integrate/fastapi.md), [Next.js](docs/integrate/nextjs.md), [Express](docs/integrate/express.md),
+[Go](docs/integrate/go.md). [docs/integrate](docs/integrate/README.md) has the rest: other languages, what comes after
+sign-in, and five mistakes to avoid. [The contract](docs/spec/03-app-integration-contract.md) wins where they differ.

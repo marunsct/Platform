@@ -124,7 +124,7 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 | Level | You get | You build |
 |---|---|---|
 | 0 Gateway (planned, not built) | sign-in and tenant headers with no code change | trust only the gateway; read `X-Matura-*` headers |
-| 1 Sign-in | users, tenants, roles and permissions on every request | an OIDC login, a JWT check, `perms` checks |
+| 1 Sign-in | users, tenants, roles and permissions on every request | the [sign-in kit](../integrate/README.md) mounted in your app (or an OIDC login and a JWT check), `perms` checks |
 | 2 Directory | names, emails and members of people who are not signed in; removals | contract tables, one webhook endpoint, a feed reader |
 | 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections yourself (§7.3), migrate on `placement.provisioned` |
 
@@ -143,6 +143,9 @@ the optional package `maturapg`, which is the only one that builds pgx.
 
 | Feature | Python | TypeScript | Go |
 |---|---|---|---|
+| Sign people in: the kit of [contract §13](../spec/03-app-integration-contract.md#13-the-sign-in-kit) (session, refresh, switching, sign-out, second factor) | `matura.signin`, for FastAPI | `@matura/sdk/signin`, for Express, Next.js and any server with fetch's `Request` | `maturasignin`, for `net/http` |
+| File to copy or give to a coding agent | [fastapi.md](../integrate/fastapi.md) | [nextjs.md](../integrate/nextjs.md), [express.md](../integrate/express.md) | [go.md](../integrate/go.md) |
+| React components: user menu, organisation switcher, `useUser()` | with [`@matura/react`](https://github.com/marunsct/Platform/tree/main/sdk/react) | with `@matura/react` | with `@matura/react` |
 | Verify tokens, check permissions, revoked tokens | yes | yes | yes |
 | Require a role or tenant role | no | no | yes |
 | Web framework | FastAPI dependencies | Express and Connect middleware, Next.js route handler | `net/http` middleware |
@@ -159,7 +162,7 @@ the optional package `maturapg`, which is the only one that builds pgx.
 | Field encryption under tenant keys (same values in all three) | yes | yes | yes |
 | API errors typed by problem, retries that honour `Retry-After` | yes | yes | yes |
 | Synchronous API client | `SyncMaturaAPI` (not the permission calls) | no | calls block |
-| Sign-in library for [organisation portals](portals.md) | no | `@matura/sdk/portal` | no |
+| Sign-in in the browser, for [organisation portals](portals.md) | no | `@matura/sdk/portal` | no |
 | Test helpers | `matura.testing` | `FakeIssuer` | `maturatest` |
 
 ## 5. Identity: design rules
@@ -783,20 +786,22 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 
 ## 9. User interface
 
-1. **Sign-in button, not a sign-in form.** Redirect to Matura.
+1. **Sign-in button, not a sign-in form.** Redirect to Matura: with the sign-in kit, a link to `/auth/sign-in`.
 2. **Tenant switcher.** The least work is a "Switch organisation" button that redirects with
-   `matura_tenant=@choose`; to draw your own, see §9.1.
+   `matura_tenant=@choose`: with the kit, a form that posts `organisation=@choose` to `/auth/switch`. To draw your own,
+   see §9.1; in React, [`@matura/react`](https://github.com/marunsct/Platform/tree/main/sdk/react) has one.
 3. **People pickers read `matura_user` joined with `matura_membership`** for the current tenant; never call Matura
    on each keystroke.
 4. **Link to the portal** for members, invitations, roles, SSO and security settings
-   (`https://<matura>/portal/t/<slug>/members`; the tenant's id works in place of its slug), or embed the Matura widgets when they ship (TS7, `@matura/react`).
+   (`https://<matura>/portal/t/<slug>/members`; the tenant's id works in place of its slug). The kit's `/auth/me` gives the portal's address as `portal_url`.
 5. **Explain refusals.** A 403 says which permission is missing, so a tenant admin knows which role to grant.
 6. **Show "deleted user"** when `matura_user.status = 'deleted'`.
 7. **Make your launch address open the organisation of the tile.** The tile in an organisation's portal records
    that organisation for the person's sign-in and then opens your manifest's `launch.url`. Without Matura code,
    make `launch.url` your app's "start sign-in" address (such as `/oauth2/authorization/matura`): every launch is then
    a new sign-in, which Matura answers for the organisation of the tile, also when the app is open in another one.
-   With Matura code, put the organisation in the address (`{tenant}`) and start a sign-in with `matura_tenant` set to
+   With the kit, make it `<app>/auth/sign-in?organisation={tenant}`. With code of your own, put the organisation in the
+   address (`{tenant}`) and start a sign-in with `matura_tenant` set to
    it even when the browser already has a session of your app for another one: an address that names another
    organisation than the token means "switch" ([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)).
    Accept only an address name or an id, drop the parameter from the address once the token is for that
@@ -805,8 +810,9 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 
 ### 9.1 Choosing and switching organisation
 
-These work with any OpenID Connect library that lets you add a parameter to the authorisation request and to the token
-request. The sample app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them
+**The sign-in kit does all of this**: `/auth/sign-in?organisation=…`, `/auth/switch` and `/auth/organisations`
+([contract §13.2](../spec/03-app-integration-contract.md#132-routes-under-prefix)). Without it, these work with any OpenID Connect library that lets you add a parameter to the authorisation request and to the token
+request. The test app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them
 with [Authlib](https://docs.authlib.org) on the server and, at `/spa`, with
 [oidc-client-ts](https://github.com/authts/oidc-client-ts) in the browser
 ([`notes_spa.js`](../../e2e/fixtures/notes_spa.js)); [`e2e/tests/notes-app.spec.ts`](../../e2e/tests/notes-app.spec.ts)
@@ -898,6 +904,7 @@ token the page sends it.
 | Cross-tenant | create records as tenant A, read and write them as tenant B through every route: expect 404 |
 | RLS fails closed | open a transaction without `matura.tenant_id`: every tenant table returns no rows |
 | Sync | feed shuffled and duplicated events: the contract tables end in the same state |
+| Sign-in | `./matura-conformance signin --app <url> --page <a protected page>` ([guide](conformance.md#the-sign-in-kit)) |
 | Conformance | `./matura-conformance --app <url> --manifest matura.yaml` before each release |
 | Modes | run the cross-tenant suite once per storage mode your app supports |
 
@@ -924,7 +931,7 @@ token the page sends it.
 - [ ] Tenant deletion removes the app's data and confirms with `:deleted`.
 - [ ] In shared mode, the manifest's `data` block names every table, and `matura data plan` reports no finding that
       fails ([data map](data-map.md)).
-- [ ] Cross-tenant suite and conformance kit pass.
+- [ ] Cross-tenant suite and conformance kit pass, and `matura-conformance signin` when your app signs people in.
 
 ## 13. Moving an existing app
 

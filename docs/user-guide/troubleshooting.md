@@ -66,7 +66,7 @@
 | `401` | Token missing, expired or for another app. Check the issuer and client id. |
 | `403` "you need the permission ..." | The person's role does not include it. |
 | `503` `tenant-not-ready` | The organisation's database is not ready. Run your migration, and check a server is [registered](operators.md#how-to-register-a-database-or-cache-server). |
-| Cannot reach host `postgres` or `valkey` | On a test machine your app must run on Matura's Docker network. See [developers](developers.md#how-to-build-and-run-the-sample). |
+| Cannot reach host `postgres` or `valkey` | On a test machine your app must run on Matura's Docker network. See [developers](developers.md#how-to-prepare-your-test-machine). |
 
 ## Production
 
