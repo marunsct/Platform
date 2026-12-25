@@ -59,7 +59,7 @@ export interface PrincipalInit {
   isService?: boolean;
   kind?: PrincipalKind;
   actor?: Actor | null;
-  apiKey?: ApiKey | null;
+  apiKey?: ApiKey;
   claims?: Claims;
 }
 
@@ -102,7 +102,8 @@ export class Principal {
   readonly isService: boolean;
   readonly kind: PrincipalKind;
   readonly actor: Actor | null;
-  readonly apiKey: ApiKey | null;
+  /** Only there when the request came with an API key. */
+  declare readonly apiKey?: ApiKey;
   readonly claims: Claims;
 
   constructor(init: PrincipalInit) {
@@ -125,7 +126,7 @@ export class Principal {
     this.kind = init.kind ?? (init.isService ? "service" : "human");
     this.isService = init.isService ?? this.kind !== "human";
     this.actor = init.actor ?? null;
-    this.apiKey = init.apiKey ?? null;
+    if (init.apiKey) this.apiKey = init.apiKey;
     this.claims = init.claims ?? {};
   }
 

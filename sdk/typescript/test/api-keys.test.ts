@@ -47,7 +47,7 @@ describe("API keys", () => {
     assert.ok(p.has("note.read") && !p.has("note.write"));
     assert.deepEqual([p.apiKey?.id, p.apiKey?.name, p.apiKey?.expiresAt.getUTCFullYear()], ["k1", "nightly export", 2027]);
     assert.deepEqual([p.mfa, p.actor, p.roles, p.tenantRoles], [false, null, [], []]);
-    assert.equal(Principal.fromClaims({ sub: "u1", api_key: { id: "k1" } }).apiKey, null, "a token is no key");
+    assert.equal(Principal.fromClaims({ sub: "u1", api_key: { id: "k1" } }).apiKey, undefined, "a token is no key");
   });
 
   it("work with a MaturaAPI", async () => {
