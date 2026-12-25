@@ -535,6 +535,8 @@ export interface SSOConnection {
   display_name: string;
   /** For SAML metadata uploaded as a file: metadata_source "file", metadata_sha256 and metadata_uploaded_at. */
   config: Record<string, string>;
+  /** From GET, when config has a groups_claim: the groups that arrived at people's last sign-ins. */
+  sign_in_groups?: { people: number; groups: { name: string; people: number }[]; more: boolean };
   default_tenant_role: TenantRole;
   /** SAML: when the identity provider's signing certificate stops being valid. */
   certificate_expires_at?: string | null;
@@ -562,6 +564,8 @@ export interface SSOInput {
   /** The SAML metadata itself, in place of metadata_url. */
   metadata_xml?: string;
   default_tenant_role?: TenantRole;
+  /** The claim or attribute with people's groups; empty for none. */
+  groups_claim?: string;
 }
 
 /** A tenant's security settings (spec §13.4). version 0: none was ever set. */

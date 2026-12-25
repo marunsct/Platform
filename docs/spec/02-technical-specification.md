@@ -537,7 +537,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
 - **What deletion removes.** When a tenant becomes `deleted`, in the same transaction: its keys are destroyed
   (§9.2), its audit destinations disabled (audited) and deleted, and the rows that identify its people or claim a shared name are deleted:
   `tenant_domain` (so another tenant can verify the domain), `scim_token`, `scim_user`, `scim_group`,
-  `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `invitation`, `access_review`,
+  `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `sso_group_member`, `invitation`, `access_review`,
   `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer`, `tenant_export`,
   the `role_collection` tables, `signup_link` (memberships forget which link they came through) and
   `token_revocation`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
@@ -3081,8 +3081,20 @@ columns 0064).
   outside the domains. Existing sessions continue until they end. Turning it on answers 422 without a verified domain,
   and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
-- **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
-  test-connection trace and the portal wizard.
+- **Groups at sign-in** (migration 0121): `PUT …/sso` with `groups_claim` (kept in `config`) adds the Keycloak mapper
+  `matura groups`, which writes the claim or attribute to the user attribute `matura_sso_groups` at every sign-in
+  (`syncMode` `FORCE`). It needs `sso_only` (409 `sso-not-required`), which then cannot be turned off (409
+  `groups-claim-set`). `sso-login` with a user id answers `groups: true` for such a connection, and the extension sends the
+  attribute's values to `POST /internal/v1/sso-groups`; a failure fails the sign-in, so that no removal is missed, except
+  the 404 of a maturad without the route. They replace the person's rows of `sso_group_member(tenant_id, user_id,
+  group_name)` in the connection's tenant (active members; at most 200, names of 1 to 255 characters without control
+  characters), and group mappings (§19) read those beside `scim_group_member`. While the tenant has a live SCIM token the
+  list counts as empty. A sign-in that changes nothing writes nothing; a change is audited as `sso.groups_changed` with at
+  most 20 names added and removed. Removing the claim or the connection deletes the tenant's rows and reconciles at once;
+  the end of a membership deletes the person's; a sign-in allowed without the tenant's identity provider (the address or
+  its domain left the tenant) deletes them too, an owner's break-glass sign-in does not. Apps and OpenFGA do not get these
+  groups.
+- **Not built yet:** Ory Polis, test-connection trace and the portal wizard.
 - **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
   ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
   `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained
