@@ -164,6 +164,9 @@ type Config struct {
 	// for the end-to-end tests: each time the model configuration is applied, the fake starts again at its first
 	// reply. Refused outside development.
 	AssistantFakeScript string
+	// DevSeed is a file with the people, the organisation and the apps an empty installation starts with
+	// (MATURA_DEV_SEED), for the quick start. Refused anywhere but on a developer's own computer (CheckDevSeed).
+	DevSeed string
 }
 
 // Social holds the settings of the two social sign-in providers (MATURA_SOCIAL_GOOGLE_*, MATURA_SOCIAL_GITHUB_*).
@@ -471,6 +474,7 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 	c.AssistantFakeScript = strings.TrimSpace(os.Getenv("MATURA_ASSISTANT_FAKE_SCRIPT"))
+	c.DevSeed = strings.TrimSpace(os.Getenv("MATURA_DEV_SEED"))
 	// Kubernetes takes a few seconds to stop routing to a terminating pod; a developer's machine has nothing to wait for
 	delay := "5s"
 	if c.Env == "development" {
@@ -568,6 +572,11 @@ func (c Config) Validate() error {
 	}
 	if c.AssistantFakeScript != "" && c.Env != "development" {
 		return errors.New("MATURA_ASSISTANT_FAKE_SCRIPT is for development only (MATURA_ENV=development)")
+	}
+	if c.DevSeed != "" {
+		if err := CheckDevSeed(c.Env, c.Auth, c.PublicURL, c.Issuer); err != nil {
+			return err
+		}
 	}
 	switch c.KEKProvider {
 	case "", "local":
@@ -711,6 +720,31 @@ func loopback(addr string) bool {
 		return a.Unmap().IsLoopback()
 	}
 	return strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
+}
+
+// CheckDevSeed refuses MATURA_DEV_SEED, which makes accounts with public passwords, unless maturad and Keycloak are at
+// addresses only this computer reaches, in development with real sign-in. maturad asks at its start and again before
+// it seeds (api.SeedDevelopment).
+func CheckDevSeed(env, auth, publicURL, issuer string) error {
+	if env == "development" && auth == "oidc" && onLocalhost(publicURL) && onLocalhost(issuer) {
+		return nil
+	}
+	return errors.New("MATURA_DEV_SEED is for the quick start on your own computer: it needs MATURA_ENV=development, " +
+		"MATURA_AUTH=oidc, and a MATURA_PUBLIC_URL and MATURA_ISSUER on localhost")
+}
+
+// onLocalhost says whether raw is an http(s) URL whose host is this machine: a loopback address, localhost or a name
+// under .localhost.
+func onLocalhost(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsLoopback()
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
 // publicHTTPS requires an https URL whose host is not this machine.
