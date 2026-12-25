@@ -2562,9 +2562,11 @@ in one transaction or none. A refusal because of one event is 422 with its index
   (`TestAuditActionsHaveSentences`), so no slug and no name makes an app's event look like one of Matura's. **Target**
   `tenants/<tid>/apps/<slug>/events/<id>`, the id escaped.
 - **Actor**, on the app's word: the agent or service account in `agent`, on behalf of the person in `for`; else that
-  person; else the app. The person is an active human member with an active account, the agent one of the organisation's
-  that is not deleted. Request id, address and user agent are those of the app's request.
-- **Data** `{app, id, summary, for, agent, outcome, occurred_at, details}`; `details` is the app's `data`, an object of at
+  person; else the app. The agent is one of the organisation's that is not deleted (else 422). The person was a human member
+  with an active account at the event's `time`: a member now, or one whose membership and account ended after it, by
+  `joined_at` and `updated_at` of the rows that stay. Anyone else, member or not, is recorded as `unconfirmed_for` in place
+  of `for` and is not the actor; the answer is the same, so that it does not tell an app whom the organisation knows. Request id, address and user agent are those of the app's request.
+- **Data** `{app, id, summary, for or unconfirmed_for, agent, outcome, occurred_at, details}`; `details` is the app's `data`, an object of at
   most 4,096 bytes. Its numbers are written as PostgreSQL gives them back (`1e6` as `1000000`), so that the chain verifies.
 - **Limits.** 12 requests a minute for each app and organisation, 24 at once, on each replica, beside the app's own limit.
   409 `tenant-suspended` for an organisation that is suspended, waiting for deletion or being deleted.

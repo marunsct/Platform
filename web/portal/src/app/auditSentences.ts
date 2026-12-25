@@ -108,14 +108,29 @@ function fill(template: string, value: (placeholder: string) => string): string 
   return whole ? out : undefined;
 }
 
+const APP_EVENT = /^app\.event\.([a-z0-9-]+)\.(.+)$/;
+const appName = (slug: string, names?: AuditNames) => plain(names?.apps?.[slug] ?? slug);
+
+/** Who did what an app reports, by name, and the app whose word that is; nothing for Matura's own events. */
+export function reported(e: AuditEvent, names?: AuditNames): { actor: string; app: string } | undefined {
+  const slug = APP_EVENT.exec(e.action)?.[1];
+  if (!slug) return undefined;
+  const { kind, id, email } = e.actor;
+  const app = appName(slug, names);
+  if (kind === "app") return { actor: app, app };
+  const name = id ? names?.users?.[id] || names?.agents?.[id] : "";
+  return { actor: plain(name || email) || (id ? short(id) : kind), app };
+}
+
 /** An event an app wrote: app.event.<slug>.<name>, with what the app says of it. It starts with the app: it is its word. */
 function appEvent(e: AuditEvent, names: AuditNames | undefined, r: ReturnType<typeof reader>): string | undefined {
-  const [, slug, name] = /^app\.event\.([a-z0-9-]+)\.(.+)$/.exec(e.action) ?? [];
+  const [, slug, name] = APP_EVENT.exec(e.action) ?? [];
   if (!slug || !name) return undefined;
   const said = r.data.summary;
   const what = typeof said === "string" && [...said].length <= LONGEST ? oneLine(said).replace(/\.$/, "") : "";
   const who = e.actor.kind === "app" ? "" : `${r.value("actor")}: `;
-  return `${plain(names?.apps?.[slug] ?? slug)}: ${who}${what || words(name)}${r.data.outcome === "refused" ? " (refused)" : ""}.`;
+  const notes = [r.data.outcome === "refused" && "refused", r.data.unconfirmed_for && "person not confirmed"].filter(Boolean).join(", ");
+  return `${appName(slug, names)}: ${who}${what || words(name)}${notes && ` (${notes})`}.`;
 }
 
 export function sentence(e: AuditEvent, names?: AuditNames): string {

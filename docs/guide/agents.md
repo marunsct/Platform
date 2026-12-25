@@ -220,8 +220,11 @@ The portal shows "AgentCanvas: Report bot (agent) for Ana Ito: Exported workflow
 | `for` only | that person |
 | neither | your app |
 
-So `?actor=<id>` finds it beside what the same person or agent did at Matura. It is your app's word: Matura checks only
-that the person is an active member and the agent the organisation's. Set `"outcome": "refused"` for what your app refused.
+So `?actor=<id>` finds it beside what the same person or agent did at Matura. It is your app's word, and the log says so ("Ana Ito, reported by
+AgentCanvas"). Matura checks that the agent is the organisation's and that the person was a member at the event's `time`, so
+send the `time`: what somebody did is still theirs when they have left before it arrives. A person who was not a member
+then is not shown as the actor. The event is recorded as your app's or the agent's, with the id under `unconfirmed_for`; the
+answer is the same. Set `"outcome": "refused"` for what your app refused.
 
 - **What belongs in it:** what an admin or auditor would ask about, such as exports, deletions, sharing, changed settings
   and what agents did. Not every read or click, and not your debug log.
