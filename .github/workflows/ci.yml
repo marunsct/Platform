@@ -209,6 +209,25 @@ jobs:
           node -e 'require("@matura/sdk"); require("@matura/sdk/portal"); require("@matura/sdk/signin")'
           node --input-type=module -e 'await import("@matura/sdk"); await import("@matura/sdk/portal"); await import("@matura/sdk/signin")'
 
+  # the React components, against a stubbed backend and against the TypeScript sign-in kit
+  sdk-react:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run: { working-directory: sdk/react }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: sdk/react/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit
+
   sdk-python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -278,7 +297,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-      - name: Each SDK, packed and installed into an empty project, verifies a token
+      - name: Each SDK, packed and installed into an empty project, verifies a token; the React components render
         run: sdk/check-packages.sh
 
   keycloak-extension:

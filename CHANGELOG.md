@@ -1050,6 +1050,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Go SDK: sign-in for net/http.** The package `…/sdk/go/maturasignin` mounts sign-in, sign-out and switching organisation,
   and protects your routes; no token reaches the browser ([README](sdk/go/README.md#sign-people-in-nethttp)).
   `Verifier.VerifyLogoutToken` checks back-channel logout tokens.
+- **`@matura/react`**: React hooks and components for an app that uses one of the sign-in kits: who is signed in, what they
+  may do, switching organisation, a user menu and signing out ([README](sdk/react/README.md)).
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
