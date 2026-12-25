@@ -10886,7 +10886,8 @@ paths:
         Owners. The same body as `POST`, with the connection's protocol unchanged (422 otherwise). Keycloak reads the
         discovery document or metadata again and updates the identity provider in place: account links, `sso_only`
         and `jit_provisioning` stay. An omitted `client_secret` keeps the stored one; an omitted `display_name`,
-        `default_tenant_role` or SAML attribute name keeps its current value. A connection made from `metadata_xml`
+        `default_tenant_role`, `groups_claim` or SAML attribute name keeps its current value. A `groups_claim` needs
+        `sso_only` (409 `sso-not-required`); emptying it takes away the roles it gave. A connection made from `metadata_xml`
         keeps the metadata when neither `metadata_xml` nor `metadata_url` is sent. 409 while another change of the
         connection is under way. Recorded as `sso.updated`.
       tags: [sso]
@@ -10939,7 +10940,8 @@ paths:
         links. The tenant's active owners are the exception (break-glass): they keep password and passkey sign-in in
         the browser and the forgotten-password link, always with a second factor, and each use is audited
         (`sso.break_glass`). Sessions that already exist continue until they end. Turning it on answers 422 when no
-        domain is verified, or (`realm-outdated`) when the realm's authentication flows predate this setting.
+        domain is verified, or (`realm-outdated`) when the realm's authentication flows predate this setting. Turning
+        it off answers 409 `groups-claim-set` while the connection has a `groups_claim`.
       tags: [sso]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -10975,6 +10977,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
@@ -11790,6 +11794,9 @@ paths:
                     type: string
                   joined:
                     type: boolean
+                  groups:
+                    type: boolean
+                    description: The connection takes groups; send those of this sign-in to `/internal/v1/sso-groups`.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -11802,6 +11809,53 @@ paths:
                 $ref: '#/components/schemas/TokenRefusal'
         '409':
           $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Problem'
+
+  /internal/v1/sso-groups:
+    post:
+      operationId: setSSOGroups
+      x-stability: preview
+      summary: The groups an identity provider sent at a sign-in
+      description: |
+        Sent by the extension's `matura-sso` authenticator after `sso-login` answered `groups`. They replace the
+        person's groups from sign-in in the connection's tenant, and group mappings give and take roles. Anything but
+        200 fails the sign-in, except the 404 of a maturad without this route.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [alias, user_id, groups]
+              properties:
+                alias:
+                  type: string
+                user_id:
+                  type: string
+                  format: uuid
+                groups:
+                  type: array
+                  maxItems: 201
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Recorded, or not wanted.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Problem'
 
@@ -15336,6 +15390,12 @@ components:
         default_tenant_role:
           type: string
           enum: [admin, billing, member]
+        groups_claim:
+          type: string
+          maxLength: 255
+          description: >-
+            The OIDC claim or SAML attribute with a person's groups, to which SCIM group mappings then give roles.
+            `PUT` only, while `sso_only` is on; empty for none.
     SSOConnection:
       type: object
       required: [tenant_id, alias, protocol, display_name, config, default_tenant_role, sso_only, idp_hint,
@@ -15374,6 +15434,27 @@ components:
           type: [string, 'null']
           format: date-time
           description: SAML only; when the identity provider's signing certificate stops being valid.
+        sign_in_groups:
+          type: object
+          description: >-
+            In the answer of `GET`, when `config` has a `groups_claim`: the groups sent at people's last sign-ins, the 50
+            with most people. `people` is how many have one.
+          required: [people, groups, more]
+          properties:
+            people:
+              type: integer
+            groups:
+              type: array
+              items:
+                type: object
+                required: [name, people]
+                properties:
+                  name:
+                    type: string
+                  people:
+                    type: integer
+            more:
+              type: boolean
         idp_hint:
           type: string
           description: Pass as `kc_idp_hint` in the authorisation request to go straight to this IdP.
@@ -15493,6 +15574,7 @@ components:
         - external-portals-off
         - forbidden
         - form-closed
+        - groups-claim-set
         - idempotency-in-flight
         - idempotency-not-replayable
         - idempotency-unknown
@@ -15535,6 +15617,7 @@ components:
         - signup-domain
         - signup-removed
         - signup-unverified-off
+        - sso-not-required
         - support-access-off
         - support-access-read-only
         - support-access-required

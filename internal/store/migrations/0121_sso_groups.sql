@@ -7,7 +7,6 @@ CREATE TABLE sso_group_member (
     group_name text NOT NULL CHECK (length(group_name) BETWEEN 1 AND 255),
     PRIMARY KEY (tenant_id, user_id, group_name)
 );
-CREATE INDEX sso_group_member_group ON sso_group_member (tenant_id, lower(group_name));
 CREATE INDEX sso_group_member_user ON sso_group_member (user_id);
 
 ALTER TABLE sso_group_member ENABLE ROW LEVEL SECURITY;
