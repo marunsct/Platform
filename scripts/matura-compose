@@ -21,7 +21,8 @@
 #
 # init asks, or takes: --host --login-host --tls acme|internal|files --cert --key --acme-email --smtp-host --smtp-port
 #   --smtp-from --smtp-user --smtp-security starttls|tls --openfga on|off --operator-addresses --subnet 172.30.250
-#   --project; the mail password from MATURA_SMTP_PASSWORD. --force asks again and keeps every password and key.
+#   --project --region "Tokyo (ap-northeast-1)"; the mail password from MATURA_SMTP_PASSWORD. --force asks again and
+#   keeps every password and key.
 #
 # MATURA_HOME (default ~/matura) holds the settings, backups, logs and what an upgrade needs to be taken back. Only
 # prod.env and maturad.env there decide: other MATURA_ variables of the shell are ignored. No command deletes a volume.
@@ -153,6 +154,10 @@ check_answers() {
     [ -z "${conf[MATURA_SMTP_USER]:-}" ] || [ -n "${conf[MATURA_SMTP_PASSWORD]:-}" ] ||
       die "the mail server's user has no password: give it in MATURA_SMTP_PASSWORD"
   fi
+  # as maturad checks it; UTF-8 characters are counted whatever the locale is
+  name=${conf[MATURA_REGION]:-}
+  [[ ${name//[-_.,()\/]/} != *[[:punct:][:cntrl:]]* ]] && [ "$(printf %s "$name" | LC_ALL=C tr -d '\200-\277' | wc -c)" -le 64 ] ||
+    die "the region (--region, MATURA_REGION) may hold 64 letters, digits, spaces and - _ . , ( ) /"
   case "${conf[MATURA_OPENFGA]:-}" in on | off) ;; *) die "--openfga is on or off" ;; esac
   for name in MATURA_SMTP_USER MATURA_SMTP_PASSWORD; do # neither prod.env nor Keycloak's realm import can take these
     case "${conf[$name]:-}" in *[\'\"\\[:cntrl:]]* | *'${'*)
@@ -405,7 +410,7 @@ command_init() {
     [--key]=MATURA_TLS_KEY [--acme-email]=MATURA_ACME_EMAIL [--smtp-host]=MATURA_SMTP_HOST [--smtp-port]=MATURA_SMTP_PORT
     [--smtp-from]=MATURA_SMTP_FROM [--smtp-user]=MATURA_SMTP_USER [--smtp-security]=MATURA_SMTP_SECURITY
     [--openfga]=MATURA_OPENFGA [--operator-addresses]=MATURA_OPERATOR_ADDRESSES [--subnet]=MATURA_SUBNET_PREFIX
-    [--project]=MATURA_PROJECT)
+    [--project]=MATURA_PROJECT [--region]=MATURA_REGION)
   while [ $# -gt 0 ]; do
     case "$1" in
     --force) force=yes; shift; continue ;;
@@ -479,6 +484,7 @@ Bring back your copy of that file: new keys cannot open that data. (Or take anot
   conf[MATURA_OPENFGA_URL]=""
   [ "${conf[MATURA_OPENFGA]}" != on ] || conf[MATURA_OPENFGA_URL]=http://openfga:6004
   ask MATURA_OPERATOR_ADDRESSES "Addresses operators work from, such as 203.0.113.0/24 (empty: everywhere)"
+  ask MATURA_REGION "Where this machine is, such as Tokyo, for the trust page and security documents (may stay empty)"
   if [ -n "${flag[MATURA_SUBNET_PREFIX]:-}" ]; then conf[MATURA_SUBNET_PREFIX]=${flag[MATURA_SUBNET_PREFIX]}
   else conf[MATURA_SUBNET_PREFIX]=${conf[MATURA_SUBNET_PREFIX]:-172.30.250}; fi
   conf[MATURA_BACKUP_KEEP_DAYS]=${conf[MATURA_BACKUP_KEEP_DAYS]:-14}
@@ -512,6 +518,8 @@ MORE
     put MATURA_OPERATOR_ADDRESSES
     printf '\n# the first three numbers of the containers'"'"' network\n'
     put MATURA_SUBNET_PREFIX
+    printf '\n# where this machine is, in your words: a label for the trust page and the policy templates\n'
+    put MATURA_REGION
     printf '\n# mail (change it with init --force)\n'
     put MATURA_SMTP_ADDR MATURA_SMTP_HOST MATURA_SMTP_PORT MATURA_SMTP_SECURITY MATURA_SMTP_FROM MATURA_SMTP_USER \
       MATURA_SMTP_PASSWORD MATURA_KEYCLOAK_SMTP_STARTTLS MATURA_KEYCLOAK_SMTP_SSL

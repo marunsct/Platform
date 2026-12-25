@@ -137,6 +137,7 @@ printf %s "$out" >"$work/out"; is "init prints none of them" shows_no_secret "$w
 is "nor the mail password" test -z "$(grep -F 'pa$$' <<<"$out")"
 is "the mail password is kept as it was typed" grep -qxF "MATURA_SMTP_PASSWORD='pa\$\$ #word'" "$env"
 is "it says to keep a copy" grep -qF "Keep a copy of this file somewhere else, now" <<<"$out"
+is "no region is given by itself" test -z "$(setting MATURA_REGION)"
 cp "$env" "$work/first"
 stops "a second init is refused" "exists already" init "${names[@]}" --tls internal
 is "and changes nothing" cmp -s "$env" "$work/first"
@@ -146,13 +147,18 @@ is "keeps every password and key" test "$(values | sha256sum)" = "$(env=$work/fi
 is "keeps what it does not know" grep -qx MATURA_KEK_PREVIOUS=x "$env"
 is "keeps answers that were not given again" test "$(setting MATURA_HOST)" = id.matura.test
 is "and says what no mail server means" grep -qF "nobody can reset a forgotten password by mail" <<<"$out"
+works "init takes the region" init --force --region "Tokyo (ap-northeast-1)"
+is "it is in the file" grep -qxF "MATURA_REGION='Tokyo (ap-northeast-1)'" "$env"
+LC_ALL=C works "a region in another script" init --force --region "東京都千代田区丸の内一丁目九番一号東京駅構内データセンター内"
+stops "a region with markup is refused" "the region (--region" init --force --region "<b>Tokyo</b>"
+stops "and one over 64 characters" "the region (--region" init --force --region "$(printf 'a%.0s' {1..65})"
 echo theirs >"$FAKE/volume-id"
 rm "$env"; stops "data without its settings file is not given new keys" "Bring back your copy" init "${names[@]}" --tls internal
 
 fresh # a person answers: names, certificates, no mail server, no OpenFGA, everywhere
 python3 -I - "$mc" >"$work/talk" 2>&1 <<'PY'
 import os, pty, sys
-answers = [b"ID.matura.test", b"login.matura.test", b"internal", b"", b"", b""]
+answers = [b"ID.matura.test", b"login.matura.test", b"internal", b"", b"", b"", b"our server room, Osaka"]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], [sys.argv[1], "init"])
@@ -170,7 +176,7 @@ while True:
     os.write(1, more)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 PY
-status=$? out=$(cat "$work/talk"); is "init asks a person" test "$status $(setting MATURA_HOST) $(setting MATURA_TLS) $(setting MATURA_OPENFGA)" = "0 id.matura.test internal off"
+status=$? out=$(cat "$work/talk"); is "init asks a person" test "$status $(setting MATURA_HOST) $(setting MATURA_TLS) $(setting MATURA_OPENFGA) $(setting MATURA_REGION)" = "0 id.matura.test internal off 'our server room, Osaka'"
 
 echo "# checks"
 fresh; run init "${names[@]}" --tls internal
