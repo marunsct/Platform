@@ -138,7 +138,7 @@ never for a role: `signIn.requireSession({ permission: "note.write" })`,
 
 - Several processes, a session store, your own error page: [the SDK's guide](https://github.com/marunsct/Platform/blob/main/sdk/typescript/README.md#nextjs-app-router).
 - Lists of people, storage per organisation: [designing an app](https://github.com/marunsct/Platform/blob/main/docs/guide/designing-apps-for-matura.md).
-- User menu, organisation switcher and `useUser()` for your pages: [`@matura/react`](https://github.com/marunsct/Platform/tree/main/sdk/react).
+- React components: install `sdk/react` in the same way, wrap `app/layout.tsx`'s children in `<MaturaProvider>`, and use `<OrganisationSwitcher />`, `<UserMenu />` and `useUser()`: [`@matura/react`](https://github.com/marunsct/Platform/tree/main/sdk/react).
 - An example with an image of its own: [`examples/nextjs`](https://github.com/marunsct/Platform/tree/main/examples/nextjs).
 
 ## Mistakes to avoid
