@@ -40,7 +40,10 @@ function Months({ history }: { history: History }) {
       <Table label="Usage by month">
         <THead>
           <tr>
-            <Th className="sticky left-0 bg-bg-subtle">Meter</Th>
+            {/* not Th, whose own position would undo this one; above the months, which have one too */}
+            <th scope="col" className="sticky left-0 z-10 h-9 bg-bg-subtle px-3 font-medium">
+              Meter
+            </th>
             {columns.map((d) => (
               <Th key={yearAndMonth(d)} className="text-right whitespace-nowrap">
                 {heading(d)}
