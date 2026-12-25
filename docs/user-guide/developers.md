@@ -9,6 +9,7 @@ own data. Do not build your own sign-up, members or roles pages.
 The samples are small, for learning. The full design rules are in
 [Designing an app for Matura](../guide/designing-apps-for-matura.md).
 
+- [Run the sample](#run-the-sample)
 - [How to prepare your test machine](#how-to-prepare-your-test-machine)
 - [How to register your app](#how-to-register-your-app)
 - [How to get your app's secret](#how-to-get-your-apps-secret)
@@ -25,6 +26,15 @@ The samples are small, for learning. The full design rules are in
 - [How to test your app](#how-to-test-your-app)
 
 The SDKs (ready-made libraries) are not published yet. Use them from your copy of the Matura code.
+
+## Run the sample
+
+[The quick start](getting-started.md#the-quick-start) runs a sample app, Notes, at http://localhost:6010 with people who
+can sign in. Its code is in [`examples/fastapi`](../../examples/fastapi/README.md): one file of Python with sign-in,
+sign-out, switching organisation, a page and an API route that check permissions, and the manifest that registers it.
+Read it, change it, and start again with `make quickstart`.
+
+The rest of this page builds an app that also keeps each organisation's data in PostgreSQL.
 
 ## How to prepare your test machine
 

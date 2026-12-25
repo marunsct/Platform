@@ -1,11 +1,12 @@
 # Try Matura on your computer
 
-This takes about 15 minutes, most of it waiting for the first build.
+One command starts Matura with sample people, an organisation and a sample app. The first build takes some minutes.
 
 > **For testing only.** Every password and key in this setup is public. Never use it for real people or data.
 
 You need Git, Docker with Docker Compose, and a web browser. The commands are for a macOS or Linux terminal.
 
+- [The quick start](#the-quick-start)
 - [How to start Matura](#how-to-start-matura)
 - [How to make yourself the operator](#how-to-make-yourself-the-operator)
 - [How to create your first organisation and invite someone](#how-to-create-your-first-organisation-and-invite-someone)
@@ -14,9 +15,48 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
 - [More settings in the settings file](#more-settings-in-the-settings-file)
 - [The quick developer mode](#the-quick-developer-mode)
 
+## The quick start
+
+```sh
+git clone https://github.com/marunsct/Platform matura && cd matura
+make quickstart
+```
+
+It ends with this table. Open a private browser window for each person, so that you can be several at once.
+
+| Open | Sign in as | Password |
+|---|---|---|
+| http://localhost:6001/portal/ the portal, as operator | `olga@quickstart.test` | `quickstart-olga-1` |
+| http://localhost:6001/portal/ the portal, as owner of Acme | `ana@quickstart.test` | `quickstart-ana-1` |
+| http://localhost:6010 the sample app Notes, as a member | `ben@quickstart.test` | `quickstart-ben-1` |
+| http://localhost:6003 every email Matura sends | | |
+
+These passwords are public. The quick start listens on this computer only. Never put it on a network.
+
+Try this:
+
+1. As Ben, open Notes and click **Sign in**. **You should see** **Notes of Acme** and a line that Ben may read only.
+2. As Ana, open **Members** in the portal, then invite someone under **Invitations**. The email is at
+   http://localhost:6003.
+3. As Ana, open **App access** and give Ben the role `admin` in Notes. As Ben, sign out of Notes and in again: he can
+   write.
+4. As Olga, look at the **Installation**: its organisations, users and apps. Here operators sign in without a second
+   factor.
+
+`make quickstart` starts it again later, with what you changed. `make quickstart-down` stops it and deletes its data.
+Without `make`:
+`docker compose -p matura-quickstart -f deploy/compose/compose.yaml -f deploy/compose/quickstart.yaml up --build -d --wait`.
+
+**Ports already in use?** The quick start is a stack of its own, with its own data, beside one you started as below. Both
+use the same ports, so give it others:
+`MATURA_COMPOSE_PORT=7001 MATURA_COMPOSE_KEYCLOAK_PORT=7002 MATURA_COMPOSE_MAILPIT_PORT=7003 MATURA_COMPOSE_OPENFGA_PORT=7004 make quickstart`.
+Port 6010 must be free.
+
 ## How to start Matura
 
-1. Get the code and go into its folder.
+This starts an empty Matura, for people and apps of your own.
+
+1. Get the code, if you do not have it, and go into its folder.
 
    ```sh
    git clone https://github.com/marunsct/Platform matura && cd matura
@@ -56,24 +96,17 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
 
 The **operator** runs the installation: registers apps, sets up plans and looks after organisations.
 
-1. Open http://localhost:6002/admin. Sign in with user `admin` and password `admin`.
-   This is the sign-in server's own administration page.
-2. Click **Manage realms**, then **matura**. A *realm* is the sign-in server's name for one set of users.
-3. Click **Users**, then **Create new user** (or **Add user** if the list is not empty).
-4. Turn **Email verified** on. Type an email such as `olu@operator.example`, and a first and last name.
-   Click **Create**.
-5. Open the **Credentials** tab and click **Set password**. Type a password of at least 12 characters twice.
-   Turn **Temporary** off. Click **Save**, then **Save password**.
-6. Open the **Role mapping** tab. Click **Assign role**, then **Realm roles**. Tick **matura-operator** and
-   click **Assign**.
-7. Open a private browser window, go to http://localhost:6001/portal/ and sign in with the new user.
-8. Operators need a second factor (unless you [turned that off](#more-settings-in-the-settings-file)). Scan the
-   picture with an authenticator app on your phone, type the six-digit code, give the device a name and click
-   **Submit**.
+In the quick start that is Olga. Otherwise one command makes the account and prints its first password:
 
-   ![Second-factor setup page with a barcode to scan and a link for people who cannot scan](images/second-factor-setup.png)
+```sh
+docker compose -f deploy/compose/compose.yaml exec maturad /maturad operator add olu@operator.example --name "Olu Ade"
+```
 
-9. Save the recovery codes somewhere safe. Tick **I have saved these codes somewhere safe** and continue.
+Open a private browser window, go to http://localhost:6001/portal/ and sign in. You choose your own password. Operators
+need a second factor (unless you [turned that off](#more-settings-in-the-settings-file)): scan the picture with an
+authenticator app on your phone, type the six-digit code, and save the recovery codes somewhere safe.
+
+![Second-factor setup page with a barcode to scan and a link for people who cannot scan](images/second-factor-setup.png)
 
 **You should see** the **Installation** dashboard, with counts of organisations, users and apps.
 (The API and the commands call an organisation a "tenant".)
@@ -199,7 +232,8 @@ settings file.
 - An invitation link is accepted without signing in: the page says it is in development mode and offers **Accept as
   this test user** with the invited address. Keep the **User id** shown, or type the one you already use for that
   address.
-- Apps cannot be tried end to end, because the people you invent here do not exist in the sign-in server.
+- The people you invent here do not exist in the sign-in server, so no app can sign them in. To try an app, use
+  [the quick start](#the-quick-start).
 
 When you switch from this mode to real sign-in, delete the data first (`down -v`), so you start clean.
 

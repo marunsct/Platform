@@ -15,6 +15,7 @@ built in Docker and runs on the host). The first run downloads Chromium and buil
 | Scripts | `scripts/e2e.sh scripts` | sign-up and invitation with the claims of the app's token (`e2e_invite_signup.mjs`); second factors (operators' included, and adding that rule to an earlier realm), sessions and tenant SSO (`e2e_identity.py`); which organisation a token is for, and the chooser (`e2e_organisations.py`); the Python SDK following the change feed (`e2e_python_sdk.py`) |
 | Linked services | `scripts/e2e.sh jobs` | a sample FastAPI and Celery app (`e2e/fixtures/jobs_app.py`; web, worker and beat in containers) on the Compose file's `valkey` profile and Postgres, with Keycloak's tokens, for two organisations: each one's tasks run in its own data, one cannot ask after another's, beat's entry runs for both, a suspended organisation's waiting task is not run, and Valkey refuses the app's user nothing (`e2e_jobs.py`; maturad in development authentication) |
 | Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`), and its level 3 checks against a sample with a cache and Celery tasks (`conformance_jobs_app.py`) on a Valkey container: the honest one passes, the one told to leak fails the right checks; needs no stack |
+| Quick start | `scripts/e2e.sh quickstart` (not part of the whole run) | `make quickstart`'s stack ([quickstart.yaml](../../deploy/compose/quickstart.yaml), project `matura-e2e-quickstart`): its three people sign in with their passwords, the sample app `examples/fastapi` signs Ben in and out, and a restart of maturad seeds nothing again |
 
 Arguments after `portal` go to Playwright, for example `scripts/e2e.sh portal scim --headed`.
 
@@ -30,7 +31,7 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 | 27004 | OpenFGA |
 | 27005 | `matura-mockidp` ([e2e/compose.yaml](../../e2e/compose.yaml); it signs in whoever asks) |
 | 27006 | a second `matura-mockidp`, the SAML identity provider |
-| 27007 | the sample app's pages, for the browser tests of choosing an organisation |
+| 27007 | the sample app's pages, for the browser tests of choosing an organisation; the quick start's sample app |
 | 27008, 27009 | the conformance stage's sample app and token issuer |
 | 27010 | the sample FastAPI and Celery app of the linked-services stage |
 | 27011, 27012 | the conformance stage's Valkey and the address the checker gives its sample for it |

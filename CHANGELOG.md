@@ -1032,6 +1032,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
+  and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
+  is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from
+  `compose.yaml`. The setting behind it, `MATURA_DEV_SEED`, works in development on localhost and on an empty
+  installation only.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
