@@ -16,8 +16,8 @@ describe("the installation's audit log", () => {
       "GET /admin/v1/audit:verify": { body: { ok: true, events: 4, head_seq: 4 } },
     });
     await screen.findByRole("button", { name: "op@host.test (operator) changed the status of Acme to suspended." });
-    fireEvent.change(screen.getByLabelText("What"), { target: { value: "operator" } });
-    await waitFor(() => expect(calls).toContain("GET /admin/v1/audit?tenant=installation&limit=50&include=names&action=operator"));
+    fireEvent.change(screen.getByLabelText("What"), { target: { value: "operator,installation." } });
+    await waitFor(() => expect(calls).toContain("GET /admin/v1/audit?tenant=installation&limit=50&include=names&action=operator%2Cinstallation."));
     expect(calls.filter((c) => c.startsWith("GET /admin/v1/audit?")).every((c) => c.includes("tenant=installation"))).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Verify chain" }));
     await screen.findByText("4 events checked, no tampering found.");
