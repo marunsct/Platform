@@ -85,7 +85,12 @@ describe("a refused change is taken back", () => {
     renderPortal("/t/t1/apps", appRoutes({ "GET /v1/tenants/t1/apps": items(), "PUT /v1/tenants/t1/apps/notes": refused }));
     const card = await screen.findByRole("region", { name: "Notes" });
     press(card, "Enable");
-    await told("Couldn't enable Notes");
+    // the dialog stays and says why
+    const dialog = await screen.findByRole("dialog", { name: "Enable Notes" });
+    press(dialog, "Enable");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("the server said no");
+    expect(within(card).queryByText("enabled")).toBeNull();
+    press(dialog, "Cancel");
     await waitFor(() => expect(within(card).getByRole("button", { name: "Enable" })).toBeTruthy());
   });
 
