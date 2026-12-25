@@ -5,7 +5,8 @@
 #
 #   scripts/ci/licences.sh go        both Go modules (needs go)
 #   scripts/ci/licences.sh python    the Python SDK with every extra (needs uv)
-#   scripts/ci/licences.sh npm       what the portal and the TypeScript SDK ship (needs node; run npm ci in each first)
+#   scripts/ci/licences.sh npm       what the portal, the TypeScript SDK and the examples use (needs node; run npm ci in the
+#                                    first two)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -35,15 +36,21 @@ python)
         pip-licenses --from=mixed --ignore-packages matura --allow-only="$(join ';' "${python[@]}")"
     ;;
 npm)
-    for package in web/portal sdk/typescript sdk/react; do
+    for package in web/portal sdk/typescript sdk/react examples/express examples/nextjs; do
         echo "# $package"
+        allowed=("${spdx[@]}")
+        case "$package" in
+        sdk/react | examples/*) (cd "$package" && npm ci --no-audit --no-fund) ;; # an example builds the SDKs it uses
+        esac
+        # Next.js installs a library that resizes pictures and a table of browsers; the example's image has neither
+        [ "$package" != examples/nextjs ] || allowed+=(LGPL-3.0-or-later CC-BY-4.0)
         # a package that ships no dependency has nothing to check, which the tool treats as an error
         if [ "$(node -p "Object.keys(require('./$package/package.json').dependencies || {}).length")" = 0 ]; then
             echo "no dependencies"
             continue
         fi
         npx --yes license-checker-rseidelsohn@5.0.1 --start "$package" --production --excludePrivatePackages \
-            --summary --onlyAllow "$(join ';' "${spdx[@]}")"
+            --summary --onlyAllow "$(join ';' "${allowed[@]}")"
     done
     ;;
 *)

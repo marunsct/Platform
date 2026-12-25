@@ -13,7 +13,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: npm
-    directories: ["/web/portal", "/sdk/typescript", "/sdk/react", "/e2e"]
+    directories: ["/web/portal", "/sdk/typescript", "/sdk/react", "/examples/express", "/examples/nextjs", "/e2e"]
     schedule: { interval: weekly }
     ignore: # types of a Node newer than the oldest one the SDK supports would let code through that it does not have
       - dependency-name: "@types/node"

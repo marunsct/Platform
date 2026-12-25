@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 "use client";
 
-import { useState, type FormEvent, type JSX, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { ask, withQuery } from "./backend.js";
 import { here, navigation } from "./navigation.js";
 import { useMatura, useOrganisation, useUser } from "./provider.js";
@@ -118,14 +118,27 @@ export interface UserMenuProps {
   labels?: { signedInAs?: string; manage?: string; signOut?: string };
 }
 
-/** The person's name; opened, their address, organisation, the portal and signing out. */
+/** The person's name; opened, their address, organisation, the portal and signing out. Escape or a press elsewhere closes it. */
 export function UserMenu({ className, children, labels = {} }: UserMenuProps): JSX.Element | null {
   const { organisations } = useMatura();
   const { user, organisation, portalUrl } = useUser();
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const onPress = (event: Event) => {
+      if (menu.current?.open && !menu.current.contains(event.target as Node)) menu.current.open = false;
+    };
+    document.addEventListener("pointerdown", onPress);
+    return () => document.removeEventListener("pointerdown", onPress);
+  }, []);
+  const onKeyDown = (event: KeyboardEvent<HTMLDetailsElement>) => {
+    if (event.key !== "Escape" || !event.currentTarget.open) return;
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector("summary")?.focus();
+  };
   if (!user || !organisation) return null;
   const { signedInAs = "Signed in as {email}", manage = "Manage organisation", signOut } = labels;
   return (
-    <details className={cx("matura-user-menu", className)}>
+    <details ref={menu} onKeyDown={onKeyDown} className={cx("matura-user-menu", className)}>
       <summary>{user.name || user.email || user.id}</summary>
       <div className="matura-user-menu-items">
         {user.email && <p>{signedInAs.split("{email}").join(user.email)}</p>}

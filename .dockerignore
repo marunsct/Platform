@@ -1,4 +1,5 @@
 **/node_modules
+**/.next
 .git
 bin/
 # your own settings, which may hold passwords (deploy/compose/.env)
