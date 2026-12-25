@@ -1459,6 +1459,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   keeping account links, `sso_only` and `jit_provisioning`; `POST …/sso:refresh` (owners and admins) reads the IdP's
   metadata again after a certificate rollover. SAML connections show `certificate_expires_at`; owners are mailed 30
   days before ([SSO guide](docs/guide/sso.md#7-change-the-connection)).
+- **Roles from the groups in a sign-in**, for organisations without SCIM: an owner names the claim or attribute
+  (`groups_claim`) once single sign-on is required, and group mappings use what the identity provider sends at each sign-in;
+  migration 0121, new Keycloak image ([SSO guide](docs/guide/sso.md#7a-roles-from-groups-at-sign-in)).
 - `jit_provisioning` on an SSO connection: `off` lets in only people who are already members.
 - SCIM group mappings by `externalId` or group id, which survive a rename at the identity provider.
 - `MATURA_INSTALLATION_AUDIT_RETENTION` (at least `400d`; default: kept for ever) for the installation's own audit

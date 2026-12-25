@@ -113,3 +113,36 @@ func TestListensOnThisComputer(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// TestGroupsChangeWhileItRuns: POST /groups replaces what a person's next sign-in sends, in both protocols.
+func TestGroupsChangeWhileItRuns(t *testing.T) {
+	p, err := New("http://idp.test", []Person{{Sub: "s1", Email: "ana@acme.test", Name: "Ana", Groups: []string{"a"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(form string) int {
+		req := httptest.NewRequest("POST", "/groups", strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	groups := func() string {
+		person, _ := p.person("ana@acme.test")
+		return strings.Join(person.Groups, ",")
+	}
+	if groups() != "a" {
+		t.Fatalf("at first: %s", groups())
+	}
+	if code := set("user=ana%40acme.test&group=b&group=c"); code != http.StatusNoContent || groups() != "b,c" {
+		t.Fatalf("changed: %d %s", code, groups())
+	}
+	if code := set("user=ana%40acme.test"); code != http.StatusNoContent || groups() != "" {
+		t.Fatalf("none: %d %s", code, groups())
+	}
+	for _, form := range []string{"group=b", "user=eve%40acme.test&group=b"} {
+		if code := set(form); code != http.StatusNotFound {
+			t.Errorf("%s: %d", form, code)
+		}
+	}
+}

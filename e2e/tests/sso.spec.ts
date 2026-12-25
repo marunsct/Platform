@@ -79,8 +79,9 @@ test("owner connects an identity provider; its people sign in and join", async (
 
 const FILE_DOMAIN = "saml-file.test"; // Filip's, at the SAML mock (e2e/compose.yaml)
 
-test("owner connects SAML with the provider's metadata file; its people sign in", async ({ as, fresh, problems }) => {
+test("owner connects SAML with the provider's metadata file; its people sign in, and their groups give roles", async ({ as, fresh, problems }) => {
   test.skip(!PSQL, "MATURA_E2E_PSQL is not set");
+  test.slow(); // three sign-ins
   const { run } = seed();
   const page = await as("owner");
   await page.goto("/portal/account");
@@ -115,18 +116,70 @@ test("owner connects SAML with the provider's metadata file; its people sign in"
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Mock SAML renamed", { exact: true })).toBeVisible();
 
-  const person = await fresh();
-  await person.goto(`/portal/t/${tenant.id}`);
-  await expect(person.locator("#kc-login")).toBeVisible();
-  const url = new URL(person.url());
-  url.searchParams.set("kc_idp_hint", `t-saml-${run}`);
-  await person.goto(url.toString());
-  await person.getByRole("button", { name: /filip@saml-file\.test/ }).click(); // the mock's pick list
+  const signsIn = async () => {
+    const person = await fresh();
+    await person.goto(`/portal/t/${tenant.id}`);
+    await expect(person.locator("#kc-login")).toBeVisible();
+    const url = new URL(person.url());
+    url.searchParams.set("kc_idp_hint", `t-saml-${run}`);
+    await person.goto(url.toString());
+    await person.getByRole("button", { name: /filip@saml-file\.test/ }).click(); // the mock's pick list
+    return person;
+  };
+  const person = await signsIn();
   await loaded(person, tenant.name);
   await expect(person.getByText("you: member")).toBeVisible();
+
+  // roles from the groups in the sign-in: once single sign-on is required, and while directory sync is off
+  const field = dialog.getByLabel("Groups claim or attribute");
+  const base = `/v1/tenants/${tenant.id}`;
+  await owner("PUT", `${base}/apps/agentcanvas`);
+  await owner("POST", `${base}/scim/group-mappings`, { group: "designers", app: "agentcanvas", role: "builder" });
+  const edit = async () => {
+    await page.reload();
+    await loaded(page, "Single sign-on");
+    await page.getByRole("button", { name: "Edit" }).click();
+  };
+  await edit();
+  await expect(field).toBeDisabled();
+  await expect(dialog.getByText(/^Turn on Require single sign-on first/)).toBeVisible();
+  await owner("PATCH", `${base}/sso`, { sso_only: true });
+  const sync = await owner("POST", `${base}/scim/tokens`, { name: "sync" });
+  await edit();
+  await expect(dialog.getByText("Directory sync is on, so groups come from there.")).toBeVisible();
+  await expect(field).toBeDisabled();
+  await owner("DELETE", `${base}/scim/tokens/${sync.id}`);
+  await edit();
+  await field.fill("groups");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("0 people have groups from their last sign-in.")).toBeVisible({ timeout: 20_000 });
+
+  const sends = async (...groups: string[]) => {
+    const body = new URLSearchParams([["user", "filip@saml-file.test"], ...groups.map((g) => ["group", g])]);
+    expect((await fetch(`${SAMLIDP}/groups`, { method: "POST", body })).status).toBe(204);
+  };
+  // Filip's, as the member's page has them: the launcher shows members only apps with a launch address
+  const roles = async (): Promise<string[]> => {
+    const { items } = await owner("GET", `${base}/members`);
+    const filip = items.find((m: { email?: string }) => m.email === "filip@saml-file.test");
+    const { apps } = await owner("GET", `${base}/members/${filip.user_id}/access`);
+    return apps.flatMap((a: { roles: { role: string }[] }) => a.roles.map((x) => x.role));
+  };
+  await sends("Designers", "Everyone");
+  const designer = await signsIn();
+  await loaded(designer, tenant.name);
+  expect(await roles()).toEqual(["builder"]);
+  await page.reload();
+  await expect(page.getByText("1 person has groups from their last sign-in.")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Groups that arrived" })).toContainText("Designers · 1 person");
+  await sends("Everyone");
+  const former = await signsIn();
+  await loaded(former, tenant.name);
+  expect(await roles()).toEqual([]);
 
   await page.getByRole("button", { name: "Disconnect" }).click();
   await dialog.getByRole("button", { name: "Disconnect" }).click();
   await expect(page.getByRole("button", { name: "Connect an identity provider" })).toBeVisible();
+  await sends();
   sql(`DELETE FROM tenant_domain WHERE domain = '${FILE_DOMAIN}'`);
 });

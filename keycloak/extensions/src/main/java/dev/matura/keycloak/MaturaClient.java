@@ -23,7 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Calls maturad's internal API (technical specification §6): {@code POST /internal/v1/token-context}, whose answers
  * are cached for a few seconds so a burst of token requests for the same user, app and tenant costs one call, and the
  * sign-in checks {@code /internal/v1/sign-in-policy}, {@code /internal/v1/mfa-policy},
- * {@code /internal/v1/sso-login} and {@code /internal/v1/tenant-choices}, which are not cached.
+ * {@code /internal/v1/sso-login}, {@code /internal/v1/sso-groups} and {@code /internal/v1/tenant-choices}, which are
+ * not cached.
  */
 public final class MaturaClient {
 
@@ -233,6 +234,29 @@ public final class MaturaClient {
     }
 
     /**
+     * Replaces the user's groups from sign-in by those this one brought; to be called when {@link #ssoLogin} answered
+     * {@code groups}.
+     *
+     * @return false when this maturad does not know the route (another one, newer, answered before)
+     */
+    public boolean ssoGroups(String alias, String userId, List<String> groups) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("alias", alias);
+        body.put("user_id", userId);
+        body.put("groups", groups);
+        Answer a;
+        try {
+            a = post(URI.create(base + "/internal/v1/sso-groups"), body);
+        } catch (UnknownRoute e) {
+            return false;
+        }
+        if (a.refused()) {
+            throw new IOException("maturad refused the groups of a sign-in: " + a.refusal());
+        }
+        return true;
+    }
+
+    /**
      * Whether a sign-in with credentials Keycloak holds, or a social account, may go ahead for this address, and
      * whether it needs a second factor ({@code mfa_required}). A refusal (the organisation requires single sign-on)
      * comes back as a refused Answer. {@code userId} is null at registration.
@@ -300,6 +324,15 @@ public final class MaturaClient {
         return http.send(req, HttpResponse.BodyHandlers.ofString());
     }
 
+    /** A 404: this maturad has no such route. */
+    private static final class UnknownRoute extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        UnknownRoute(URI uri) {
+            super("maturad answered 404 for " + uri.getPath());
+        }
+    }
+
     private Answer post(URI uri, Map<String, Object> body) throws IOException, InterruptedException {
         HttpRequest httpReq = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(3))
@@ -308,6 +341,9 @@ public final class MaturaClient {
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                 .build();
         HttpResponse<String> res = send(httpReq);
+        if (res.statusCode() == 404) { // its body need not be JSON
+            throw new UnknownRoute(uri);
+        }
         Map<String, Object> out = res.body().isBlank() ? Map.of()
                 : JSON.readValue(res.body(), new TypeReference<Map<String, Object>>() {});
         if (res.statusCode() == 200) {

@@ -16,13 +16,16 @@ import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
+import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Guards sign-ins through a tenant's identity provider (TS13). In the first-login flow, before Keycloak creates or
  * links an account, it asks maturad whether the asserted email is in a domain the provider's tenant verified, so a
  * tenant's IdP can never take over someone else's address. In the post-login flow it asks again with the user id,
- * and maturad adds the user to the tenant if needed (just-in-time membership).
+ * and maturad adds the user to the tenant if needed (just-in-time membership). When maturad asks for them, it then
+ * passes on the groups the identity provider sent, which a mapper of the provider has put in a user attribute.
  *
  * <p>In the first-login flow it also looks at the account Keycloak is about to link, which maturad cannot see. An
  * account that holds the operator role is linked only when it already has a second factor: the tenant's identity
@@ -38,6 +41,11 @@ public class MaturaSsoAuthenticator implements Authenticator {
     /** The realm's config of the post-login flow's operator condition, which names the same role. */
     static final String OPERATOR_CONDITION_CONFIG = "matura sso operator role";
     static final String DEFAULT_OPERATOR_ROLE = "matura-operator";
+    /** The user attribute that maturad's mapper on the identity provider fills at every sign-in. */
+    static final String GROUPS_ATTRIBUTE = "matura_sso_groups";
+    /** One more than maturad keeps, so that it sees when there were more. */
+    private static final int MOST_GROUPS = 201;
+    private static final int LONGEST_GROUP = 255;
 
     private static final Logger LOG = Logger.getLogger(MaturaSsoAuthenticator.class);
     private static final RateLimitedLog FAILURES = new RateLimitedLog(LOG);
@@ -85,6 +93,10 @@ public class MaturaSsoAuthenticator implements Authenticator {
             }
             answer = maturad.get().ssoLogin(ctx.getIdentityProviderId(), email,
                     user == null ? null : user.getId(), name);
+            if (user != null && !answer.refused() && Boolean.TRUE.equals(answer.claims().get("groups"))
+                    && !maturad.get().ssoGroups(ctx.getIdentityProviderId(), user.getId(), groups(user))) {
+                LOG.warn("Matura: this maturad does not take groups from sign-in: roles stay as they were");
+            }
         } catch (Exception e) {
             FAILURES.failure("a single sign-on was refused, because maturad could not be asked about it", e);
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
@@ -180,6 +192,14 @@ public class MaturaSsoAuthenticator implements Authenticator {
                 ? "Your organisation's identity provider cannot sign in this account." : answer.detail();
         context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form().setError(message)
                 .createErrorPage(Response.Status.FORBIDDEN));
+    }
+
+    /** The groups of this sign-in: the same ones in the same order each time, when there are too many. */
+    private static List<String> groups(UserModel user) {
+        try (Stream<String> sent = user.getAttributeStream(GROUPS_ATTRIBUTE)) {
+            return sent.filter(g -> g != null && g.codePointCount(0, g.length()) <= LONGEST_GROUP)
+                    .sorted().limit(MOST_GROUPS).toList();
+        }
     }
 
     private static String nz(String s) { return s == null ? "" : s; }

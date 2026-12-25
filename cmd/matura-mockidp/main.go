@@ -4,7 +4,7 @@
 // specification §17): connect a tenant's SSO to it, or have an app sign in against it, without a real Okta or Entra.
 // It signs RS256 tokens and SAML responses (saml.go) with a key made at start, knows the people given with -user,
 // and asks nothing: the authorization endpoint signs in the person named by login_hint (or the first one) at once,
-// or shows a pick list with -choose. Never run it where real people sign in.
+// or shows a pick list with -choose. POST /groups (user, group repeated) changes a person's groups while it runs. Never run it where real people sign in.
 package main
 
 import (
@@ -47,6 +47,8 @@ type Provider struct {
 	cert  []byte // self-signed, DER, of key: SAML metadata publishes it
 	mu    sync.Mutex
 	codes map[string]grant
+	// groups are the ones given while it runs, by Sub, in place of Person.Groups
+	groups map[string][]string
 }
 
 type grant struct {
@@ -67,7 +69,8 @@ func New(issuer string, people []Person, clients map[string]string) (*Provider, 
 	}
 	sum := sha256.Sum256(key.PublicKey.N.Bytes())
 	p := &Provider{Issuer: strings.TrimRight(issuer, "/"), People: people, Clients: clients, key: key,
-		kid: base64.RawURLEncoding.EncodeToString(sum[:8]), codes: map[string]grant{}, TokenTTL: 5 * time.Minute}
+		kid: base64.RawURLEncoding.EncodeToString(sum[:8]), codes: map[string]grant{}, groups: map[string][]string{},
+		TokenTTL: 5 * time.Minute}
 	if p.cert, err = p.certificate(); err != nil {
 		return nil, err
 	}
@@ -116,6 +119,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("POST /authorize", p.authorize) // the pick list posts back
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
+	mux.HandleFunc("POST /groups", p.setGroups)
 	mux.HandleFunc("GET "+samlMetadataPath, p.samlMetadata)
 	mux.HandleFunc("GET /saml/sso", p.samlSSO)
 	mux.HandleFunc("POST /saml/sso", p.samlSSO)
@@ -130,10 +134,29 @@ var pickPage = template.Must(template.New("pick").Parse(`<!doctype html><meta ch
 func (p *Provider) person(hint string) (Person, bool) {
 	for _, x := range p.People {
 		if hint == "" || strings.EqualFold(x.Email, hint) || x.Sub == hint {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if groups, ok := p.groups[x.Sub]; ok {
+				x.Groups = groups
+			}
 			return x, true
 		}
 	}
 	return Person{}, false
+}
+
+// setGroups makes the form's group values the groups of the person user names, from their next sign-in; none sends none.
+func (p *Provider) setGroups(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	person, ok := p.person(r.PostForm.Get("user"))
+	if !ok || r.PostForm.Get("user") == "" {
+		http.Error(w, "no such person", http.StatusNotFound)
+		return
+	}
+	p.mu.Lock()
+	p.groups[person.Sub] = r.PostForm["group"]
+	p.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {

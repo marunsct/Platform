@@ -208,6 +208,52 @@ const METADATA_LIMIT = 256 * 1024;
 type MetadataSource = "address" | "file";
 const uploaded = (c: SSOConnection | null) => c?.config.metadata_source === "file";
 
+const people = (n: number, one: string, many: string) => (n === 1 ? `1 person ${one}` : `${n} people ${many}`);
+
+/** Whether the groups people have at the identity provider give roles, and those that arrived. */
+function SignInGroups({ tid, connection: c }: { tid: string; connection: SSOConnection }) {
+  const claim = c.config.groups_claim;
+  const seen = c.sign_in_groups;
+  return (
+    <section aria-label="Roles from groups" className="flex flex-col gap-2 border-t border-border pt-3 text-body text-fg-muted">
+      <p className="font-medium text-fg">Roles from groups</p>
+      {!claim ? (
+        <p>Not in use. While single sign-on is required, the groups people have at your identity provider can give them roles here.</p>
+      ) : (
+        <>
+          <p>
+            Read from <code className="font-mono text-small break-all text-fg">{claim}</code>. {seen ? people(seen.people, "has groups from their last sign-in.", "have groups from their last sign-in.") : null}
+          </p>
+          {seen?.groups.length ? (
+            <ul aria-label="Groups that arrived" className="flex max-h-60 flex-col gap-1 overflow-y-auto" tabIndex={0}>
+              {seen.groups.map((g) => (
+                <li key={g.name} className="break-words">
+                  <span className="text-fg">{g.name}</span> · {people(g.people, "", "").trim()}
+                </li>
+              ))}
+              {seen.more ? <li>and others</li> : null}
+            </ul>
+          ) : null}
+          <p>
+            Map a group to a role under{" "}
+            <Link to="/t/$tid/scim" params={{ tid }} className="text-accent-text underline">
+              Directory sync
+            </Link>
+            , Group to role mappings.
+          </p>
+          <p>
+            When someone's groups change at your identity provider, Matura learns it at their next sign-in. Until then they keep the roles they had, and so do their API keys. The session times in{" "}
+            <Link to="/t/$tid/settings" params={{ tid }} className="text-accent-text underline">
+              Settings
+            </Link>{" "}
+            decide how long that can be.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
 function ConnectionSection() {
   const { ep } = useApp();
   const { tid, isOwner } = useCurrentTenant();
@@ -222,6 +268,9 @@ function ConnectionSection() {
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
   const conn = useConnection(tid);
+  // directory sync is on while a token is in use; asked for when a connection is edited
+  const tokens = useQuery({ ...queries.scimTokens(ep, tid), enabled: isOwner && editing !== null });
+  const synced = !!tokens.data?.items.some((t) => !t.expires_at || Date.parse(t.expires_at) > Date.now());
   const path = `/v1/tenants/${encodeURIComponent(tid)}/sso`;
   const read = () => qc.invalidateQueries({ queryKey: keys.sso(tid) });
   const save = useMutation({
@@ -247,7 +296,8 @@ function ConnectionSection() {
   });
   const join = useMutation({
     mutationFn: ({ on, version }: { on: boolean; version: number }) => ep.client.patch<SSOConnection>(path, { jit_provisioning: on ? "on" : "off" }, version),
-    onSuccess: (c) => qc.setQueryData(keys.sso(tid), c),
+    // the answer does not count the groups again
+    onSuccess: (c) => qc.setQueryData<SSOConnection | null>(keys.sso(tid), (was) => ({ ...c, sign_in_groups: was?.sign_in_groups })),
     onError: (e) => {
       void read();
       toast.error("Couldn't change the setting", errorText(e));
@@ -280,6 +330,7 @@ function ConnectionSection() {
       client_secret: "",
       metadata_url: c.config.metadata_url ?? "",
       default_tenant_role: c.default_tenant_role,
+      groups_claim: c.config.groups_claim ?? "",
     });
   };
   // a link may open the form with values that are no secret: they are taken once, and leave the address
@@ -298,6 +349,8 @@ function ConnectionSection() {
     setError("");
     if (!form.display_name.trim()) return setError("Give the connection a name your people recognise.");
     const body: SSOInput = { protocol: form.protocol, display_name: form.display_name.trim(), default_tenant_role: form.default_tenant_role };
+    const claim = form.groups_claim?.trim() ?? "";
+    if (editing && claim !== (editing.config.groups_claim ?? "")) body.groups_claim = claim;
     if (form.protocol === "oidc") {
       const secret = form.client_secret?.trim() ? form.client_secret : undefined;
       if (!form.discovery_url?.trim() || !form.client_id?.trim()) return setError("Issuer URL and client ID are required.");
@@ -391,6 +444,7 @@ function ConnectionSection() {
                 {c.certificate_expires_at ? (
                   <p className="text-body text-fg-muted">Your identity provider's signing certificate expires on {formatDate(c.certificate_expires_at)}.</p>
                 ) : null}
+                <SignInGroups tid={tid} connection={c} />
                 {isOwner ? (
                   <Switch
                     className="border-t border-border pt-3"
@@ -480,6 +534,21 @@ function ConnectionSection() {
             </Select>
           )}
         </Field>
+        {editing ? (
+          <Field
+            label="Groups claim or attribute"
+            hint={
+              !editing.sso_only
+                ? "Turn on Require single sign-on first. Roles from groups are only right when every sign-in brings them."
+                : synced
+                  ? "Directory sync is on, so groups come from there."
+                  : "The name under which your identity provider sends a person's groups at sign-in, for example groups. Leave it empty if you use directory sync or give roles by hand."
+            }
+          >
+            {/* one that is set can always be taken out */}
+            {(id) => <Input id={id} maxLength={255} disabled={!editing.config.groups_claim && (!editing.sso_only || synced)} value={form?.groups_claim ?? ""} onChange={(e) => set("groups_claim", e.target.value)} />}
+          </Field>
+        ) : null}
       </FormDialog>
       <ConfirmDialog
         open={removing}

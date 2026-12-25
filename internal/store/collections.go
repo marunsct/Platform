@@ -139,14 +139,13 @@ func collectionTarget(tenantID, id uuid.UUID) string {
 func collectionHolders(users string) string {
 	direct, grouped := "", ""
 	if users != "" {
-		direct, grouped = " AND a.user_id "+users, " AND gm.user_id "+users
+		direct, grouped = " AND a.user_id "+users, " AND g.user_id "+users
 	}
 	return `SELECT a.collection_id, a.user_id FROM role_collection_assignment a
 		WHERE a.tenant_id = $1 AND a.subject = 'user'` + direct + `
 		UNION
-		SELECT mp.collection_id, gm.user_id FROM role_collection_assignment mp
-		JOIN scim_group g ON g.tenant_id = mp.tenant_id AND ` + scimGroupMatches + `
-		JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
+		SELECT mp.collection_id, g.user_id FROM role_collection_assignment mp
+		JOIN ` + directoryGroups + ` g ON g.tenant_id = mp.tenant_id AND ` + scimGroupMatches + `
 		WHERE mp.tenant_id = $1 AND mp.subject = 'group'` + grouped
 }
 
@@ -416,12 +415,10 @@ func dropCollectionGrant(ctx context.Context, tx pgx.Tx, g Grant, collections []
 	}
 	var grouped bool
 	if g.WorkspaceID == nil {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_member gm
-			JOIN scim_group sg ON sg.tenant_id = gm.tenant_id AND sg.id = gm.group_id
-			JOIN scim_group_mapping mp ON mp.tenant_id = sg.tenant_id AND mp.app_id = $3 AND mp.role = $4
-				AND (lower(mp.group_name) = lower(sg.display_name) OR mp.group_name = sg.external_id
-					OR lower(mp.group_name) = sg.id::text)
-			WHERE gm.tenant_id = $1 AND gm.user_id = $2)`, g.TenantID, g.SubjectID, g.AppID, g.Role).
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+directoryGroups+` g
+			JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND mp.app_id = $3 AND mp.role = $4
+				AND `+scimGroupMatches+`
+			WHERE g.tenant_id = $1 AND g.user_id = $2)`, g.TenantID, g.SubjectID, g.AppID, g.Role).
 			Scan(&grouped); err != nil {
 			return err
 		}
@@ -897,13 +894,12 @@ func (s *Store) ListCollectionAssignments(ctx context.Context, sc Scope, tenantI
 				FROM role_collection_assignment a LEFT JOIN app_user u ON u.id = a.user_id
 				WHERE a.tenant_id = $1 AND a.collection_id = $2
 				UNION ALL
-				SELECT mp.id, mp.collection_id, 'user', gm.user_id, u.email, u.display_name, mp.group_name, 'directory', true,
+				SELECT mp.id, mp.collection_id, 'user', g.user_id, u.email, u.display_name, mp.group_name, 'directory', true,
 					mp.created_by, mp.created_at
 				FROM role_collection_assignment mp
-				JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
-				JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
-				JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
-				JOIN app_user u ON u.id = gm.user_id
+				JOIN `+directoryGroups+` g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
+				JOIN membership m ON m.tenant_id = g.tenant_id AND m.user_id = g.user_id AND m.status = 'active'
+				JOIN app_user u ON u.id = g.user_id
 				WHERE mp.tenant_id = $1 AND mp.collection_id = $2 AND mp.subject = 'group')
 			SELECT id, collection_id, subject, user_id, email, display_name, group_name, source, through_group, created_by,
 				created_at
@@ -1703,8 +1699,7 @@ func (s *Store) GetMemberAccess(ctx context.Context, sc Scope, tenantID, userID 
 					AND a.subject = 'user' AND a.user_id = $2),
 				coalesce((SELECT array_agg(DISTINCT mp.group_name ORDER BY mp.group_name)
 					FROM role_collection_assignment mp
-					JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
-					JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id AND gm.user_id = $2
+					JOIN `+directoryGroups+` g ON g.tenant_id = mp.tenant_id AND g.user_id = $2 AND `+scimGroupMatches+`
 					WHERE mp.tenant_id = c.tenant_id AND mp.collection_id = c.id AND mp.subject = 'group'), '{}')
 			FROM role_collection c
 			WHERE c.tenant_id = $1 AND c.id IN (SELECT h.collection_id FROM (`+collectionHolders("= $2")+`) h)

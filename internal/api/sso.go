@@ -203,6 +203,8 @@ type ssoOut struct {
 	EntityID    string `json:"entity_id,omitempty"`    // SAML service provider entity id
 	MetadataURL string `json:"metadata_url,omitempty"` // SAML service provider metadata
 	HasSecret   bool   `json:"has_client_secret"`
+	// SignInGroups is what arrived so far, when the connection takes groups from sign-in (GET only)
+	SignInGroups *store.SignInGroups `json:"sign_in_groups,omitempty"`
 }
 
 func (s *Server) toSSOOut(c store.SSOConnection) ssoOut {
@@ -229,7 +231,28 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toSSOOut(c))
+	out := s.toSSOOut(c)
+	if c.Config[store.GroupsClaim] != "" {
+		groups, err := s.store.SignInGroups(r.Context(), sc, tid)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		out.SignInGroups = &groups
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ssoFail is fail for a change of the connection, whose refusals over groups from sign-in have codes of their own.
+func (s *Server) ssoFail(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrSSONotRequired):
+		problem(w, http.StatusConflict, "sso-not-required", err.Error())
+	case errors.Is(err, store.ErrGroupsClaimSet):
+		problem(w, http.StatusConflict, "groups-claim-set", err.Error())
+	default:
+		s.fail(w, r, err)
+	}
 }
 
 // The connection decides who can sign in as the tenant's people, owners included: whoever runs the identity provider
@@ -237,8 +260,8 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 
 // replaceSSO is PUT /v1/tenants/{tid}/sso: new identity-provider settings for the connection (owners; If-Match
 // optional). Keycloak's provider is updated in place, so account links stay, and so do sso_only and
-// jit_provisioning. An omitted client_secret keeps the stored one; an omitted display_name, default_tenant_role or
-// SAML attribute name keeps the current one, and so do both kinds of metadata left out when a file was uploaded.
+// jit_provisioning. An omitted client_secret keeps the stored one; an omitted display_name, default_tenant_role,
+// groups_claim or SAML attribute name keeps the current one, and so do both kinds of metadata left out when a file was uploaded.
 func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -288,6 +311,18 @@ func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	keep(&in.DisplayName, cur.DisplayName)
+	if in.GroupsClaim == nil {
+		in.GroupsClaim = new(string)
+		*in.GroupsClaim = cur.Config[store.GroupsClaim]
+	}
+	if err := checkGroupsClaim(*in.GroupsClaim); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if *in.GroupsClaim != "" && !cur.SSOOnly { // before Keycloak is changed
+		s.ssoFail(w, r, store.ErrSSONotRequired)
+		return
+	}
 	if in.Protocol == "saml" {
 		keep(&in.EmailAttribute, cur.Config["email_attribute"])
 		keep(&in.FirstNameAttr, cur.Config["first_name_attribute"])
@@ -323,7 +358,7 @@ func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.ErrorContext(r.Context(), "the identity provider was updated in Keycloak but not saved; send the change "+
 			"again", "alias", cur.Alias, "err", err)
-		s.fail(w, r, err)
+		s.ssoFail(w, r, err)
 		return
 	}
 	w.Header().Set("ETag", etag(c.Version))
@@ -362,7 +397,8 @@ func (s *Server) refreshSSO(w http.ResponseWriter, r *http.Request) {
 			"there is nothing to read again: upload the new file")
 		return
 	}
-	in := ssoIn{Protocol: cur.Protocol, DisplayName: cur.DisplayName}
+	claim := cur.Config[store.GroupsClaim]
+	in := ssoIn{Protocol: cur.Protocol, DisplayName: cur.DisplayName, GroupsClaim: &claim}
 	switch cur.Protocol {
 	case "oidc":
 		in.DiscoveryURL, in.ClientID = cur.Config["discovery_url"], cur.Config["client_id"]
@@ -512,7 +548,7 @@ func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := s.store.SetSSOSwitches(r.Context(), sc, tid, change, ver)
 	if err != nil {
-		s.fail(w, r, err)
+		s.ssoFail(w, r, err)
 		return
 	}
 	w.Header().Set("ETag", etag(c.Version))
@@ -531,8 +567,23 @@ type ssoIn struct {
 	FirstNameAttr     string `json:"first_name_attribute"`
 	LastNameAttr      string `json:"last_name_attribute"`
 	DefaultTenantRole string `json:"default_tenant_role"`
+	// GroupsClaim is the OIDC claim or SAML attribute with the person's groups; nil keeps it, "" takes none
+	GroupsClaim *string `json:"groups_claim"`
 
 	uploaded *uploadedMetadata // set by replaceSSO when the metadata uploaded earlier stays
+}
+
+// ssoGroupsAttribute is the user attribute in Keycloak that holds the groups the identity provider sent at the last
+// sign-in; the extension passes them on (MaturaSsoAuthenticator).
+const ssoGroupsAttribute = "matura_sso_groups"
+
+func checkGroupsClaim(name string) error {
+	printable := !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' })
+	if len(name) > 255 || !printable || strings.TrimSpace(name) != name {
+		return &store.InvalidError{Msg: "groups_claim is at most 255 printable ASCII characters, without a space at " +
+			"either end"}
+	}
+	return nil
 }
 
 // uploadedMetadata is what is left of a SAML metadata file, which is not kept: what Keycloak read from it, and the
@@ -728,6 +779,14 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 	default:
 		return idp, nil, nil, &store.InvalidError{Msg: "protocol must be oidc or saml"}
 	}
+	if in.GroupsClaim != nil && *in.GroupsClaim != "" {
+		key := map[string]string{"oidc": "claim", "saml": "attribute.name"}[in.Protocol]
+		groups := mapper("matura groups", in.Protocol+"-user-attribute-idp-mapper",
+			map[string]string{key: *in.GroupsClaim, "user.attribute": ssoGroupsAttribute})
+		groups.Config["syncMode"] = "FORCE" // at every sign-in; the others run at the first
+		mappers = append(mappers, groups)
+		stored[store.GroupsClaim] = *in.GroupsClaim
+	}
 	return idp, mappers, stored, nil
 }
 
@@ -771,6 +830,10 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.ssoConnected(w, r, sc, tid) {
+		return
+	}
+	if in.GroupsClaim != nil && *in.GroupsClaim != "" { // a new connection requires nothing yet
+		s.ssoFail(w, r, store.ErrSSONotRequired)
 		return
 	}
 	domains, err := s.store.ListDomains(r.Context(), sc, tid)
