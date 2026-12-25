@@ -134,7 +134,9 @@ In the manifest, `auth.redirect_uris` has `<app>/auth/callback` and `auth.post_l
 - **Without a session** a page is sent to sign-in and comes back; any other request gets 401 with JSON. A missing permission
   is 403. `WithStepUp` sends a page to Matura for the second factor.
 - **Changes need no CSRF token**: every method but `GET`, `HEAD` and `OPTIONS` is refused when another site's page may have
-  sent it. So keep changes out of `GET`. `WithBearer` also takes `Authorization: Bearer`, from agents and scripts.
+  sent it. So keep changes out of `GET`. `WithBearer` also takes `Authorization: Bearer`, from agents and scripts,
+  and [API keys](../../docs/guide/api-keys.md) once `MATURA_URL` and `MATURA_APP_SECRET` are set (`Principal.APIKey` says
+  which). Without the kit: `matura.NewAPIKeys(client, app).Verify(ctx, value)`.
 - **Forms** for your pages: `POST /auth/sign-out`; `POST /auth/switch` with `organisation` (a name, an id, or `@choose` for
   Matura's own page) and `return_to`. From a script both answer JSON; send `application/x-www-form-urlencoded`. `GET /auth/me?permission=note.write` tells a page
   who is signed in and what to show.

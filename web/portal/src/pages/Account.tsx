@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, ExternalLink } from "lucide-react";
 import { useApp } from "../app/context";
@@ -13,6 +13,8 @@ import { SignInMethods } from "../app/SignInMethods";
 import { ApiError } from "../lib/api";
 import type { MyTenant, User } from "../lib/types";
 import { Avatar, Badge, Button, Card, ConfirmDialog, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, useToast, type Column } from "../ui";
+
+const ApiKeys = lazy(() => import("./account/ApiKeys").then((m) => ({ default: m.ApiKeys })));
 
 const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
 const keycloak = (issuer: string) => issuer.replace(/\/$/, "") + "/account";
@@ -226,6 +228,9 @@ export function AccountPage() {
             )}
           </QueryView>
         </Section>
+        <Suspense fallback={null}>
+          <ApiKeys />
+        </Suspense>
         <Appearance />
         {me.data ? <MyData user={me.data.user} /> : null}
       </div>

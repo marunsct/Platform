@@ -16,6 +16,8 @@ import { usePageSearch } from "./usePageSearch";
 
 const ChangeRoles = lazy(() => import("./agents/ChangeRoles").then((m) => ({ default: m.ChangeRoles })));
 
+const AgentKeys = lazy(() => import("./agents/ApiKeys").then((m) => ({ default: m.AgentKeys })));
+
 /** The credentials, shown once: closing the dialog forgets them. */
 function SecretDialog({ tid, agent, onClose }: { tid: string; agent: AgentWithSecret | null; onClose: () => void }) {
   return (
@@ -130,6 +132,8 @@ function AgentsContent() {
   const [rotating, setRotating] = useState<Agent | null>(null);
   const [changing, setChanging] = useState<string | null>(null);
   const agents = useQuery(queries.agents(ep, tid));
+  const [keysOf, setKeysOf] = useState<string | null>(null);
+  const keyed = agents.data?.find((a) => a.id === keysOf);
   const roled = agents.data?.find((a) => a.id === changing);
   useCommand({ id: "agent.new", label: "New agent", run: () => setCreating(true), when: canManage });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.agents(tid) });
@@ -251,6 +255,7 @@ function AgentsContent() {
                   const toggling = toggle.isPending && toggle.variables?.id === a.id;
                   return [
                     { label: "Change roles", onSelect: () => setChanging(a.id) },
+                    ...(a.kind === "service" ? [{ label: "API keys", onSelect: () => setKeysOf(a.id) }] : []),
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
                     { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: toggling, onSelect: () => toggle.mutate(a) },
                     {
@@ -272,6 +277,11 @@ function AgentsContent() {
       {roled ? (
         <Suspense fallback={null}>
           <ChangeRoles key={roled.id} tid={tid} agent={roled} onClose={() => setChanging(null)} />
+        </Suspense>
+      ) : null}
+      {keyed ? (
+        <Suspense fallback={null}>
+          <AgentKeys key={keyed.id} tid={tid} agent={keyed} onClose={() => setKeysOf(null)} />
         </Suspense>
       ) : null}
       <SecretDialog tid={tid} agent={secret} onClose={() => setSecret(null)} />
