@@ -124,7 +124,7 @@ the app's folders belong to.
 | Setting | Meaning |
 |---|---|
 | `MATURA_URL`, `MATURA_APP` | maturad's address and the app's slug |
-| `MATURA_CLIENT_ID`, `MATURA_CLIENT_SECRET` | The app's client id (default: the slug) and secret (or `--client-secret-file`). The agent never prints either |
+| `MATURA_CLIENT_ID`, `MATURA_APP_SECRET` | The app's client id (default: the slug) and own secret (else `MATURA_CLIENT_SECRET`, or `--client-secret-file`). The agent never prints either |
 | `DATABASE_URL` | The delete login's address (`--database-url-env NAME`, or `--database-url-file`) |
 | `--root NAME=PATH` | Where a `files` root is on this disk (repeatable) |
 | `--service NAME` | The service to delete for (default `main`, or the only one whose map says `delete.by: agent`) |

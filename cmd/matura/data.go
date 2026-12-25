@@ -54,7 +54,7 @@ commands that ask maturad (MATURA_URL; matura login or MATURA_TOKEN):
 
 command that runs beside the app (delete.by: agent):
   agent    follow the app's change feed and delete a retiring organisation's folders and rows by the approved map,
-           then confirm with Matura (MATURA_URL, MATURA_APP, MATURA_CLIENT_SECRET; --root NAME=PATH; --dry-run, --once)
+           then confirm with Matura (MATURA_URL, MATURA_APP, MATURA_APP_SECRET; --root NAME=PATH; --dry-run, --once)
 
 The database address is never an argument (arguments show in process lists): give the name of an environment
 variable that holds it (--database-url-env, default DATABASE_URL) or a file (--database-url-file). Use the check

@@ -28,9 +28,12 @@ async def create(p = matura.require_permission("workflow.write")):
 
 contract = Contract("postgresql")                       # or "sqlite"
 app.include_router(webhook_router(WEBHOOK_SECRET, contract, engine.begin))
-sync = Sync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET), contract, engine.begin)
+sync = Sync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET), contract, engine.begin)
 await sync.catch_up()                                  # at start-up and hourly
 ```
+
+`MATURA_APP_SECRET` is [the app's own secret](../../docs/user-guide/developers.md#how-to-get-your-apps-secret), for its
+calls to Matura. It is not `MATURA_CLIENT_SECRET`, the sign-in client's, which [the sign-in kit](#sign-people-in) reads.
 
 The verifier accepts access tokens only: ID, refresh and logout tokens are refused, although they carry the same
 audience ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). It keeps the realm's signing keys for 5
@@ -58,11 +61,11 @@ per process and fail-open: contract §2.2):
 
 ```python
 revs = Revocations()                                    # Verifier(..., revocations=revs)
-api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
+api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET)
 task = asyncio.create_task(revs.poll(api))              # loads now, then every 5 s; task.cancel() at shutdown
 
 # without an event loop (Flask, Django, Celery), in each worker process:
-stop = revs.poll_in_thread(SyncMaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET))   # stop.set() ends it
+stop = revs.poll_in_thread(SyncMaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET))   # stop.set() ends it
 ```
 
 A revocation covers tokens issued up to 5 seconds after it, and with a set a token without `iat` is refused. The set keeps
@@ -71,7 +74,7 @@ revocations for 15 minutes, or longer when the loaded list says so.
 Resource permissions, with an authorization model in the manifest (contract §11; 501 without OpenFGA):
 
 ```python
-api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
+api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET)
 await api.write_relations(p.tenant_id, writes=[(f"user:{p.user_id}", "owner", f"canvas:{canvas_id}")])
 allowed = await api.check(p.tenant_id, f"user:{p.user_id}", "editor", f"canvas:{canvas_id}")
 results = await api.batch_check(p.tenant_id, [(f"user:{p.user_id}", "viewer", f"canvas:{c}") for c in ids])
@@ -104,8 +107,9 @@ async def api(s: Session = Depends(signin.require(bearer=True))): ...   # or Aut
 12 hours. The manifest needs `auth.redirect_uris: [<app>/auth/callback]` and `auth.post_logout_redirect_uris: [<app>/]`.
 Without a session a page goes to sign-in and comes back; other requests get 401 with `sign_in_url`. Sign out and switch
 with a form of your page (`method="post"`), or `fetch` with `URLSearchParams`: a request that changes something is refused
-unless it comes from the app itself. `error_page=` replaces the kit's error page, `revocations=` and `role_permissions=`
-are those of the `Verifier`.
+unless it comes from the app itself. `error_page=` replaces the kit's error page; a route that catches
+`matura.signin.Refused` (as from `s.organisations()` when Matura does not answer) shows its own. `revocations=` and
+`role_permissions=` are those of the `Verifier`.
 
 An app of **several processes** needs sticky sessions or `store=`, which also lets Keycloak end a session at once
 (`auth.backchannel_logout_uri: <app>/auth/backchannel-logout`). `MemoryStore` serves tests and a single process; this one
@@ -254,7 +258,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from matura import MaturaAPI
 from matura.db import TenantRouter
 
-tenants = TenantRouter(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET))   # one per process
+tenants = TenantRouter(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET))   # one per process
 matura = MaturaFastAPI(verifier, tenants=tenants)
 matura.install(app)                                       # refusals as problem+json
 
@@ -349,7 +353,7 @@ there too. The headers are not signed: whoever holds the app's broker login can 
 Run your Alembic migrations in every tenant's storage and report new placements ready, with the `migrate` extra:
 
 ```sh
-MATURA_API=https://id.example.com MATURA_APP=agentcanvas MATURA_CLIENT_SECRET=… \
+MATURA_API=https://id.example.com MATURA_APP=agentcanvas MATURA_APP_SECRET=… \
     python -m matura.migrate --all-tenants --alembic alembic.ini     # or: matura-migrate …; --tenant <id>
 ```
 
@@ -391,7 +395,7 @@ extra):
 from matura.fastapi import tenant_webhook_router
 from matura.tenantsync import TenantSync
 
-sync = TenantSync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET), contract,
+sync = TenantSync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, MATURA_APP_SECRET), contract,
                   on_event=tenants.handle_event)                  # one per process
 app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync))
 report = await sync.catch_up()                                    # at start-up and at least hourly

@@ -55,7 +55,7 @@ Then `ana@quickstart.test`, an owner, clicks **Enable** on it under **App access
 |---|---|---|
 | `MATURA_ISSUER` | `http://localhost:6002/realms/matura` | the realm, as tokens name it |
 | `MATURA_CLIENT_ID` | `my-app` | the manifest's `slug` |
-| `MATURA_CLIENT_SECRET` | `client_secret` in `secrets.json` | made when the app is first applied, and shown once |
+| `MATURA_CLIENT_SECRET` | `client_secret` in `secrets.json` | made when the app is first applied, and shown once. A server that calls Matura itself keeps [the app's own secret](../user-guide/developers.md#how-to-get-your-apps-secret) as `MATURA_APP_SECRET` |
 | `MATURA_APP_URL` | `http://localhost:8000` | your app's own origin; `https` except on localhost |
 | `MATURA_SESSION_SECRET` | what `openssl rand -base64 32` prints | seals the cookie; keep the same one |
 | `MATURA_URL` | `http://localhost:6001` | for the list of organisations and the link to the portal |

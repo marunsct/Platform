@@ -16,8 +16,7 @@ from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from matura.signin import Session, SignIn
-from matura.signin.routes import Refused
+from matura.signin import Refused, Session, SignIn
 
 notes: dict[str, list[str]] = {}  # by organisation id, which comes from the verified token and from nowhere else
 

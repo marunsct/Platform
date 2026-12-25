@@ -937,14 +937,13 @@ func TestOrganisations(t *testing.T) {
 func TestErrorPage(t *testing.T) {
 	a := newApp(t, nil)
 	got := a.browser().get("/auth/callback?state=<b>&error_description=<i>")
-	for _, want := range []string{errorTexts["state"].text, `href="/auth/sign-in?organisation=@choose"`, `href="/auth/sign-in"`} {
-		if !strings.Contains(got.body, want) {
-			t.Errorf("the page lacks %s: %s", want, got.body)
-		}
-	}
-	if strings.Contains(got.body, "<b>") || strings.Contains(got.body, "<i>") || got.Header.Get("Cache-Control") != "no-store" ||
-		!strings.Contains(got.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+	if got.body != errorHTML("state", "/auth", "") || got.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("%s %v", got, got.Header)
+	}
+	for name, want := range errorHeaders {
+		if got.Header.Get(name) != want {
+			t.Errorf("%s: %q, want %q", name, got.Header.Get(name), want)
+		}
 	}
 	a.realm.next(plan{org: "-"})
 	if got = a.browser().open("/notes"); !strings.Contains(got.body, a.realm.URL+"/portal/") {

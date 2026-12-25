@@ -119,6 +119,13 @@ func TestVectors(t *testing.T) {
 			Code, Text string
 			Status     int
 		}
+		ErrorPage struct {
+			Headers map[string]string
+			Cases   []struct {
+				Code, Prefix, HTML string
+				PortalURL          string `json:"portal_url"`
+			}
+		} `json:"error_page"`
 		CallbackErrors []struct {
 			Error, First, Second string
 			Description          string `json:"error_description"`
@@ -309,6 +316,17 @@ func TestVectors(t *testing.T) {
 	for _, c := range v.Errors {
 		if e := errorTexts[c.Code]; e.status != c.Status || e.text != c.Text {
 			t.Errorf("error %s: %+v", c.Code, e)
+		}
+	}
+	if !maps.Equal(v.ErrorPage.Headers, errorHeaders) {
+		t.Errorf("error_page: headers %v", errorHeaders)
+	}
+	if len(v.ErrorPage.Cases) < len(errorTexts) {
+		t.Errorf("%d error pages", len(v.ErrorPage.Cases))
+	}
+	for _, c := range v.ErrorPage.Cases {
+		if got := errorHTML(c.Code, c.Prefix, c.PortalURL); got != c.HTML {
+			t.Errorf("error_page %s:\n%s", c.Code, got)
 		}
 	}
 	for _, c := range v.CallbackErrors {

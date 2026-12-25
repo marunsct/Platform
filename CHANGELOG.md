@@ -1064,6 +1064,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `Verifier.VerifyLogoutToken` checks back-channel logout tokens.
 - **`@matura/react`**: React hooks and components for an app that uses one of the sign-in kits: who is signed in, what they
   may do, switching organisation, a user menu and signing out ([README](sdk/react/README.md)).
+- **The sign-in kits' page for a refusal** is one a person can use, the same in all three SDKs: a heading, what happened,
+  the links that may help and one back to the app, on a phone and in dark mode too. `error_page` still replaces it.
+  `matura.signin` exports `Refused`, for a page of your own when Matura does not answer.
+- **`MATURA_APP_SECRET`** names the app's own secret, for its calls to Matura; `MATURA_CLIENT_SECRET` stays the sign-in
+  client's. `matura-migrate` and `matura data agent` read the new name first, then the earlier one.
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).

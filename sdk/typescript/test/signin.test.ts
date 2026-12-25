@@ -7,6 +7,7 @@ import { inspect } from "node:util";
 
 import { Revocations } from "../src/index.js";
 import { createSignIn, memoryStore, type SessionStore, type SignInOptions } from "../src/signin/index.js";
+import { repoFile } from "./helpers.js";
 import { ACME, APP, BETA, Browser, DATA, OWN, PAGE, Realm, SECRET, SECRET2, app } from "./signin-realm.js";
 
 const SESSION = "matura_8000";
@@ -572,6 +573,22 @@ describe("sign-in: the kit's own routes", () => {
     await error(await browser.send("/auth/sign-in"), 503, "unavailable");
     assert.equal(realm.to("openid-configuration").length, 2);
     assert.match(realm.logs[0]!, /issuer/);
+  });
+
+  it("the kit's own page for refusals", async () => {
+    const { headers, cases } = JSON.parse(repoFile("docs/contract/signin-vectors.json")).error_page;
+    const { browser } = setup({}, { permission: "note.nobody" });
+    const shows = async (r: Response, code: string) => {
+      for (const [k, v] of Object.entries(headers)) assert.equal(r.headers.get(k), v);
+      assert.equal(await r.clone().text(), cases.find((c: { code: string }) => c.code === code).html);
+    };
+    const state = await browser.send("/auth/callback?state=<b>");
+    await shows(state, "state");
+    await error(state, 400, "state");
+    await browser.signIn();
+    const forbidden = await browser.send("/notes");
+    await shows(forbidden, "forbidden");
+    await error(forbidden, 403, "forbidden");
   });
 
   it("a page of the app's own for refusals", async () => {

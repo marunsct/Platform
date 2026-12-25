@@ -3,7 +3,7 @@
 
 One command for all tenants, run at every release::
 
-    MATURA_API=… MATURA_APP=notes MATURA_CLIENT_SECRET=… python -m matura.migrate --all-tenants --alembic alembic.ini
+    MATURA_API=… MATURA_APP=notes MATURA_APP_SECRET=… python -m matura.migrate --all-tenants --alembic alembic.ini
 
 and one call for each new tenant, from the ``placement.provisioned`` event (:meth:`Migrator.handle_event`). Your
 Alembic ``env.py`` must use the connection it is given::
@@ -276,7 +276,7 @@ def _first_line(exc: BaseException) -> str:
 def main(argv: list[str] | None = None, *, api: SyncMaturaAPI | None = None) -> int:
     """The command. Exit status 0 when no tenant failed, 1 when one did, 2 when it could not start."""
     parser = argparse.ArgumentParser(prog="matura-migrate", description="Migrate the app's tenants and report them "
-                                     "ready. The client secret is read from MATURA_CLIENT_SECRET.")
+                                     "ready. The app's own secret is read from MATURA_APP_SECRET, else MATURA_CLIENT_SECRET.")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--all-tenants", action="store_true", help="every tenant that enabled the app")
     which.add_argument("--tenant", action="append", help="a tenant id (may be repeated)")
@@ -292,9 +292,9 @@ def main(argv: list[str] | None = None, *, api: SyncMaturaAPI | None = None) -> 
                         help="MATURA_CLIENT_ID (default: the app's slug)")
     args = parser.parse_args(argv)
     if api is None:
-        secret = os.environ.get("MATURA_CLIENT_SECRET")
+        secret = os.environ.get("MATURA_APP_SECRET") or os.environ.get("MATURA_CLIENT_SECRET")
         if not (args.api and args.app and secret):
-            parser.error("set MATURA_API, MATURA_APP and MATURA_CLIENT_SECRET")
+            parser.error("set MATURA_API, MATURA_APP and MATURA_APP_SECRET")
         api = SyncMaturaAPI(args.api, args.app, args.client_id or args.app, secret, timeout=30.0)
     if not os.path.isfile(args.alembic):
         parser.error(f"no Alembic configuration at {args.alembic}")

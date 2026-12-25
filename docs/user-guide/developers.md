@@ -101,7 +101,7 @@ There are two. Keep both out of version control.
 | Secret | For | Where from |
 |---|---|---|
 | The sign-in client's | Signing in, when `public_client` is `false`. The kit reads it as `MATURA_CLIENT_SECRET`. | Shown once, when the app is first registered |
-| The app's | Your server's own calls to Matura: storage, the change feed, revocations, usage | As operator, open **Apps** → your app, click **New secret**, label it and click **Create secret**. Copy it now: it is shown once |
+| The app's | Your server's own calls to Matura: storage, the change feed, revocations, usage. Keep it as `MATURA_APP_SECRET`. | As operator, open **Apps** → your app, click **New secret**, label it and click **Create secret**. Copy it now: it is shown once |
 
 ## How sign-in and permissions work
 

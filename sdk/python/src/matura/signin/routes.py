@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -19,7 +18,8 @@ from ..fastapi import _limited_body
 from ..principal import Principal
 from ..tokens import InvalidToken, KeysUnavailable
 from ..tokens import bearer as bearer_token
-from . import Session, rules
+from . import Refused, Session, rules
+from .page import HEADERS, error_page
 from .realm import Unavailable, claims_of, read_json
 from .session import (
     SESSION_SECONDS,
@@ -85,14 +85,6 @@ class CookieMiddleware:
             raise
 
 
-class Refused(Exception):
-    """Ends a request with the kit's own answer."""
-
-    def __init__(self, response: Response):
-        super().__init__(response.headers.get("matura-error", ""))
-        self.response = response
-
-
 async def refused(_request: Request, exc: Exception) -> Response:
     assert isinstance(exc, Refused)
     return exc.response
@@ -147,7 +139,7 @@ class Web:
     async def refuse(self, code: str, page: bool, **more: Any) -> Response:
         status, text = rules.ERRORS.get(code) or (rules.STATUS[code], "")
         if page and text:
-            response = await self._page(code, status, text)
+            response = await self._page(code, status)
         else:
             response = JSONResponse({"error": code, **more}, status)
         response.headers["Matura-Error"] = code
@@ -158,7 +150,7 @@ class Web:
             response.headers["WWW-Authenticate"] = 'Bearer realm="matura"'
         return response
 
-    async def _page(self, code: str, status: int, text: str) -> Response:
+    async def _page(self, code: str, status: int) -> Response:
         if self.kit.error_page is not None:
             made = self.kit.error_page(code)
             if inspect.isawaitable(made):
@@ -168,16 +160,7 @@ class Web:
                 response.status_code = status
             response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
             return response
-        links = [(self.sign_in_url(organisation="@choose"), "Choose another organisation"),
-                 (self.sign_in_url(), "Sign in again")]
-        if code == "no_organisation" and self.kit.portal_url:
-            links.insert(0, (self.kit.portal_url, "Open the portal"))
-        listed = "".join(f'<li><a href="{html.escape(to)}">{name}</a></li>' for to, name in links)
-        return HTMLResponse(
-            '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign-in</title>'
-            '<meta name="viewport" content="width=device-width"></head>'
-            f"<body><h1>Sign-in</h1><p>{html.escape(text)}</p><ul>{listed}</ul></body></html>",
-            status, {"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
+        return HTMLResponse(error_page(code, self.kit.prefix, self.kit.portal_url), status, HEADERS)
 
     def redirect(self, to: str) -> Response:
         return RedirectResponse(to, 303, {"Cache-Control": "no-store"})

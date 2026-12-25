@@ -252,7 +252,7 @@ func (c *Checker) deletedCalled(ctx context.Context, d *principal, deadline time
 	}
 	if len(calls) == 0 {
 		c.add(id, g, title, Fail, "no :deleted call reached the kit; start the app with MATURA_URL, MATURA_APP, MATURA_CLIENT_ID "+
-			"and MATURA_CLIENT_SECRET as the kit prints them")
+			"and MATURA_APP_SECRET as the kit prints them")
 		return
 	}
 	var nonzero []string
