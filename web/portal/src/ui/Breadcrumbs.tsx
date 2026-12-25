@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { cx } from "./cx";
+import { t } from "../i18n";
 
 export interface Crumb {
   label: string;
@@ -12,7 +13,7 @@ export interface Crumb {
 export function Breadcrumbs({ items, className }: { items: Crumb[]; className?: string }) {
   const link = "truncate rounded-sm text-fg-muted hover:text-fg hover:underline";
   return (
-    <nav aria-label="Breadcrumb" className={cx("min-w-0", className)}>
+    <nav aria-label={t("Breadcrumb")} className={cx("min-w-0", className)}>
       <ol className="flex min-w-0 items-center gap-1.5 text-small">
         {items.map((c, i) => {
           const current = i === items.length - 1;

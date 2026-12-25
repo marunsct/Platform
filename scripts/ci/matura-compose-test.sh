@@ -152,13 +152,17 @@ is "it is in the file" grep -qxF "MATURA_REGION='Tokyo (ap-northeast-1)'" "$env"
 LC_ALL=C works "a region in another script" init --force --region "東京都千代田区丸の内一丁目九番一号東京駅構内データセンター内"
 stops "a region with markup is refused" "the region (--region" init --force --region "<b>Tokyo</b>"
 stops "and one over 64 characters" "the region (--region" init --force --region "$(printf 'a%.0s' {1..65})"
+is "English alone unless asked" test "$(setting MATURA_LANGUAGES)" = en
+works "init takes the languages" init --force --languages ja,en
+is "they are in the file" test "$(setting MATURA_LANGUAGES)" = ja,en
+stops "a language without texts is refused" "--languages is en, ja" init --force --languages en,fr
 echo theirs >"$FAKE/volume-id"
 rm "$env"; stops "data without its settings file is not given new keys" "Bring back your copy" init "${names[@]}" --tls internal
 
 fresh # a person answers: names, certificates, no mail server, no OpenFGA, everywhere
 python3 -I - "$mc" >"$work/talk" 2>&1 <<'PY'
 import os, pty, sys
-answers = [b"ID.matura.test", b"login.matura.test", b"internal", b"", b"", b"", b"our server room, Osaka"]
+answers = [b"ID.matura.test", b"login.matura.test", b"internal", b"", b"", b"", b"our server room, Osaka", b"en,ja"]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], [sys.argv[1], "init"])
@@ -176,7 +180,7 @@ while True:
     os.write(1, more)
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 PY
-status=$? out=$(cat "$work/talk"); is "init asks a person" test "$status $(setting MATURA_HOST) $(setting MATURA_TLS) $(setting MATURA_OPENFGA) $(setting MATURA_REGION)" = "0 id.matura.test internal off 'our server room, Osaka'"
+status=$? out=$(cat "$work/talk"); is "init asks a person" test "$status $(setting MATURA_HOST) $(setting MATURA_TLS) $(setting MATURA_OPENFGA) $(setting MATURA_REGION) $(setting MATURA_LANGUAGES)" = "0 id.matura.test internal off 'our server room, Osaka' en,ja"
 
 echo "# checks"
 fresh; run init "${names[@]}" --tls internal

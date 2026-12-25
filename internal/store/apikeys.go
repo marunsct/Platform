@@ -441,19 +441,7 @@ func (s *Store) APIKeyOptions(ctx context.Context, sc Scope, tenantID, holder uu
 			if err != nil {
 				return err
 			}
-			if len(held) == 0 {
-				continue
-			}
-			rows, err := tx.Query(ctx, `SELECT name, coalesce(description, '') FROM app_permission WHERE app_id = $1
-				AND ('*' = ANY($2) OR name = ANY($2)) ORDER BY name`, app.ID, held)
-			if err != nil {
-				return err
-			}
-			perms, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PermissionDef, error) {
-				var d PermissionDef
-				err := r.Scan(&d.Name, &d.Description)
-				return d, err
-			})
+			perms, err := permissionDefs(ctx, tx, app.ID, held)
 			if err != nil {
 				return err
 			}

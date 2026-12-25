@@ -59,7 +59,7 @@ type TokenContext struct {
 	Versions    map[string]int64 `json:"ver"`
 	PlaceMode   string           `json:"pmode,omitempty"`
 	Kind        string           `json:"kind"`          // of the subject: human, service or agent (TS15)
-	Act         *TokenActor      `json:"act,omitempty"` // delegated tokens: the agent acting for sub (RFC 8693)
+	Act         *TokenActor      `json:"act,omitempty"` // delegated tokens: the agent or outside client acting for sub (RFC 8693)
 	// Audience is the app a token is for, to be added to its aud: of an agent's token, and of a token for a client
 	// maturad made.
 	Audience string `json:"aud,omitempty"`
@@ -96,7 +96,7 @@ func refuse(code, msg string) error { return &TokenRefusal{Code: code, Msg: msg}
 func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenContext, error) {
 	var out TokenContext
 	var agent *Agent
-	issued := false
+	issued, outside := false, false
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		ag, err := agentByClient(ctx, tx, req.ClientID)
 		switch {
@@ -107,6 +107,16 @@ func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenCon
 			return err
 		case strings.HasPrefix(req.ClientID, PortalClientPrefix):
 			return nil // portalTokenContext reads what it needs
+		case strings.HasPrefix(req.ClientID, OutsideClientPrefix):
+			// an outside client, unless an operator gave an app such a client id
+			var app bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app WHERE client_id = $1)`, req.ClientID).
+				Scan(&app); err != nil {
+				return err
+			}
+			if outside = !app; outside {
+				return nil
+			}
 		}
 		u, ready, err := signedInUser(ctx, tx, req.User)
 		if err != nil || !ready {
@@ -125,6 +135,8 @@ func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenCon
 		return out, err
 	case agent != nil:
 		return s.agentTokenContext(ctx, *agent, req)
+	case outside:
+		return s.outsideTokenContext(ctx, req)
 	}
 	// an organisation's own portal (portaltokens.go): the organisation is the client's
 	if out, ok, err := s.portalTokenContext(ctx, req); ok || err != nil {

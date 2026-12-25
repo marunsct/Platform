@@ -125,12 +125,17 @@ start_stack() {
   stack=1
   # exported: every later compose command here keeps this mode, whatever deploy/compose/.env says
   export MATURA_COMPOSE_AUTH=$1
+  # both languages, for e2e/tests/language.spec.ts; the other tests' browsers ask for English
+  export MATURA_COMPOSE_LANGUAGES=en,ja
   compose up -d --build --quiet-pull
   wait_for "$MATURA_E2E_MATURAD/healthz/ready"
   # docker wait and not "compose wait": some Compose releases find no container once the service has exited
   local setup
   setup=$(compose ps -a -q keycloak-dev-setup)
   [ -n "$setup" ] && [ "$(docker wait "$setup")" = 0 ] || { compose logs keycloak-dev-setup >&2; return 1; }
+  # the realm's languages, among others, come from here
+  setup=$(compose ps -a -q keycloak-realm-update)
+  [ -n "$setup" ] && [ "$(docker wait "$setup")" = 0 ] || { compose logs keycloak-realm-update >&2; return 1; }
   [ "$what" != examples ] || return 0 # its overlay has no other identity providers
   wait_for "$MATURA_E2E_MOCKIDP/.well-known/openid-configuration"
   wait_for "$MATURA_E2E_SAMLIDP/saml/metadata"

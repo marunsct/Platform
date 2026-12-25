@@ -6,6 +6,7 @@ import { Search, X } from "lucide-react";
 import { Button } from "./Button";
 import { cx } from "./cx";
 import { Input, Select } from "./Input";
+import { t } from "../i18n";
 
 export const SEARCH_DELAY_MS = 300;
 
@@ -20,7 +21,7 @@ export function FilterBar({
   fields,
   values,
   onChange,
-  label = "Filters",
+  label = t("Filters"),
   className,
 }: {
   fields: FilterField[];
@@ -60,7 +61,7 @@ export function FilterBar({
       )}
       {filtered ? (
         <Button variant="ghost" size="sm" icon={<X aria-hidden className="size-3.5" />} onClick={() => onChange({})}>
-          Clear
+          {t("Clear")}
         </Button>
       ) : null}
     </div>

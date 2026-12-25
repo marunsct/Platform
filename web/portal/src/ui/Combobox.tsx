@@ -6,6 +6,7 @@ import { cx } from "./cx";
 import { FLOATING, useFloating } from "./floating";
 import { Input, useFieldProps } from "./Input";
 import { useListbox } from "./listbox";
+import { t } from "../i18n";
 
 export interface ComboboxOption {
   value: string;
@@ -43,7 +44,7 @@ export interface ComboboxProps {
 /** The most options in the list at once: further typing brings the others. */
 const MOST = 100;
 
-export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, onSearch, loading, narrow, more, chosen: known, ...rest }: ComboboxProps) {
+export function Combobox({ options, value, onChange, id, placeholder, empty = t("No matches."), disabled, autoFocus, className, onSearch, loading, narrow, more, chosen: known, ...rest }: ComboboxProps) {
   const own = useId();
   const listId = `${own}-list`;
   const [open, setOpen] = useState(false);
@@ -121,7 +122,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
       <ChevronsUpDown aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-fg-muted" />
       {open ? (
         <div ref={popup} style={FLOATING} className="pop z-50 flex flex-col overflow-hidden rounded-md bg-bg-elevated p-1 shadow-2" onMouseDown={(e) => e.preventDefault()}>
-          <ul id={listId} role="listbox" aria-label={rest["aria-label"] ?? "Choices"} hidden={!shown.length} className="max-h-72 min-h-0 overflow-y-auto">
+          <ul id={listId} role="listbox" aria-label={rest["aria-label"] ?? t("Choices")} hidden={!shown.length} className="max-h-72 min-h-0 overflow-y-auto">
             {shown.map((o, i) => (
               <li
                 key={o.value}
@@ -149,7 +150,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
           </ul>
           {/* the one live region of the kit besides the toasts: it exists only while the list is open */}
           <p role="status" className={shown.length && !cut ? "sr-only" : "px-2 py-1.5 text-small text-fg-muted"}>
-            {shown.length ? (cut ? `The first ${shown.length}: type to find others.` : needle ? `Matches shown: ${shown.length}` : "") : loading ? "Searching…" : empty}
+            {shown.length ? (cut ? t("The first {n}: type to find others.", { n: shown.length }) : needle ? t("Matches shown: {n}", { n: shown.length }) : "") : loading ? t("Searching…") : empty}
           </p>
         </div>
       ) : null}

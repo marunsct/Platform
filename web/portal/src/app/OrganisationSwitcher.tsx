@@ -10,6 +10,7 @@ import { rememberTenant } from "./theme";
 import { TenantStatus } from "../operator/status";
 import { cx, Input, Seal } from "../ui";
 import type { MyTenant } from "../lib/types";
+import { t } from "../i18n";
 
 const action = "flex min-h-(--control-h) w-full items-center gap-2 rounded-sm px-2 text-left text-body text-fg-muted hover:bg-bg-muted hover:text-fg [&_svg]:size-4 [&_svg]:shrink-0";
 
@@ -34,7 +35,7 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
   const trigger = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
   const close = () => setOpen(false);
-  const current = installation ? undefined : list.find((t) => t.id === tid);
+  const current = installation ? undefined : list.find((org) => org.id === tid);
   const own = current && externalPortal(current);
   useEffect(() => {
     if (!open) return;
@@ -71,14 +72,14 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
         </Seal>
         <span className={collapsed ? "sr-only" : "min-w-0 flex-1 py-1"}>
           <span className="block truncate text-body font-medium text-rail-fg">{name}</span>
-          {role ? <span className="block truncate text-caption font-normal text-rail-fg-muted">{role}</span> : null}
+          {role ? <span className="block truncate text-caption font-normal text-rail-fg-muted">{t(role)}</span> : null}
         </span>
         {collapsed ? null : <ChevronsUpDown className="size-3.5 shrink-0 text-rail-fg-muted" aria-hidden />}
       </button>
       {open ? (
         <div
           role="dialog"
-          aria-label="Switch organisation"
+          aria-label={t("Switch organisation")}
           // a surface above the rail: the page's own focus colour, not the rail's
           className="fade-in absolute top-full left-0 z-40 mt-1 flex w-full min-w-56 flex-col gap-1 rounded-md bg-bg-elevated p-1 text-fg shadow-2 [&_:focus-visible]:outline-accent"
         >
@@ -94,7 +95,7 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
                 }}
               >
                 {installation ? <Check aria-hidden /> : <Server aria-hidden />}
-                Installation
+                {t("Installation")}
               </button>
               <div className="h-px bg-border" />
             </>
@@ -105,17 +106,17 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
           {own ? (
             <a href={own} rel="noopener noreferrer" onClick={close} className={action}>
               <LayoutGrid aria-hidden />
-              Open the portal
+              {t("Open the portal")}
             </a>
           ) : current ? (
             <Link to="/o/$slug" params={{ slug: current.slug }} onClick={close} className={action}>
               <LayoutGrid aria-hidden />
-              Open the portal
+              {t("Open the portal")}
             </Link>
           ) : null}
           <Link to="/organisations" onClick={close} className={action}>
             <LayoutList aria-hidden />
-            All organisations
+            {t("All organisations")}
           </Link>
           {onCreate ? (
             <button
@@ -127,7 +128,7 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
               }}
             >
               <Plus aria-hidden />
-              Create organisation
+              {t("Create organisation")}
             </button>
           ) : null}
         </div>
@@ -141,12 +142,12 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
   const matches = useMatches();
   const routeId = matches.at(-1)?.routeId ?? "/t/$tid/";
   const [typed, setTyped] = useState("");
-  const [active, setActive] = useState(() => Math.max(0, list.findIndex((t) => t.id === current)));
+  const [active, setActive] = useState(() => Math.max(0, list.findIndex((org) => org.id === current)));
   const id = useId();
   const searchable = list.length > SEARCH_ABOVE;
   const shown = matching(list, typed);
   const at = Math.min(active, shown.length - 1);
-  const option = (t: MyTenant) => `${id}-${t.id}`;
+  const option = (org: MyTenant) => `${id}-${org.id}`;
   const focus = useRef<HTMLInputElement & HTMLUListElement>(null);
   useEffect(() => focus.current?.focus(), []);
   const activeId = shown[at] ? option(shown[at]) : undefined;
@@ -154,17 +155,17 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
   }, [activeId]);
 
-  const choose = (t: MyTenant) => {
+  const choose = (org: MyTenant) => {
     onChosen();
-    rememberTenant(t.id);
+    rememberTenant(org.id);
     // from an organisation's home, a member of the one chosen lands on its portal; any other page stays the same page
-    if (t.tenant_role === "member" && !/^\/t\/\$tid\/./.test(routeId)) {
-      const own = externalPortal(t);
+    if (org.tenant_role === "member" && !/^\/t\/\$tid\/./.test(routeId)) {
+      const own = externalPortal(org);
       if (own) location.assign(own);
-      else void navigate({ to: "/o/$slug", params: { slug: t.slug } });
+      else void navigate({ to: "/o/$slug", params: { slug: org.slug } });
       return;
     }
-    void navigate({ to: pageIn(t, routeId) as "/t/$tid", params: { tid: t.id } });
+    void navigate({ to: pageIn(org, routeId) as "/t/$tid", params: { tid: org.id } });
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const to = { ArrowDown: (at + 1) % shown.length, ArrowUp: (at - 1 + shown.length) % shown.length, Home: 0, End: shown.length - 1 }[e.key];
@@ -177,7 +178,7 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
     }
   };
 
-  if (list.length === 0) return <p className="px-2 py-1.5 text-xs text-fg-muted">You are not a member of any organisation yet.</p>;
+  if (list.length === 0) return <p className="px-2 py-1.5 text-xs text-fg-muted">{t("You are not a member of any organisation yet.")}</p>;
   return (
     <>
       {searchable ? (
@@ -185,13 +186,13 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
           <Input
             ref={focus}
             role="combobox"
-            aria-label="Search organisations"
+            aria-label={t("Search organisations")}
             aria-expanded="true"
             aria-controls={id}
             aria-activedescendant={activeId}
             aria-autocomplete="list"
             autoComplete="off"
-            placeholder="Search organisations"
+            placeholder={t("Search organisations")}
             value={typed}
             onChange={(e) => {
               setTyped(e.target.value);
@@ -200,7 +201,7 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
             onKeyDown={onKeyDown}
           />
           <p role="status" className={shown.length ? "sr-only" : "px-2 py-1.5 text-xs text-fg-muted"}>
-            {shown.length ? `Organisations shown: ${shown.length}` : "No organisation matches your search."}
+            {shown.length ? t("Organisations shown: {n}", { n: shown.length }) : t("No organisation matches your search.")}
           </p>
         </>
       ) : null}
@@ -208,30 +209,30 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
         id={id}
         ref={searchable ? undefined : focus}
         role="listbox"
-        aria-label="Organisations"
+        aria-label={t("Organisations")}
         tabIndex={searchable ? -1 : 0}
         aria-activedescendant={searchable ? undefined : activeId}
         onKeyDown={searchable ? undefined : onKeyDown}
         hidden={!shown.length}
         className="max-h-72 overflow-y-auto rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {shown.map((t, i) => (
+        {shown.map((org, i) => (
           <li
-            key={t.id}
-            id={option(t)}
+            key={org.id}
+            id={option(org)}
             role="option"
             aria-selected={i === at}
-            aria-current={t.id === current ? "true" : undefined}
-            onClick={() => choose(t)}
+            aria-current={org.id === current ? "true" : undefined}
+            onClick={() => choose(org)}
             // the pointer moves the active entry, without scrolling the list under it
             onMouseMove={() => i !== at && setActive(i)}
             onMouseDown={(e) => e.preventDefault()} // focus stays where typing happens
-            className={cx("flex min-h-(--control-h) cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-body", i === at ? "bg-bg-muted text-fg" : "text-fg-muted", t.id === current && "font-medium text-fg")}
+            className={cx("flex min-h-(--control-h) cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-body", i === at ? "bg-bg-muted text-fg" : "text-fg-muted", org.id === current && "font-medium text-fg")}
           >
-            {t.id === current ? <Check className="size-4 shrink-0" aria-hidden /> : <Building2 className="size-4 shrink-0" aria-hidden />}
-            <span className="min-w-0 flex-1 truncate">{t.name}</span>
-            {t.status !== "active" ? <TenantStatus status={t.status} /> : null}
-            <span className="text-caption font-normal text-fg-muted">{t.tenant_role}</span>
+            {org.id === current ? <Check className="size-4 shrink-0" aria-hidden /> : <Building2 className="size-4 shrink-0" aria-hidden />}
+            <span className="min-w-0 flex-1 truncate">{org.name}</span>
+            {org.status !== "active" ? <TenantStatus status={org.status} /> : null}
+            <span className="text-caption font-normal text-fg-muted">{t(org.tenant_role)}</span>
           </li>
         ))}
       </ul>

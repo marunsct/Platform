@@ -17,6 +17,7 @@ import { rememberSession, rememberTenant } from "./theme";
 import { PRODUCT, useTitleParts } from "./title";
 import type { MyTenant } from "../lib/types";
 import { Avatar, Button, cx, DocumentTitleContext, Menu, MenuItem, MenuLabel, MenuSeparator } from "../ui";
+import { t } from "../i18n";
 
 const entry = "flex min-h-(--control-h) w-full items-center gap-2 rounded-sm px-2 text-left text-body text-fg-muted outline-none hover:bg-bg-muted hover:text-fg focus:bg-bg-muted focus:text-fg [&_svg]:size-4 [&_svg]:shrink-0";
 
@@ -24,35 +25,35 @@ const entry = "flex min-h-(--control-h) w-full items-center gap-2 rounded-sm px-
 function OrganisationMenu({ list, current }: { list: MyTenant[]; current?: string }) {
   return (
     <Menu
-      label="Organisations"
+      label={t("Organisations")}
       align="end"
       trigger={({ open, toggle }) => (
         <Button variant="ghost" onClick={toggle} aria-expanded={open} aria-haspopup="menu" icon={<Building2 aria-hidden className="size-4" />}>
-          <span className="max-sm:sr-only">Organisations</span>
+          <span className="max-sm:sr-only">{t("Organisations")}</span>
           <ChevronsUpDown aria-hidden className="size-3.5 max-sm:hidden" />
         </Button>
       )}
     >
       {(close) => (
         <>
-          {list.map((t) => {
-            const own = externalPortal(t);
-            const here = t.id === current;
-            const label = <span className="min-w-0 flex-1 truncate">{t.name}</span>;
+          {list.map((org) => {
+            const own = externalPortal(org);
+            const here = org.id === current;
+            const label = <span className="min-w-0 flex-1 truncate">{org.name}</span>;
             return own ? (
-              <a key={t.id} role="menuitem" tabIndex={-1} href={own} rel="noopener noreferrer" onClick={close} aria-current={here ? "true" : undefined} className={cx(entry, here && "font-medium !text-fg")}>
+              <a key={org.id} role="menuitem" tabIndex={-1} href={own} rel="noopener noreferrer" onClick={close} aria-current={here ? "true" : undefined} className={cx(entry, here && "font-medium !text-fg")}>
                 {label}
-                <ExternalLink aria-label="its own portal" className="text-fg-subtle" />
+                <ExternalLink aria-label={t("its own portal")} className="text-fg-subtle" />
               </a>
             ) : (
-              <Link key={t.id} role="menuitem" tabIndex={-1} to="/o/$slug" params={{ slug: t.slug }} onClick={close} aria-current={here ? "true" : undefined} className={cx(entry, here && "font-medium !text-fg")}>
+              <Link key={org.id} role="menuitem" tabIndex={-1} to="/o/$slug" params={{ slug: org.slug }} onClick={close} aria-current={here ? "true" : undefined} className={cx(entry, here && "font-medium !text-fg")}>
                 {label}
               </Link>
             );
           })}
           <MenuSeparator />
           <Link role="menuitem" tabIndex={-1} to="/organisations" onClick={close} className={entry}>
-            All organisations
+            {t("All organisations")}
           </Link>
         </>
       )}
@@ -66,7 +67,7 @@ function PersonMenu({ slug, organisation }: { slug: string; organisation?: MyTen
   const navigate = useNavigate();
   const [theme, pick] = useThemeChoice();
   const id = auth.identity();
-  const name = me?.user.display_name || id?.name || me?.user.email || id?.email || "Signed in";
+  const name = me?.user.display_name || id?.name || me?.user.email || id?.email || t("Signed in");
   const email = me?.user.email || id?.email;
   const role = organisation?.tenant_role;
   return (
@@ -76,7 +77,7 @@ function PersonMenu({ slug, organisation }: { slug: string; organisation?: MyTen
         // named by its text, not aria-label: a label that leaves out the initials it shows fails label-content-name-mismatch
         <button type="button" onClick={toggle} aria-expanded={open} aria-haspopup="menu" className="flex size-(--control-h) items-center justify-center rounded-full hover:bg-bg-muted">
           <Avatar name={name} id={me?.user.id} />
-          <span className="sr-only">Account of {name}</span>
+          <span className="sr-only">{t("Account of {name}", { name })}</span>
         </button>
       )}
     >
@@ -89,40 +90,40 @@ function PersonMenu({ slug, organisation }: { slug: string; organisation?: MyTen
           <>
             {email && email !== name ? <MenuLabel>{email}</MenuLabel> : null}
             <MenuItem icon={<LayoutGrid />} onSelect={go("/o/$slug", { slug })}>
-              Your apps
+              {t("Your apps")}
             </MenuItem>
             <MenuItem icon={<UserRound />} onSelect={go("/o/$slug/account", { slug })}>
-              My account
+              {t("My account")}
             </MenuItem>
             <MenuSeparator />
-            <MenuLabel>Theme</MenuLabel>
+            <MenuLabel>{t("Theme")}</MenuLabel>
             <MenuItem icon={<Sun />} active={theme === "light"} onSelect={() => pick("light")}>
-              Light
+              {t("Light")}
             </MenuItem>
             <MenuItem icon={<Moon />} active={theme === "dark"} onSelect={() => pick("dark")}>
-              Dark
+              {t("Dark")}
             </MenuItem>
             <MenuItem icon={<Monitor />} active={theme === "system"} onSelect={() => pick("system")}>
-              System
+              {t("System")}
             </MenuItem>
             <MenuSeparator />
             {organisation && role === "member" ? (
               <MenuItem icon={<Info />} onSelect={go("/t/$tid", { tid: organisation.id })}>
-                Organisation details
+                {t("Organisation details")}
               </MenuItem>
             ) : null}
             {organisation && (role === "owner" || role === "admin") ? (
               <MenuItem icon={<Settings2 />} onSelect={go("/t/$tid", { tid: organisation.id })}>
-                Manage organisation
+                {t("Manage organisation")}
               </MenuItem>
             ) : null}
             {me?.operator ? (
               <MenuItem icon={<Server />} onSelect={go("/operator")}>
-                Installation
+                {t("Installation")}
               </MenuItem>
             ) : null}
             <MenuItem icon={<LogOut />} onSelect={() => auth.signOut()}>
-              Sign out
+              {t("Sign out")}
             </MenuItem>
           </>
         );
@@ -167,7 +168,7 @@ export default function UserFrame() {
           }}
           className="sr-only rounded-sm bg-accent px-3 py-2 text-body font-medium text-accent-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50"
         >
-          Skip to content
+          {t("Skip to content")}
         </a>
         <header className="sticky top-0 z-20 shrink-0 bg-bg-elevated">
           <div className="mx-auto flex h-14 w-full max-w-content items-center gap-2 px-(--gutter)">
@@ -183,23 +184,23 @@ export default function UserFrame() {
         </header>
         <main ref={main} id="content" tabIndex={-1} className="mx-auto w-full max-w-content flex-1 px-(--gutter) py-8 outline-none">
           {failed ? (
-            <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
+            <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>{t("Sign out")}</Button>} />
           ) : me.isPending || tenants.isPending ? (
             <LoadingRows />
           ) : (
             <Outlet />
           )}
         </main>
-        <footer className="shrink-0 border-t border-border">
+        <footer className="shrink-0 border-org border-border">
           <div className="mx-auto flex w-full max-w-content flex-wrap items-center justify-between gap-2 px-(--gutter) py-4 text-small text-fg-muted">
             {support ? (
               <a href={support} rel="noopener noreferrer" className="rounded-sm text-accent-text hover:underline">
-                Support
+                {t("Support")}
               </a>
             ) : (
               <span />
             )}
-            <span>Powered by {product}</span>
+            <span>{t("Powered by {product}", { product })}</span>
           </div>
         </footer>
       </div>

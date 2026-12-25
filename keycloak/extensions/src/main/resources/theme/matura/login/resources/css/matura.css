@@ -73,6 +73,12 @@ html.login-pf {
   --pf-v5-global--success-color--100: var(--success);
 }
 
+/* Japanese: Instrument Sans has no Japanese letters, so the system's follow it; no line starts with a small kana. */
+html.login-pf:lang(ja) {
+  --font-sans: "Instrument Sans Variable", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
+  line-break: strict;
+}
+
 /* The page: the canvas, the mark and name, the card. */
 .login-pf body,
 html.login-pf {

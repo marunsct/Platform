@@ -4,6 +4,7 @@
 // identity provider, which signs the user straight in again while its session lasts ("silent re-login").
 // Dev: maturad runs with MATURA_AUTH=dev and trusts X-Matura-Dev-* headers; only for local development.
 import { ApiError } from "./api";
+import { language, t } from "../i18n";
 import { createPkce, randomString } from "./pkce";
 
 export interface PortalConfig {
@@ -15,6 +16,8 @@ export interface PortalConfig {
   mail?: boolean;
   /** The social sign-in providers that are on, as maturad serves them. */
   social?: ("google" | "github")[];
+  /** The languages offered, when there is more than one; the first is for a browser that asks for none of them. */
+  languages?: string[];
 }
 
 /**
@@ -111,7 +114,7 @@ export class RedirectingError extends Error {
 /** The token endpoint gave no tokens: its status, or 0 when it gave no answer. */
 class TokenError extends Error {
   constructor(readonly status: number) {
-    super(status ? `token request failed (${status})` : "could not reach the identity provider; check your connection and try again");
+    super(status ? t("token request failed ({status})", { status }) : t("could not reach the identity provider; check your connection and try again"));
   }
 }
 
@@ -189,7 +192,7 @@ export class OidcAuth implements Auth {
       : this.env
           .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
           .then(async (res) => {
-            if (!res.ok) throw new Error(`identity provider discovery failed (${res.status})`);
+            if (!res.ok) throw new Error(t("identity provider discovery failed ({status})", { status: res.status }));
             const { authorization_endpoint, token_endpoint, end_session_endpoint } = (await res.json()) as Endpoints;
             const found: Endpoints = { authorization_endpoint, token_endpoint, end_session_endpoint };
             if (authorization_endpoint && token_endpoint) this.env.storage.setItem(DISCOVERY_KEY, JSON.stringify({ issuer: this.cfg.issuer, ...found }));
@@ -239,6 +242,8 @@ export class OidcAuth implements Auth {
       code_challenge: challenge,
       code_challenge_method: "S256",
       state,
+      // the sign-in pages in the portal's language
+      ...(this.cfg.languages ? { ui_locales: language } : {}),
       ...extra,
     });
     this.env.navigate(ep.authorization_endpoint + "?" + q.toString());
@@ -268,7 +273,7 @@ export class OidcAuth implements Auth {
     }
     const code = params.get("code");
     if (!saved || !code || params.get("state") !== saved.state) {
-      throw new Error("sign-in did not complete (state mismatch); try again");
+      throw new Error(t("sign-in did not complete (state mismatch); try again"));
     }
     const ep = await this.discover();
     this.tokens = await this.tokenRequest(ep, {
@@ -336,14 +341,14 @@ export class OidcAuth implements Auth {
    * identity provider cannot be reached or fails, the page and the tokens stay and the next request tries again.
    */
   async accessToken(): Promise<string> {
-    const t = this.tokens;
-    if (t && t.expiresAt - this.now() > SKEW_MS) return t.accessToken;
-    if (t?.refreshToken) {
+    const held = this.tokens;
+    if (held && held.expiresAt - this.now() > SKEW_MS) return held.accessToken;
+    if (held?.refreshToken) {
       try {
         return (await this.refresh()).accessToken;
       } catch (err) {
         if (!(err instanceof TokenError && (err.status === 400 || err.status === 401)))
-          throw new ApiError(0, "network", "Could not reach the identity provider. Check your connection and try again.");
+          throw new ApiError(0, "network", t("Could not reach the identity provider. Check your connection and try again."));
         this.tokens = null;
       }
     }
@@ -444,7 +449,7 @@ export class DevAuth implements Auth {
     if (!id) throw new RedirectingError();
     const h: Record<string, string> = { "X-Matura-Dev-User": id.userId };
     if (id.email) h["X-Matura-Dev-Email"] = id.email;
-    if (id.name) h["X-Matura-Dev-Name"] = id.name;
+    if (id.name) h["X-Matura-Dev-Name"] = encodeURIComponent(id.name); // a header carries no Japanese
     if (id.operator) h["X-Matura-Dev-Operator"] = "true";
     return h;
   }

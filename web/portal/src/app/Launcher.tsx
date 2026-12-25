@@ -10,6 +10,7 @@ import { keys, useCurrentTenant } from "./queries";
 import { ErrorState } from "./states";
 import type { LauncherItem } from "../lib/types";
 import { Badge, Button, Card, EmptyState, InlineAlert, Menu, Seal, Skeleton } from "../ui";
+import { t } from "../i18n";
 
 export const launcherKey = (tid: string) => ["tenant", tid, "launcher"] as const;
 
@@ -29,13 +30,13 @@ export function launchHref(it: LauncherItem): string | undefined {
 }
 
 /** Why the launch address sent the person back (`?launch=`), in words; the app is in `?open=`. */
-const launchReasons: Record<string, string> = {
-  expired: "The link you followed had expired.",
-  used: "The link you followed was used already.",
-  not_a_member: "You are not a member of this organisation any more.",
-  tenant_inactive: "This organisation is suspended or being deleted.",
-  app_unavailable: "You cannot open this app here now: it was switched off, or you no longer hold a role in it.",
-};
+const launchReasons = (): Record<string, string> => ({
+  expired: t("The link you followed had expired."),
+  used: t("The link you followed was used already."),
+  not_a_member: t("You are not a member of this organisation any more."),
+  tenant_inactive: t("This organisation is suspended or being deleted."),
+  app_unavailable: t("You cannot open this app here now: it was switched off, or you no longer hold a role in it."),
+});
 
 /**
  * The launch address could not open an app (an expired or used link, or access that changed): ask again, with one
@@ -46,21 +47,21 @@ function LaunchAgain({ items, org }: { items: LauncherItem[]; org: string }) {
   if (!open) return null;
   const item = items.find((it) => it.app === open);
   const href = item ? launchHref(item) : undefined;
-  const why = (launch && launchReasons[launch]) || "";
+  const why = (launch && launchReasons()[launch]) || "";
   return href && item ? (
     <InlineAlert
       className="mb-4"
-      title={`Open ${item.name} in ${org}?`}
+      title={t("Open {app} in {organisation}?", { app: item.name, organisation: org })}
       actions={
         <a href={href} rel="noopener noreferrer" className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm bg-accent px-3 text-small font-medium text-accent-fg hover:bg-accent-hover">
-          Open {item.name} <ExternalLink className="size-3" aria-hidden />
+          {t("Open {app}", { app: item.name })} <ExternalLink className="size-3" aria-hidden />
         </a>
       }
     >
       {why}
     </InlineAlert>
   ) : (
-    <InlineAlert className="mb-4" tone="warning" title={`You cannot open ${open} here now.`}>
+    <InlineAlert className="mb-4" tone="warning" title={t("You cannot open {app} here now.", { app: open })}>
       {why}
     </InlineAlert>
   );
@@ -85,16 +86,16 @@ function Tile({ item, tid, manager }: { item: LauncherItem; tid: string; manager
       <span className="flex w-full items-center gap-3">
         <AppIcon item={item} />
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{item.name}</span>
-        {item.state === "setting-up" ? <Badge tone="warning">being set up</Badge> : null}
+        {item.state === "setting-up" ? <Badge tone="warning">{t("being set up")}</Badge> : null}
       </span>
       {item.description ? <span className="block w-full truncate text-small text-fg-muted">{item.description}</span> : null}
       {item.roles.length ? <span className="block w-full truncate text-caption text-fg-muted">{item.roles.join(", ")}</span> : null}
       {!item.launchable ? (
         <span className="block text-small text-fg-muted">
-          This app has no launch address; the installation's operators set it in the app's manifest.{" "}
+          {t("This app has no launch address; the installation's operators set it in the app's manifest.")}{" "}
           {manager ? (
             <Link to="/t/$tid/apps" params={{ tid }} className="text-accent-text underline">
-              Manage app access
+              {t("Manage app access")}
             </Link>
           ) : null}
         </span>
@@ -103,11 +104,11 @@ function Tile({ item, tid, manager }: { item: LauncherItem; tid: string; manager
   );
   return href ? (
     <li>
-      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={`Open ${item.name}`}>
+      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={t("Open {app}", { app: item.name })}>
         {body}
         {/* the whole card is the link: this only shows that it opens */}
         <span aria-hidden className="mt-auto inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm border border-border px-2.5 text-small font-medium text-fg">
-          Open <ExternalLink className="size-3" />
+          {t("Open")} <ExternalLink className="size-3" />
         </span>
       </a>
     </li>
@@ -120,7 +121,7 @@ function Tile({ item, tid, manager }: { item: LauncherItem; tid: string; manager
 
 function LauncherSkeleton() {
   return (
-    <div role="group" aria-busy="true" aria-label="Loading" className={grid}>
+    <div role="group" aria-busy="true" aria-label={t("Loading")} className={grid}>
       {[0, 1, 2].map((i) => (
         <div key={i} className={card}>
           <Skeleton className="size-10" />
@@ -136,11 +137,11 @@ function LauncherSkeleton() {
 export function LauncherSection({ tid }: { tid: string }) {
   const { canManage, entry } = useCurrentTenant();
   const launcher = useLauncher(tid);
-  const org = entry?.name ?? "this organisation";
+  const org = entry?.name ?? t("this organisation");
   return (
     <section aria-labelledby="launcher-title" className="mb-8">
       <h2 id="launcher-title" className="mb-3 text-heading text-fg">
-        Your apps
+        {t("Your apps")}
       </h2>
       {launcher.isPending ? (
         <LauncherSkeleton />
@@ -152,7 +153,7 @@ export function LauncherSection({ tid }: { tid: string }) {
           {launcher.data.length === 0 ? (
             <LauncherEmpty tid={tid} manager={canManage} org={org} />
           ) : (
-            <ul aria-label="Apps" className={grid}>
+            <ul aria-label={t("Apps")} className={grid}>
               {launcher.data.map((it) => (
                 <Tile key={it.app} item={it} tid={tid} manager={canManage} />
               ))}
@@ -171,21 +172,21 @@ function LauncherEmpty({ tid, manager, org }: { tid: string; manager: boolean; o
   const enabled = apps.data?.some((a) => a.status === "enabled");
   if (apps.isPending) return <LauncherSkeleton />;
   return enabled ? (
-    <Card className="p-4 text-body text-fg-muted">You have no role in any app here. Ask an admin of {org}.</Card>
+    <Card className="p-4 text-body text-fg-muted">{t("You have no role in any app here. Ask an admin of {organisation}.", { organisation: org })}</Card>
   ) : (
     <EmptyState
       icon={<AppWindow />}
-      title="No apps yet"
+      title={t("No apps yet")}
       ask="empty"
       action={
         manager ? (
           <Link to="/t/$tid/apps" params={{ tid }} className="rounded-sm text-body text-accent-text hover:underline">
-            Enable an app
+            {t("Enable an app")}
           </Link>
         ) : undefined
       }
     >
-      {manager ? "Enable an app for this organisation, and its members can open it here." : `When ${org} enables apps for you, they appear here.`}
+      {manager ? t("Enable an app for this organisation, and its members can open it here.") : t("When {organisation} enables apps for you, they appear here.", { organisation: org })}
     </EmptyState>
   );
 }
@@ -195,11 +196,11 @@ export function AppsMenu({ tid }: { tid: string }) {
   if (!tid) return null;
   return (
     <Menu
-      label="Apps"
+      label={t("Apps")}
       align="end"
       trigger={({ open, toggle }) => (
         <Button variant="ghost" onClick={toggle} aria-expanded={open} aria-haspopup="menu" icon={<LayoutGrid className="size-4" aria-hidden />}>
-          <span className="max-sm:sr-only">Apps</span>
+          <span className="max-sm:sr-only">{t("Apps")}</span>
         </Button>
       )}
     >
@@ -211,7 +212,7 @@ export function AppsMenu({ tid }: { tid: string }) {
 function AppsMenuItems({ tid, close }: { tid: string; close: () => void }) {
   const launcher = useLauncher(tid);
   const items = (launcher.data ?? []).filter((it) => it.launchable);
-  if (items.length === 0) return <p className="px-2 py-1.5 text-[13px] text-fg-muted">{launcher.isPending ? "Loading…" : "No apps to open here."}</p>;
+  if (items.length === 0) return <p className="px-2 py-1.5 text-[13px] text-fg-muted">{launcher.isPending ? t("Loading…") : t("No apps to open here.")}</p>;
   return (
     <>
       {items.map((it) => {
@@ -222,7 +223,7 @@ function AppsMenuItems({ tid, close }: { tid: string; close: () => void }) {
           </a>
         ) : (
           <span key={it.app} role="menuitem" aria-disabled="true" className="flex h-8 items-center gap-2 px-2 text-[13px] text-fg-subtle">
-            <AppIcon item={it} size="sm" /> {it.name} (being set up)
+            <AppIcon item={it} size="sm" /> {t("{app} (being set up)", { app: it.name })}
           </span>
         );
       })}

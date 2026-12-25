@@ -16,6 +16,7 @@ import { useTitleParts } from "./title";
 import { TopBar } from "./TopBar";
 import { UserShell } from "./UserShell";
 import { Button, cx, DocumentTitleContext, Drawer } from "../ui";
+import { t } from "../i18n";
 
 // states few people meet, and what opens on demand: chunks of their own
 const PendingDeletion = lazy(() => import("./PendingDeletion").then((m) => ({ default: m.PendingDeletion })));
@@ -58,7 +59,7 @@ export function Shell({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
   const installation = useInOperatorArea();
   const organisation = useOrganisationName();
-  const titleParts = useTitleParts(config.product, installation ? "Installation" : tid ? organisation : undefined);
+  const titleParts = useTitleParts(config.product, installation ? t("Installation") : tid ? organisation : undefined);
   const main = useRef<HTMLElement>(null);
   // without knowing who is signed in and their organisations, no page can be shown
   const failed = me.isLoadingError ? me : tenants.isLoadingError ? tenants : null;
@@ -108,19 +109,19 @@ export function Shell({ children }: { children?: ReactNode }) {
           }}
           className="sr-only rounded-sm bg-accent px-3 py-2 text-body font-medium text-accent-fg focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50"
         >
-          Skip to content
+          {t("Skip to content")}
         </a>
         <aside className={cx("sticky top-0 z-30 hidden h-dvh shrink-0 md:block", collapsed ? "w-(--rail-width-collapsed)" : "w-(--rail-width)")}>
           <Rail collapsed={collapsed} onCollapse={fold} onShortcuts={openShortcuts} />
         </aside>
-        <Drawer open={menu} onClose={() => setMenu(false)} label="Menu">
+        <Drawer open={menu} onClose={() => setMenu(false)} label={t("Menu")}>
           <Rail onNavigate={() => setMenu(false)} onShortcuts={openShortcuts} />
         </Drawer>
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar onMenu={() => setMenu(true)} onSearch={() => setSearch(true)} onSearchIntent={() => void loadPalette()} />
           <main ref={main} id="content" tabIndex={-1} className="mx-auto w-full max-w-content flex-1 px-(--gutter) py-8 outline-none">
             {failed ? (
-              <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
+              <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>{t("Sign out")}</Button>} />
             ) : named ? (
               <Navigate to={routeId as "/t/$tid"} params={{ tid: named.id }} search={true as never} hash={true} replace />
             ) : me.isPending ? (

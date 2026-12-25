@@ -19,6 +19,7 @@ You use apps that sign you in through Matura. This page covers joining, signing 
 - [How to create or leave an organisation](#how-to-create-or-leave-an-organisation)
 - [How to answer a request for approval](#how-to-answer-a-request-for-approval)
 - [How to look after your account](#how-to-look-after-your-account)
+- [How to change the language](#how-to-change-the-language)
 - [How to download your data, or delete your account](#how-to-download-your-data-or-delete-your-account)
 - [What deleting your account erases](#what-deleting-your-account-erases)
 
@@ -353,6 +354,11 @@ answer is in your organisation's audit log.
 | Connect or disconnect Google or GitHub | Use **Sign-in methods** on **My account** instead ([how](#how-to-connect-google-or-github-to-your-account)) |
 
 To sign out of the portal, click your name at the bottom left, then **Sign out**.
+
+## How to change the language
+
+Where your installation offers Japanese, the sign-in pages and the portal follow your browser's language. To choose another,
+open **My account**, go to **Appearance** and pick a **Language**. It applies to this browser. Some pages are in English only.
 
 ## How to download your data, or delete your account
 

@@ -5,6 +5,7 @@ import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { cx } from "./cx";
 import { openModals, watchModals } from "./modals";
 import { usePresence } from "./presence";
+import { t } from "../i18n";
 
 type ToastTone = "success" | "error" | "info";
 
@@ -119,56 +120,56 @@ function Region({ items, inDialog, dismiss, remove }: RegionProps) {
         inDialog && "max-sm:top-1 max-sm:bottom-auto sm:in-[.dialog-sheet]:right-[min(536px,calc(100vw-376px))]",
       )}
     >
-      {items.map((t) => (
-        <Toast key={t.id} item={t} paused={hovered || focused} dismiss={dismiss} remove={remove} />
+      {items.map((item) => (
+        <Toast key={item.id} item={item} paused={hovered || focused} dismiss={dismiss} remove={remove} />
       ))}
     </div>
   );
 }
 
-function Toast({ item: t, paused, dismiss, remove }: { item: ToastItem; paused: boolean; dismiss: (id: number) => void; remove: (id: number) => void }) {
+function Toast({ item, paused, dismiss, remove }: { item: ToastItem; paused: boolean; dismiss: (id: number) => void; remove: (id: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { present, closing } = usePresence(!t.leaving, ref);
+  const { present, closing } = usePresence(!item.leaving, ref);
   useEffect(() => {
-    if (paused || t.leaving || t.tone === "error") return;
+    if (paused || item.leaving || item.tone === "error") return;
     const started = Date.now();
-    const timer = setTimeout(() => dismiss(t.id), t.clock.ms);
+    const timer = setTimeout(() => dismiss(item.id), item.clock.ms);
     return () => {
       clearTimeout(timer);
       // never so little that it goes the moment the pointer leaves
-      t.clock.ms = Math.max(1000, t.clock.ms - (Date.now() - started));
+      item.clock.ms = Math.max(1000, item.clock.ms - (Date.now() - started));
     };
-  }, [paused, t.leaving, t.tone, t.id, t.clock, dismiss]);
+  }, [paused, item.leaving, item.tone, item.id, item.clock, dismiss]);
   useEffect(() => {
-    if (!present) remove(t.id);
-  }, [present, remove, t.id]);
+    if (!present) remove(item.id);
+  }, [present, remove, item.id]);
   if (!present) return null;
-  const Icon = t.tone === "error" ? CircleAlert : t.tone === "info" ? Info : CircleCheck;
+  const Icon = item.tone === "error" ? CircleAlert : item.tone === "info" ? Info : CircleCheck;
   return (
     <div
       ref={ref}
-      role={t.tone === "error" ? "alert" : "status"}
+      role={item.tone === "error" ? "alert" : "status"}
       data-closing={closing || undefined}
       className="pop pointer-events-auto flex items-start gap-2.5 rounded-md bg-bg-elevated px-3 py-2.5 shadow-2"
     >
-      <Icon aria-hidden className={cx("mt-0.5 size-4 shrink-0", t.tone === "error" ? "text-danger" : t.tone === "success" ? "text-success" : "text-accent-text")} />
+      <Icon aria-hidden className={cx("mt-0.5 size-4 shrink-0", item.tone === "error" ? "text-danger" : item.tone === "success" ? "text-success" : "text-accent-text")} />
       <div className="min-w-0 flex-1">
-        <p className="text-body font-medium text-fg">{t.title}</p>
-        {t.detail ? <p className="mt-0.5 text-small break-words text-fg-muted">{t.detail}</p> : null}
-        {t.action ? (
+        <p className="text-body font-medium text-fg">{item.title}</p>
+        {item.detail ? <p className="mt-0.5 text-small break-words text-fg-muted">{item.detail}</p> : null}
+        {item.action ? (
           <button
             type="button"
             onClick={() => {
-              t.action!.onClick();
-              dismiss(t.id);
+              item.action!.onClick();
+              dismiss(item.id);
             }}
             className="mt-1 rounded-sm text-small font-medium text-accent-text hover:underline"
           >
-            {t.action.label}
+            {item.action.label}
           </button>
         ) : null}
       </div>
-      <button type="button" aria-label="Dismiss" onClick={() => dismiss(t.id)} className="rounded-sm p-1 text-fg-subtle hover:text-fg">
+      <button type="button" aria-label={t("Dismiss")} onClick={() => dismiss(item.id)} className="rounded-sm p-1 text-fg-subtle hover:text-fg">
         <X aria-hidden className="size-3.5" />
       </button>
     </div>

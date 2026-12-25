@@ -236,6 +236,17 @@
 }
 
 @layer base {
+  /* Japanese: Instrument Sans has no Japanese letters, so the system's follow it; lines are a little further apart, do
+     not start with a small kana, and end between phrases where the browser can tell them */
+  :root:lang(ja) {
+    --font-sans: "Instrument Sans Variable", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
+    --text-display--letter-spacing: 0;
+    --text-title--letter-spacing: 0;
+    --text-body--line-height: 1.375rem;
+    --text-small--line-height: 1.25rem;
+    line-break: strict;
+    word-break: auto-phrase;
+  }
   body {
     background: var(--bg);
     color: var(--fg);

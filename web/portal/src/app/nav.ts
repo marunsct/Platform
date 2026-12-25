@@ -19,6 +19,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import { t } from "../i18n";
 
 export interface NavItem {
   to: string;
@@ -125,15 +126,16 @@ export interface Step {
 export function trail(routeId: string, scope: { tid?: string; organisation?: string; record?: string }): Step[] {
   const path = pagePath(routeId);
   const detail = /^(\/operator\/(?:tenants|users|apps)|\/t\/\$tid\/collections)\/\$\w+$/.exec(path)?.[1];
-  const page = PAGES[detail ?? path];
-  if (!page) return [];
+  const name = PAGES[detail ?? path];
+  if (!name) return [];
+  const page = t(name);
   if (path.startsWith("/t/$tid")) {
     const params = { tid: scope.tid ?? "" };
-    const organisation: Step = { label: scope.organisation ?? "Organisation", to: "/t/$tid", params };
+    const organisation: Step = { label: scope.organisation ?? t("Organisation"), to: "/t/$tid", params };
     return detail ? [organisation, { label: page, to: detail, params }, { label: scope.record ?? "…" }] : [organisation, { label: page }];
   }
   if (path.startsWith("/operator")) {
-    const root: Step = { label: "Installation", to: "/operator" };
+    const root: Step = { label: t("Installation"), to: "/operator" };
     return detail ? [root, { label: page, to: detail }, { label: scope.record ?? "…" }] : [root, { label: page }];
   }
   return [{ label: page }];

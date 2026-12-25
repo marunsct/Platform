@@ -72,6 +72,23 @@ it("leaves once when several requests need a sign-in, so that the state which co
   expect(s.navigate).toHaveBeenCalledTimes(2);
 });
 
+describe("the language of the sign-in pages", () => {
+  const asked = async (languages?: string[]) => {
+    const navigate = vi.fn<(url: string) => void>();
+    const auth = new OidcAuth(
+      { auth: "oidc", issuer, client_id: "matura-console", languages },
+      { fetch: (async () => json(discovery)) as unknown as typeof globalThis.fetch, storage: new MemoryStore(), navigate, origin: "http://localhost:6001", basePath: "/portal" },
+    );
+    await expect(auth.login("/portal/")).rejects.toBeInstanceOf(RedirectingError);
+    return new URL(navigate.mock.calls[0]![0]).searchParams.get("ui_locales");
+  };
+
+  it("is asked for where there is a choice, English too: the browser may prefer another", async () => {
+    expect(await asked()).toBeNull();
+    expect(await asked(["en", "ja"])).toBe("en"); // i18n.test.ts asks for Japanese
+  });
+});
+
 describe("PKCE", () => {
   it("matches the RFC 7636 appendix B example", async () => {
     expect(await challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(

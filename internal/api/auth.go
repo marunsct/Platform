@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,11 +158,20 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		UserID:              id,
 		Email:               r.Header.Get("X-Matura-Dev-Email"),
 		EmailVerified:       r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
-		Name:                r.Header.Get("X-Matura-Dev-Name"),
+		Name:                devName(r.Header.Get("X-Matura-Dev-Name")),
 		Operator:            r.Header.Get("X-Matura-Dev-Operator") == "true",
 		SessionID:           r.Header.Get("X-Matura-Dev-Session"),
 		Kind:                kindOf(r.Header.Get("X-Matura-Dev-Kind")),
 	}, nil
+}
+
+// devName reads a name that the portal percent-encoded, because a header carries no letters beyond Latin ones; a name
+// sent as it is stays as it is.
+func devName(sent string) string {
+	if name, err := url.PathUnescape(sent); err == nil {
+		return name
+	}
+	return sent
 }
 
 // JWTAuthenticator verifies Keycloak access tokens: signature from the realm's JWKS, issuer, audience, expiry, and

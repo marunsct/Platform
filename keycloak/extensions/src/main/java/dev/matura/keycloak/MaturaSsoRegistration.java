@@ -46,7 +46,7 @@ public class MaturaSsoRegistration implements FormAction, FormActionFactory {
             }
         } catch (Exception e) {
             FAILURES.failure("a sign-up was refused, because maturad could not be asked about it", e);
-            refusal = "Sign-up is unavailable right now. Try again in a minute.";
+            refusal = Texts.SIGN_UP_UNAVAILABLE;
         }
         if (refusal == null) {
             context.success();

@@ -7,6 +7,7 @@ import { Button } from "./Button";
 import { cx } from "./cx";
 import { Field, Input } from "./Input";
 import { useToast } from "./Toast";
+import { t } from "../i18n";
 
 /** Writes to the clipboard: false when the browser has none or refuses. */
 export async function writeClipboard(text: string): Promise<boolean> {
@@ -26,7 +27,7 @@ export function useCopy() {
   const copy = async (value: string) => {
     const done = await writeClipboard(value);
     setState(done ? "copied" : "failed");
-    if (done) toast.success("Copied");
+    if (done) toast.success(t("Copied"));
     return done;
   };
   return { state, copy };
@@ -44,7 +45,7 @@ export interface CopyFieldProps {
   copyLabel?: string;
 }
 
-function ValueField({ label, value, hint, mono = true, copyLabel = "Copy", secret }: CopyFieldProps & { secret?: boolean }) {
+function ValueField({ label, value, hint, mono = true, copyLabel = t("Copy"), secret }: CopyFieldProps & { secret?: boolean }) {
   const { state, copy } = useCopy();
   const [revealed, setRevealed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -73,13 +74,13 @@ function ValueField({ label, value, hint, mono = true, copyLabel = "Copy", secre
               onFocus={(e) => e.target.select()}
             />
             {secret ? (
-              <Button aria-label={`Reveal ${label}`} aria-pressed={revealed} onClick={() => setRevealed(!revealed)} icon={revealed ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />} />
+              <Button aria-label={t("Reveal {label}", { label })} aria-pressed={revealed} onClick={() => setRevealed(!revealed)} icon={revealed ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />} />
             ) : null}
             <Button aria-label={copyLabel} onClick={() => void onCopy()} icon={state === "copied" ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />} />
           </div>
           {state === "failed" ? (
             <p id={failedId} className="text-small text-warning">
-              {COPY_FAILED}
+              {t(COPY_FAILED)}
             </p>
           ) : null}
         </>

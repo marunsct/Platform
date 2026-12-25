@@ -108,7 +108,7 @@ class MaturaSocialAuthenticatorTest {
             LoginFormsProvider[] form = new LoginFormsProvider[1];
             form[0] = stub(LoginFormsProvider.class, (m, a) -> {
                 if ("setError".equals(m)) {
-                    error = (String) a[0];
+                    error = TextsTest.shown((String) a[0]); // as the page says it
                     return form[0];
                 }
                 return null;

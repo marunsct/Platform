@@ -20,11 +20,15 @@ RUN mvn -q -B -ntp package
 FROM --platform=$BUILDPLATFORM quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165 AS build
 # KC_EVENT_METRICS_USER_ENABLED counts sign-ins and their errors (keycloak_user_events_total), which the chart's
 # alert MaturaSignInErrors reads
-ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true KC_EVENT_METRICS_USER_ENABLED=true
+# cimd (client metadata documents, for outside MCP clients) does nothing in a realm without the client policy that
+# keycloak/update_realm.py adds for --mcp-hosts; Matura's extension then keeps it out of the realm's metadata too
+ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true KC_EVENT_METRICS_USER_ENABLED=true KC_FEATURES=cimd
 COPY --from=extension /src/target/matura-keycloak-*.jar /opt/keycloak/providers/
 RUN /opt/keycloak/bin/kc.sh build
 
 FROM quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
 COPY --from=build /opt/keycloak/ /opt/keycloak/
+# the features the build above fixed, for start-dev, which builds again
+ENV KC_FEATURES=cimd
 COPY --chmod=0755 keycloak/matura-kc.sh /opt/keycloak/bin/matura-kc.sh
 ENTRYPOINT ["/opt/keycloak/bin/matura-kc.sh"]

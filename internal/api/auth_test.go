@@ -177,3 +177,17 @@ func TestTokenLifetimes(t *testing.T) {
 		t.Error("five minutes where one is accepted")
 	}
 }
+
+// TestDevelopmentNames: the portal percent-encodes the name, since a header carries no Japanese; scripts send it as it is.
+func TestDevelopmentNames(t *testing.T) {
+	for sent, want := range map[string]string{"%E9%88%B4%E6%9C%A8%20%E8%8A%B1%E5%AD%90": "鈴木 花子", "Ana Silva": "Ana Silva",
+		"100% Ana": "100% Ana", "": ""} {
+		r := httptest.NewRequest("GET", "/v1/me", nil)
+		r.Header.Set("X-Matura-Dev-User", uuid.NewString())
+		r.Header.Set("X-Matura-Dev-Name", sent)
+		p, err := DevAuthenticator{}.Authenticate(r)
+		if err != nil || p.Name != want {
+			t.Errorf("%q: %q %v, want %q", sent, p.Name, err, want)
+		}
+	}
+}

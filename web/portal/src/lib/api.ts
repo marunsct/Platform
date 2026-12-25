@@ -4,6 +4,7 @@
 // stronger sign-in for one action, which the page that asked does; every POST carries an Idempotency-Key so a retry
 // never runs twice.
 import type { Auth } from "./auth";
+import { t } from "../i18n";
 
 /** Starts the type of every problem document maturad answers. */
 export const PROBLEM_TYPE_PREFIX = "urn:matura:problem:";
@@ -100,17 +101,17 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       res = await doFetch(base + path, { method, headers, body, signal: opts.signal });
     } catch (err) {
       if ((err as Error).name === "AbortError") throw err;
-      throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.");
+      throw new ApiError(0, "network", t("Could not reach the server. Check your connection and try again."));
     }
     if (res.status === 401) {
       const refused = await toError(res);
       if (refused.code === STEP_UP) throw refused; // signing in again here would only meet the same refusal
-      if (o.auth.reauthenticate()) throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
+      if (o.auth.reauthenticate()) throw new ApiError(401, "unauthenticated", t("Your session ended. Signing you in again…"));
       const { detail } = refused;
       throw new ApiError(
         401,
         "session-rejected",
-        `The server still refuses your sign-in after signing in again (${detail}). Sign out and try again, or ask your administrator.`,
+        t("The server still refuses your sign-in after signing in again ({detail}). Sign out and try again, or ask your administrator.", { detail }),
       );
     }
     if (!res.ok) throw await toError(res);
@@ -120,7 +121,7 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       try {
         return (await res.blob()) as T;
       } catch {
-        throw new ApiError(0, "network", "The download was cut off. Try again.");
+        throw new ApiError(0, "network", t("The download was cut off. Try again."));
       }
     }
     const text = await res.text();

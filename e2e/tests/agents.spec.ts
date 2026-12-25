@@ -77,6 +77,7 @@ for (const role of ["owner", "admin"] as Role[]) {
 
     // the copied request got it a token, and the drawer says so; what it is refused is on record
     await expect(row).toContainText(/this minute|minutes? ago/);
+    await expect.poll(() => clientCredentials(clientId, second), { message: "Keycloak takes the reactivated agent" }).toBe(200);
     const refused = await fetch(`${REALM}/protocol/openid-connect/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

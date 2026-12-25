@@ -10,6 +10,8 @@ import { useMe, useTenants } from "../app/queries";
 import { LoadingRows, PageHeader, QueryView } from "../app/states";
 import { chosenInSession, lastTenant } from "../app/theme";
 import { Button, EmptyState } from "../ui";
+import { space, t } from "../i18n";
+import { parts } from "../i18nParts";
 
 const CreateTenant = lazy(() => import("../app/CreateTenant").then((m) => ({ default: m.CreateTenant })));
 
@@ -18,13 +20,15 @@ function Leaving({ to, name }: { to: string; name: string }) {
   useEffect(() => leaveFor(to), [to]);
   return (
     <>
-      <PageHeader title={`Opening ${name}'s portal`} />
+      <PageHeader title={t("Opening {name}'s portal", { name })} />
       <p className="text-body text-fg-muted">
-        If nothing happens,{" "}
-        <a href={to} rel="noopener noreferrer" className="rounded-sm text-accent-text underline">
-          open the portal
-        </a>
-        .
+        {parts(t("If nothing happens, {link}."), {
+          link: (
+            <a href={to} rel="noopener noreferrer" className="rounded-sm text-accent-text underline">
+              {t("open the portal")}
+            </a>
+          ),
+        })}
       </p>
     </>
   );
@@ -51,22 +55,23 @@ export function HomePage() {
   if (tenants.isSuccess && operator) return <Navigate to="/operator" replace />;
   return (
     <>
-      <PageHeader title="Welcome" />
+      <PageHeader title={t("Welcome")} />
       <QueryView query={tenants}>
         {() => (
           <EmptyState
             illustration="people"
             size="page"
-            title="You are not in any organisation yet"
+            title={t("You are not in any organisation yet")}
             action={
               signup ? (
                 <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
-                  Create an organisation
+                  {t("Create an organisation")}
                 </Button>
               ) : undefined
             }
           >
-            If your company already uses Matura, ask an admin to invite you.{signup ? " Or create an organisation for your team." : ""}
+            {t("If your company already uses Matura, ask an admin to invite you.")}
+            {signup ? space + t("Or create an organisation for your team.") : ""}
           </EmptyState>
         )}
       </QueryView>

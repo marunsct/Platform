@@ -260,6 +260,8 @@
   "agent.consent_granted": "{actor} allowed the agent {agent} to act for them.",
   "agent.consent_withdrawn": "{actor} no longer allows the agent {agent} to act for {person}.",
   "agent.consent_withdrawn|self": "{actor} no longer allows the agent {agent} to act for them.",
+  "outside_client.consent_granted": "{actor} let the program {client} use {app} for them.",
+  "outside_client.consent_withdrawn": "{actor} disconnected the program {client} from {app}.",
   "agent.oversight.approval": "{actor} approved what the agent {agent} proposed in {app}.",
   "agent.oversight.rejection": "{actor} rejected what the agent {agent} proposed in {app}.",
   "agent.oversight.override": "{actor} overrode the agent {agent} in {app}.",

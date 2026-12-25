@@ -49,6 +49,8 @@
   #social::after { content: "or"; margin-top: .25rem; text-align: center; color: var(--fg-muted); font-size: .8125rem;
                    background: linear-gradient(var(--border), var(--border)) left center / calc(50% - 1.5rem) 1px no-repeat,
                      linear-gradient(var(--border), var(--border)) right center / calc(50% - 1.5rem) 1px no-repeat; }
+  :lang(ja) body { line-break: strict; }
+  :lang(ja) #social::after { content: "または"; background-size: calc(50% - 2.25rem) 1px; }
   #social:not([hidden]) + #actions { margin-top: .75rem; }
   label { display: block; margin-top: 1.25rem; margin-bottom: .375rem; font-weight: 500; }
   input { width: 100%; min-height: 2.5rem; padding: .5rem .75rem; font: .8125rem ui-monospace, SFMono-Regular, Menlo,
@@ -62,31 +64,47 @@
 <header><span class="mark" aria-hidden="true">{{printf "%.1s" .Product}}</span><span>{{.Product}}</span></header>
 <main>
   <div role="status" aria-live="polite">
-    <h1 id="title">Checking your invitation…</h1>
+    <h1 id="title" data-t>Checking your invitation…</h1>
     <p id="message"></p>
     <p id="note" class="muted"></p>
   </div>
   <div class="actions" id="social" hidden></div>
   <div class="actions" id="actions" hidden>
-    <button id="signin">Sign in and accept</button>
-    <button id="signup" class="secondary">Create an account</button>
+    <button id="signin" data-t>Sign in and accept</button>
+    <button id="signup" class="secondary" data-t>Create an account</button>
   </div>
   <form id="devform" hidden novalidate>
-    <label for="userid">User id</label>
+    <label for="userid" data-t>User id</label>
     <input id="userid" autocomplete="off" spellcheck="false">
     <p id="devproblem" role="alert"></p>
-    <div class="actions"><button>Accept as this test user</button></div>
+    <div class="actions"><button data-t>Accept as this test user</button></div>
   </form>
   <div class="actions" id="done" hidden><a id="open"></a></div>
 </main>
 <script nonce="{{.Nonce}}">
 const cfg = {{.Config}};
+const TEXTS = {{.Texts}}; // by language, then by the English text (internal/api/accept.ja.json)
 const KEY = "matura.invitation";
 const DEV_KEY = "matura.portal.dev"; // the portal's test user in development mode (web/portal/src/lib/auth.ts)
 const $ = (id) => document.getElementById(id);
 const redirectUri = location.origin + location.pathname;
 
+// the language: the one chosen in the portal, else the first the browser asks for, else the installation's first
+// (web/portal/src/i18n.ts has the same rule); without cfg.languages there is only English
+const offered = cfg.languages || [];
+const short = (tag) => String(tag).split("-")[0];
+let chosen = null;
+try { chosen = localStorage.getItem("matura.language"); } catch { /* a private window */ }
+const language = [chosen, ...navigator.languages].map(short).find((l) => offered.includes(l)) || offered[0] || "en";
+const locale = offered.length ? navigator.languages.find((l) => short(l) === language) || language : undefined;
+document.documentElement.lang = language;
+function t(text, values) {
+  return ((TEXTS[language] || {})[text] || text).replace(/{(\w+)}/g, (place, name) => values?.[name] ?? place);
+}
+for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.textContent);
+
 const product = document.title.slice("Accept invitation".length); // " · <product>"
+document.title = t("Accept invitation") + product;
 function show(title, message, note) {
   document.title = title + product;
   $("title").textContent = title;
@@ -105,29 +123,29 @@ async function signIn(token, email, tenant, extra) {
   sessionStorage.setItem(KEY, JSON.stringify({ token, email, tenant, verifier, state }));
   const q = new URLSearchParams({ response_type: "code", client_id: cfg.client_id, redirect_uri: redirectUri,
     scope: "openid email profile", code_challenge: challenge, code_challenge_method: "S256", state,
-    login_hint: email, ...extra });
+    login_hint: email, ...(cfg.languages ? { ui_locales: language } : {}), ...extra });
   location.assign(cfg.issuer.replace(/\/$/, "") + "/protocol/openid-connect/auth?" + q);
 }
 
 function gone() {
   $("devform").hidden = true;
-  show("This invitation is no longer valid", "Ask your admin for a new invitation.",
-    "Invitations stop working once accepted, revoked or after their expiry date.");
+  show(t("This invitation is no longer valid"), t("Ask your admin for a new invitation."),
+    t("Invitations stop working once accepted, revoked or after their expiry date."));
 }
 
 async function preview(token) {
   const res = await fetch("/invitations/preview?token=" + encodeURIComponent(token));
   if (res.status === 410) return gone();
-  if (!res.ok) return show("Something went wrong", "Try the link again in a moment.");
+  if (!res.ok) return show(t("Something went wrong"), t("Try the link again in a moment."));
   const inv = await res.json();
   if (inv.state !== "pending") return gone();
   history.replaceState(null, "", redirectUri); // keep the token out of the address bar and history
   if (cfg.dev) return asTestUser(token, inv);
-  show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
-    "Sign in with that address, or create an account for it. The invitation works until " +
-    new Date(inv.expires_at).toLocaleString() + ".");
+  show(t("Join {organisation}", { organisation: inv.tenant_name }), t("You were invited as {email}.", { email: inv.email }),
+    t("Sign in with that address, or create an account for it. The invitation works until {when}.",
+      { when: new Date(inv.expires_at).toLocaleString(locale) }));
   if (!cfg.issuer || !cfg.client_id) {
-    $("note").textContent = "Sign-in is not configured on this server; ask your admin to finish setting it up.";
+    $("note").textContent = t("Sign-in is not configured on this server; ask your admin to finish setting it up.");
     return;
   }
   $("actions").hidden = false;
@@ -147,7 +165,7 @@ function socialButtons(token, email, tenant) {
     const b = document.createElement("button");
     b.className = "secondary";
     b.dataset.provider = alias;
-    b.textContent = "Continue with " + SOCIAL[alias];
+    b.textContent = t("Continue with {provider}", { provider: SOCIAL[alias] });
     b.onclick = () => signIn(token, email, tenant, { kc_idp_hint: alias });
     box.append(b);
   }
@@ -159,16 +177,15 @@ function socialButtons(token, email, tenant) {
 function asTestUser(token, inv) {
   const before = JSON.parse(sessionStorage.getItem(DEV_KEY) || "null");
   const me = before && String(before.email).toLowerCase() === inv.email.toLowerCase() ? before : null;
-  show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
-    "This server runs in development mode (MATURA_AUTH=dev): there is no sign-in or password, and it believes whoever " +
-    "you say you are. You accept as that address. If you already use it as a test user, enter the same user id.");
+  show(t("Join {organisation}", { organisation: inv.tenant_name }), t("You were invited as {email}.", { email: inv.email }),
+    t("This server runs in development mode (MATURA_AUTH=dev): there is no sign-in or password, and it believes whoever you say you are. You accept as that address. If you already use it as a test user, enter the same user id."));
   $("userid").value = me ? me.userId : crypto.randomUUID();
   $("devform").hidden = false;
   $("devform").onsubmit = async (event) => {
     event.preventDefault();
     const userId = $("userid").value.trim();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
-      $("devproblem").textContent = "The user id must be a UUID.";
+      $("devproblem").textContent = t("The user id must be a UUID.");
       return;
     }
     $("devproblem").textContent = "";
@@ -180,8 +197,9 @@ function asTestUser(token, inv) {
       if (res.status === 410) return gone();
       const out = await res.json();
       if (!res.ok) {
-        $("devproblem").textContent = "Not accepted: " + (res.status === 409
-          ? "that address already belongs to another test user. Enter that user's id." : (out.detail || res.status) + ".");
+        $("devproblem").textContent = res.status === 409
+          ? t("Not accepted: that address already belongs to another test user. Enter that user's id.")
+          : t("Not accepted: {reason}.", { reason: out.detail || res.status });
         return;
       }
       // the portal, opened from here, signs in as the same test user
@@ -190,16 +208,16 @@ function asTestUser(token, inv) {
       $("devform").hidden = true;
       joined(inv.tenant_name, out.membership);
     } catch {
-      $("devproblem").textContent = "Not accepted: no answer from the server. Try again.";
+      $("devproblem").textContent = t("Not accepted: no answer from the server. Try again.");
     }
   };
 }
 
 function joined(tenant, membership) {
-  show("You're in", "You joined " + tenant + " with the roles your admin chose.",
-    "Your apps open it at your next sign-in, or ask which organisation you want.");
+  show(t("You're in"), t("You joined {organisation} with the roles your admin chose.", { organisation: tenant }),
+    t("Your apps open it at your next sign-in, or ask which organisation you want."));
   $("open").href = "/portal/t/" + encodeURIComponent(membership.tenant_id);
-  $("open").textContent = "Open " + tenant;
+  $("open").textContent = t("Open {organisation}", { organisation: tenant });
   $("done").hidden = false;
 }
 
@@ -207,15 +225,15 @@ async function finish(params) {
   const saved = JSON.parse(sessionStorage.getItem(KEY) || "null");
   history.replaceState(null, "", redirectUri);
   if (!saved || saved.state !== params.get("state")) {
-    return show("Sign-in did not complete", "Open the invitation link from your email again.");
+    return show(t("Sign-in did not complete"), t("Open the invitation link from your email again."));
   }
-  show("Accepting your invitation…");
+  show(t("Accepting your invitation…"));
   const tokenRes = await fetch(cfg.issuer.replace(/\/$/, "") + "/protocol/openid-connect/token", {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", code: params.get("code"), client_id: cfg.client_id,
       redirect_uri: redirectUri, code_verifier: saved.verifier }),
   });
-  if (!tokenRes.ok) return show("Sign-in did not complete", "Open the invitation link from your email again.");
+  if (!tokenRes.ok) return show(t("Sign-in did not complete"), t("Open the invitation link from your email again."));
   const { access_token } = await tokenRes.json();
   const res = await fetch("/v1/invitations:accept", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + access_token },
@@ -225,13 +243,15 @@ async function finish(params) {
   // the name at the end of the problem's type
   const kind = res.ok ? "" : String((await res.clone().json().catch(() => ({}))).type || "").split(/[:/]/).pop();
   if (kind === "email-not-verified") {
-    return show("Verify your email first", "Confirm " + saved.email + " with the email you were sent, then open the invitation link again.");
+    return show(t("Verify your email first"), t("Confirm {email} with the email you were sent, then open the invitation link again.",
+      { email: saved.email }));
   }
   if (kind === "user-inactive") {
-    return show("This account is deactivated", "It cannot join " + saved.tenant + ". Ask your admin for help.");
+    return show(t("This account is deactivated"), t("It cannot join {organisation}. Ask your admin for help.",
+      { organisation: saved.tenant }));
   }
   if (kind === "wrong-invitee") {
-    show("Wrong account", "This invitation is for " + saved.email + ". Sign in with that address.");
+    show(t("Wrong account"), t("This invitation is for {email}. Sign in with that address.", { email: saved.email }));
     $("actions").hidden = false;
     $("signin").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "login" });
     $("signup").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "create" });
@@ -239,22 +259,23 @@ async function finish(params) {
     return;
   }
   if (res.status === 402) {
-    // the plan's limit: say which, in the server's words
-    const detail = (await res.json().catch(() => ({}))).detail || "the plan's limit is reached";
-    return show("You cannot join " + saved.tenant + " yet", detail[0].toUpperCase() + detail.slice(1) + ".",
-      "Ask your admin to make room, then open the invitation link again.");
+    // the plan's limit: say which, in the server's words, which are English
+    const detail = language === "en" && (await res.json().catch(() => ({}))).detail;
+    return show(t("You cannot join {organisation} yet", { organisation: saved.tenant }),
+      detail ? detail[0].toUpperCase() + detail.slice(1) + "." : t("The plan's limit is reached."),
+      t("Ask your admin to make room, then open the invitation link again."));
   }
-  if (!res.ok) return show("Something went wrong", "Open the invitation link from your email again.");
+  if (!res.ok) return show(t("Something went wrong"), t("Open the invitation link from your email again."));
   sessionStorage.removeItem(KEY);
   const { membership } = await res.json();
   joined(saved.tenant, membership);
 }
 
 const params = new URLSearchParams(location.search);
-if (params.has("code")) finish(params).catch(() => show("Something went wrong", "Open the invitation link again."));
-else if (params.has("error")) show("Sign-in did not complete", "Open the invitation link from your email again.");
-else if (params.has("token")) preview(params.get("token")).catch(() => show("Something went wrong", "Try again."));
-else show("No invitation here", "Open the link from your invitation email.");
+if (params.has("code")) finish(params).catch(() => show(t("Something went wrong"), t("Open the invitation link again.")));
+else if (params.has("error")) show(t("Sign-in did not complete"), t("Open the invitation link from your email again."));
+else if (params.has("token")) preview(params.get("token")).catch(() => show(t("Something went wrong"), t("Try again.")));
+else show(t("No invitation here"), t("Open the link from your invitation email."));
 </script>
 </body>
 </html>

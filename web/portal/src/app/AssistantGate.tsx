@@ -10,6 +10,7 @@ import { availability, offerAssistant } from "./assistant";
 import { useApp } from "./context";
 import { isMac, useShortcuts } from "./shortcuts";
 import { Button } from "../ui";
+import { t } from "../i18n";
 
 const Panel = lazy(() => import("../assistant/Panel"));
 
@@ -42,7 +43,7 @@ export default function AssistantGate({ tid }: { tid: string }) {
   const toggle = () => (asked?.open ? close() : open());
   useShortcuts({ "mod+j": on ? toggle : undefined });
   if (!on && !asked) return null;
-  const waiting = news.waiting ? `, ${news.waiting} change${news.waiting === 1 ? "" : "s"} waiting` : news.answered ? ", new answer" : "";
+  const waiting = news.waiting ? news.waiting === 1 ? t(", 1 change waiting") : t(", {n} changes waiting", { n: news.waiting }) : news.answered ? t(", new answer") : "";
   const said = asked && !asked.open ? waiting : "";
   return (
     <>
@@ -56,7 +57,7 @@ export default function AssistantGate({ tid }: { tid: string }) {
               className="max-sm:w-(--control-h) max-sm:px-0"
               icon={<Sparkles aria-hidden className="size-4" />}
             >
-              <span className="max-sm:sr-only">Assistant</span>
+              <span className="max-sm:sr-only">{t("Assistant")}</span>
               {said ? (
                 <>
                   <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-accent" />

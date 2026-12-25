@@ -11,6 +11,8 @@ import { LauncherSection } from "../app/Launcher";
 import { queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView } from "../app/states";
 import { Badge, Button, CardSkeleton, Seal, Skeleton } from "../ui";
+import { t } from "../i18n";
+import { statusLabel } from "../operator/status";
 
 const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 
@@ -55,7 +57,7 @@ export function OverviewPage() {
     );
   }
   // an operator's organisation may not be in their list: then the record is all there is to show it from
-  const t = tenant.data ?? entry;
+  const org = tenant.data ?? entry;
   // the organisation's own admins, while it is open: nobody else is asked about, so nothing new can be refused
   const administers = canManage && entry?.status === "active";
 
@@ -65,24 +67,24 @@ export function OverviewPage() {
   return (
     <>
       <div className="flex items-start gap-3 [&_h1]:text-display">
-        {t ? <Seal name={t.name} id={t.id} size="lg" className="mt-0.5" /> : null}
+        {org ? <Seal name={org.name} id={org.id} size="lg" className="mt-0.5" /> : null}
         <div className="min-w-0 flex-1">
           <PageHeader
-            title={t?.name ?? ""}
+            title={org?.name ?? ""}
             documentTitle="Overview"
-            loading={!t}
+            loading={!org}
             description={
-              t ? (
+              org ? (
                 <span className="flex flex-wrap items-center gap-2">
                   {/* the copy button follows, in a place of its height */}
                   <span className="inline-flex min-h-(--control-h-sm) items-center">
-                    <Suspense fallback={<span className="font-mono text-small">{t.slug}</span>}>
-                      <CopySlug slug={t.slug} />
+                    <Suspense fallback={<span className="font-mono text-small">{org.slug}</span>}>
+                      <CopySlug slug={org.slug} />
                     </Suspense>
                   </span>
-                  <Badge tone={t.status === "active" ? "success" : "warning"}>{t.status}</Badge>
-                  {t.plan ? <Badge>{t.plan}</Badge> : null}
-                  {role ? <Badge tone="accent">you: {role}</Badge> : null}
+                  <Badge tone={org.status === "active" ? "success" : "warning"}>{t(statusLabel(org.status))}</Badge>
+                  {org.plan ? <Badge>{org.plan}</Badge> : null}
+                  {role ? <Badge tone="accent">{t("you: {role}", { role: t(role) })}</Badge> : null}
                 </span>
               ) : undefined
             }
@@ -90,11 +92,11 @@ export function OverviewPage() {
               <>
                 {administers && own ? (
                   <a href={own} rel="noopener noreferrer" className={portalLink}>
-                    Open the portal
+                    {t("Open the portal")}
                   </a>
                 ) : administers && entry ? (
                   <Link to="/o/$slug" params={{ slug: entry.slug }} className={portalLink}>
-                    Open the portal
+                    {t("Open the portal")}
                   </Link>
                 ) : null}
                 {canEditTenant ? (
@@ -104,7 +106,7 @@ export function OverviewPage() {
                     disabled={!tenant.data}
                     onClick={() => setRenaming(true)}
                   >
-                    Rename
+                    {t("Rename")}
                   </Button>
                 ) : null}
               </>
@@ -122,12 +124,12 @@ export function OverviewPage() {
         </Suspense>
       ) : null}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat tid={tid} to="/t/$tid/members" icon={Users} label="Members" value={members.isError ? "—" : canView ? usage.data?.usage.members : count.data} />
+        <Stat tid={tid} to="/t/$tid/members" icon={Users} label={t("Members")} value={members.isError ? "—" : canView ? usage.data?.usage.members : count.data} />
         {canView ? (
           <>
-            <Stat tid={tid} to="/t/$tid/invitations" icon={Mail} label="Pending invitations" value={invitations.isError ? "—" : invitations.data} />
-            <Stat tid={tid} to="/t/$tid/apps" icon={AppWindow} label="Apps enabled" value={apps.isError ? "—" : apps.data?.filter((a) => a.status === "enabled").length} />
-            <Stat tid={tid} to="/t/$tid/workspaces" icon={FolderKanban} label="Workspaces" value={workspaces.isError ? "—" : workspaces.data?.filter((w) => w.status === "active").length} />
+            <Stat tid={tid} to="/t/$tid/invitations" icon={Mail} label={t("Pending invitations")} value={invitations.isError ? "—" : invitations.data} />
+            <Stat tid={tid} to="/t/$tid/apps" icon={AppWindow} label={t("Apps enabled")} value={apps.isError ? "—" : apps.data?.filter((a) => a.status === "enabled").length} />
+            <Stat tid={tid} to="/t/$tid/workspaces" icon={FolderKanban} label={t("Workspaces")} value={workspaces.isError ? "—" : workspaces.data?.filter((w) => w.status === "active").length} />
           </>
         ) : null}
       </div>

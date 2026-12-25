@@ -6,6 +6,7 @@ import type { RowAction } from "./DataTable";
 import { Menu, MenuItem } from "./Menu";
 import { HeaderSkeleton } from "./Skeletons";
 import { useDocumentTitle } from "./title";
+import { t } from "../i18n";
 
 export function PageHeader({
   title,
@@ -47,7 +48,7 @@ export function PageHeader({
               align="end"
               className="sm:hidden"
               trigger={({ open, toggle }) => (
-                <Button aria-label="More actions" aria-haspopup="menu" aria-expanded={open} onClick={toggle} className="px-2" icon={<Ellipsis aria-hidden className="size-4" />} />
+                <Button aria-label={t("More actions")} aria-haspopup="menu" aria-expanded={open} onClick={toggle} className="px-2" icon={<Ellipsis aria-hidden className="size-4" />} />
               )}
             >
               {(close) =>

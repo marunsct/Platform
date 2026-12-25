@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { Approval } from "../lib/types";
 import { Banner } from "../ui";
 import { useApp } from "./context";
+import { t } from "../i18n";
 
 /** slug: the organisation's portal the line is shown in, whose account page it then leads to. */
 export function WaitingApprovals({ slug }: { slug?: string }) {
@@ -19,15 +20,15 @@ export function WaitingApprovals({ slug }: { slug?: string }) {
   if (!first) return null;
   const look = { search: { approval: first.id } as never, className: "font-medium text-accent-text underline" };
   return (
-    <Banner tone="warning" label="Requests waiting for you">
-      {waiting.length === 1 ? "1 request is waiting for your answer. " : `${waiting.length} requests are waiting for your answer. `}
+    <Banner tone="warning" label={t("Requests waiting for you")}>
+      {waiting.length === 1 ? t("1 request is waiting for your answer.") : t("{n} requests are waiting for your answer.", { n: waiting.length })}{" "}
       {slug ? (
         <Link to="/o/$slug/account" params={{ slug }} {...look}>
-          Answer
+          {t("Answer")}
         </Link>
       ) : (
         <Link to="/account" {...look}>
-          Answer
+          {t("Answer")}
         </Link>
       )}
     </Banner>

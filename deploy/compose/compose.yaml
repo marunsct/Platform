@@ -91,7 +91,8 @@ services:
     # each change otherwise. Users and data are left alone.
     image: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
     command: ["python3", "-I", "-B", "/keycloak/update_realm.py", "--url",
-              "http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}", "--apply"]
+              "http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}",
+              "--languages", "${MATURA_COMPOSE_LANGUAGES:-en}", "--mcp-hosts=${MATURA_COMPOSE_MCP_CLIENT_HOSTS:-}", "--apply"]
     environment:
       KC_ADMIN_USER: admin
       KC_ADMIN_PASSWORD: admin
@@ -186,6 +187,10 @@ services:
       MATURA_OPENFGA_TOKEN: *openfga-key
       # operators' second factor: empty keeps the installation's default (required for a new one); off stops asking
       MATURA_OPERATOR_SECOND_FACTOR: ${MATURA_COMPOSE_OPERATOR_SECOND_FACTOR:-}
+      # what the sign-in pages and people's own pages are offered in, such as en,ja (keycloak-realm-update takes it too)
+      MATURA_LANGUAGES: ${MATURA_COMPOSE_LANGUAGES:-en}
+      # outside MCP clients: the hosts they may come from, such as claude.ai (docs/guide/mcp-clients.md); empty: none
+      MATURA_MCP_CLIENT_HOSTS: ${MATURA_COMPOSE_MCP_CLIENT_HOSTS:-}
       # Google and GitHub sign-in: the OAuth clients you made (docs/user-guide/operators.md); empty: off
       MATURA_SOCIAL_GOOGLE_CLIENT_ID: ${MATURA_COMPOSE_GOOGLE_CLIENT_ID:-}
       MATURA_SOCIAL_GOOGLE_CLIENT_SECRET: ${MATURA_COMPOSE_GOOGLE_CLIENT_SECRET:-}

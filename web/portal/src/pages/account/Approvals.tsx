@@ -8,6 +8,8 @@ import { useApp } from "../../app/context";
 import { errorText, formatDateTime, QueryView } from "../../app/states";
 import type { Approval } from "../../lib/types";
 import { Button, Card, InlineAlert, Section } from "../../ui";
+import { space, t } from "../../i18n";
+import { parts } from "../../i18nParts";
 
 const KEY = ["me", "approvals"];
 
@@ -24,19 +26,22 @@ function useNow(): number {
 /** "2 minutes": whole minutes, and hours from two on. */
 function span(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
-  if (minutes < 1) return "less than a minute";
-  const [n, unit] = minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
-  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+  if (minutes < 1) return t("less than a minute");
+  if (minutes < 120) return minutes === 1 ? t("1 minute") : t("{n} minutes", { n: minutes });
+  return t("{n} hours", { n: Math.floor(minutes / 60) });
 }
 
-const agentOf = (a: Approval) => `${a.agent_name || "An agent that was deleted"} (${a.agent_kind === "service" ? "service account" : "agent"})`;
+const agentOf = (a: Approval) => {
+  const name = a.agent_name || t("An agent that was deleted");
+  return a.agent_kind === "service" ? t("{name} (service account)", { name }) : t("{name} (agent)", { name });
+};
 
 /** How a request ended, in a sentence. */
 function outcome(a: Approval): string {
-  if (a.state === "approved") return `Approved. ${a.app_name} can go on once.`;
-  if (a.state === "used") return `Approved, and ${a.app_name} went on.`;
-  if (a.state === "refused") return "Refused.";
-  return a.decided_at ? `Approved, but ${a.app_name} did not go on in time.` : "This request ran out.";
+  if (a.state === "approved") return t("Approved. {app} can go on once.", { app: a.app_name });
+  if (a.state === "used") return t("Approved, and {app} went on.", { app: a.app_name });
+  if (a.state === "refused") return t("Refused.");
+  return a.decided_at ? t("Approved, but {app} did not go on in time.", { app: a.app_name }) : t("This request ran out.");
 }
 
 function Request({ a, now, focus }: { a: Approval; now: number; focus: boolean }) {
@@ -53,21 +58,28 @@ function Request({ a, now, focus }: { a: Approval; now: number; focus: boolean }
     onSettled: () => qc.invalidateQueries({ queryKey: KEY }),
   });
   const left = Date.parse(a.expires_at) - now;
+  const asked = now - Date.parse(a.created_at);
   const open = a.state === "pending" && left > 0;
   const shown = answer.data && a.state === "pending" ? answer.data : a;
   return (
-    <Card className="p-4 text-body" role="group" aria-label={`Request of ${a.app_name}`} tabIndex={-1} ref={ref}>
+    <Card className="p-4 text-body" role="group" aria-label={t("Request of {app}", { app: a.app_name })} tabIndex={-1} ref={ref}>
       <p className="break-words text-fg">
-        <bdi>{agentOf(a)}</bdi> wants to use <strong className="font-semibold">{a.permission}</strong> in <bdi>{a.app_name}</bdi>, in <bdi>{a.tenant_name}</bdi>.
+        {parts(t("{agent} wants to use {permission} in {app}, in {organisation}."), {
+          agent: <bdi>{agentOf(a)}</bdi>,
+          permission: <strong className="font-semibold">{a.permission}</strong>,
+          app: <bdi>{a.app_name}</bdi>,
+          organisation: <bdi>{a.tenant_name}</bdi>,
+        })}
       </p>
       <p className="mt-2 break-words text-fg-muted">
-        <bdi>{a.app_name}</bdi> says: <bdi className="text-fg">{a.summary}</bdi>
+        {parts(t("{app} says: {words}"), { app: <bdi>{a.app_name}</bdi>, words: <bdi className="text-fg">{a.summary}</bdi> })}
       </p>
       <p className="mt-2 text-small text-fg-muted">
-        Asked {span(Math.max(now - Date.parse(a.created_at), 0))} ago.{open ? ` Expires in ${span(left)}.` : ""}
+        {asked < 60_000 ? t("Asked less than a minute ago.") : t("Asked {time} ago.", { time: span(asked) })}
+        {open ? space + t("Expires in {time}.", { time: span(left) }) : ""}
       </p>
       <p role="status" className={open && !answer.data ? "sr-only" : "mt-3 font-medium text-fg"}>
-        {open && !answer.data ? "" : shown.state === "pending" ? "This request ran out." : outcome(shown)}
+        {open && !answer.data ? "" : shown.state === "pending" ? t("This request ran out.") : outcome(shown)}
       </p>
       {answer.error ? (
         <InlineAlert tone="danger" className="mt-3">
@@ -77,10 +89,10 @@ function Request({ a, now, focus }: { a: Approval; now: number; focus: boolean }
       {open && !answer.data ? (
         <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="primary" disabled={answer.isPending} loading={answer.isPending && answer.variables === "approve"} onClick={() => answer.mutate("approve")}>
-            Approve
+            {t("Approve")}
           </Button>
           <Button disabled={answer.isPending} loading={answer.isPending && answer.variables === "refuse"} onClick={() => answer.mutate("refuse")}>
-            Refuse
+            {t("Refuse")}
           </Button>
         </div>
       ) : null}
@@ -100,7 +112,7 @@ export function Approvals({ asked }: { asked: string }) {
   // those shown in full, in the order they came: one that is answered stays where it was
   const shown = useRef(new Set([asked]));
   return (
-    <Section title="Requests waiting for you" description="An app asks before an agent does something. Approve only what you expected.">
+    <Section title={t("Requests waiting for you")} description={t("An app asks before an agent does something. Approve only what you expected.")}>
       <QueryView query={list} rows={2}>
         {(all) => {
           for (const a of all) if (a.state === "pending") shown.current.add(a.id);
@@ -109,22 +121,27 @@ export function Approvals({ asked }: { asked: string }) {
           return (
             <div className="flex flex-col gap-4">
               {all.some((a) => a.id === asked) ? null : (
-                <p className="text-body text-fg-muted">The request you opened is not among yours. It may have been for someone else, or it is no longer kept.</p>
+                <p className="text-body text-fg-muted">{t("The request you opened is not among yours. It may have been for someone else, or it is no longer kept.")}</p>
               )}
               {cards.map((a) => (
                 <Request key={a.id} a={a} now={now} focus={a.id === asked} />
               ))}
               {rest.length ? (
                 <div>
-                  <h3 className="text-body font-medium text-fg">Answered in the last 7 days</h3>
+                  <h3 className="text-body font-medium text-fg">{t("Answered in the last 7 days")}</h3>
                   <ul className="mt-2 divide-y divide-border rounded-md border border-border bg-bg-elevated">
                     {rest.map((a) => (
                       <li key={a.id} className="px-4 py-3 text-small break-words text-fg-muted">
                         <p className="text-fg">
-                          <bdi>{agentOf(a)}</bdi>: {a.permission} in <bdi>{a.app_name}</bdi>, in <bdi>{a.tenant_name}</bdi>
+                          {parts(t("{agent}: {permission} in {app}, in {organisation}"), {
+                            agent: <bdi>{agentOf(a)}</bdi>,
+                            permission: a.permission,
+                            app: <bdi>{a.app_name}</bdi>,
+                            organisation: <bdi>{a.tenant_name}</bdi>,
+                          })}
                         </p>
                         <p>
-                          <bdi>{a.app_name}</bdi> says: <bdi>{a.summary}</bdi>
+                          {parts(t("{app} says: {words}"), { app: <bdi>{a.app_name}</bdi>, words: <bdi>{a.summary}</bdi> })}
                         </p>
                         <p>
                           {outcome(a)} {formatDateTime(a.decided_at ?? a.expires_at)}

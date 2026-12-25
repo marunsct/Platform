@@ -5,10 +5,11 @@ import type { ReactNode } from "react";
 import { cx } from "./cx";
 import { Skeleton } from "./Spinner";
 import { Table, Td, Th, THead, Tr } from "./Table";
+import { t } from "../i18n";
 
 function Busy({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div role="group" aria-busy="true" aria-label="Loading" className={className}>
+    <div role="group" aria-busy="true" aria-label={t("Loading")} className={className}>
       {children}
     </div>
   );

@@ -1175,6 +1175,15 @@ beforehand as for [0114](#invitations-by-address-and-whole-installation-reads-mi
 - **With Stripe and event ids over 50 characters**, stop the earlier replicas before the new ones start, for less than a
   day: such ids get another form, and versions taking turns could bill an unfinished batch twice.
 
+## Outside MCP clients (migration 0120)
+
+One new table, `outside_consent`, and a column with a constant default on `security_policy` (`outside_clients`, `off`). It
+breaks nothing, and an older maturad works on the new schema. Nothing is let in after the upgrade: an operator names hosts,
+and each organisation's owner turns it on ([guide](mcp-clients.md)).
+
+Matura's Keycloak image is now built with Keycloak's feature `cimd`. In a realm that names no hosts it changes nothing, its
+metadata included. If you set `KC_FEATURES` or `--features` yourself, add `cimd` to use outside clients.
+
 ## API keys: migration 0117
 
 One new table, `api_key`, and two columns with constant defaults on `security_policy` (`api_keys`, `api_key_max_days`).

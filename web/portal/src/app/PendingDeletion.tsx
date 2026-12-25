@@ -7,32 +7,35 @@ import { useApp } from "./context";
 import { keys } from "./queries";
 import { errorText, formatDateTime } from "./states";
 import type { Tenant } from "../lib/types";
+import { t } from "../i18n";
 
-export function PendingDeletion({ tenant: t, owner }: { tenant: Tenant; owner: boolean }) {
+export function PendingDeletion({ tenant, owner }: { tenant: Tenant; owner: boolean }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
   const restore = useMutation({
-    mutationFn: () => ep.restoreTenant(t.id),
-    onSuccess: () => toast.success(`${t.name} restored`),
-    onError: (e) => toast.error("Couldn't restore the organisation", errorText(e)),
-    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: keys.tenants }), qc.resetQueries({ queryKey: keys.tenant(t.id) })]),
+    mutationFn: () => ep.restoreTenant(tenant.id),
+    onSuccess: () => toast.success(t("{organisation} restored", { organisation: tenant.name })),
+    onError: (e) => toast.error(t("Couldn't restore the organisation"), errorText(e)),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: keys.tenants }), qc.resetQueries({ queryKey: keys.tenant(tenant.id) })]),
   });
+  const when = tenant.purge_after ? formatDateTime(tenant.purge_after) : t("the grace period");
   return (
     <EmptyState
       illustration="list"
       size="page"
-      title={`${t.name} is pending deletion`}
+      title={t("{organisation} is pending deletion", { organisation: tenant.name })}
       action={
         owner ? (
           <Button variant="primary" loading={restore.isPending} onClick={() => restore.mutate()}>
-            Restore organisation
+            {t("Restore organisation")}
           </Button>
         ) : undefined
       }
     >
-      Nobody can use it. Its data is deleted for good after {t.purge_after ? formatDateTime(t.purge_after) : "the grace period"}.
-      {owner ? " You can restore it until then." : " Until then an owner can restore it."}
+      {owner
+        ? t("Nobody can use it. Its data is deleted for good after {when}. You can restore it until then.", { when })
+        : t("Nobody can use it. Its data is deleted for good after {when}. Until then an owner can restore it.", { when })}
     </EmptyState>
   );
 }

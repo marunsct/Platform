@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,10 +44,13 @@ type Config struct {
 	// OperatorSecondFactor says whether operator access takes proof of a second factor: required or off
 	// (MATURA_OPERATOR_SECOND_FACTOR); empty: the installation's default (store.OperatorSecondFactorDefault).
 	OperatorSecondFactor string
-	Auth                 string // oidc or dev
-	KEK                  string // base64 key-encryption key for stored secrets
-	KEKProvider          string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
-	InternalToken        string // shared with Keycloak's Matura extension for /internal/v1
+	// MCPClientHosts are the hosts outside MCP clients may come from (MATURA_MCP_CLIENT_HOSTS; docs/guide/mcp-clients.md);
+	// none: no program nobody registered gets a token.
+	MCPClientHosts []string
+	Auth           string // oidc or dev
+	KEK            string // base64 key-encryption key for stored secrets
+	KEKProvider    string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
+	InternalToken  string // shared with Keycloak's Matura extension for /internal/v1
 	// InternalTokenPrevious are earlier internal tokens still accepted (MATURA_INTERNAL_TOKEN_PREVIOUS, comma
 	// separated), for changing the token without a sign-in outage.
 	InternalTokenPrevious []string
@@ -74,6 +78,7 @@ type Config struct {
 	TrustPage        bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
 	SecurityContact  string         // optional address the trust page gives for security reports
 	Region           string         // where this installation runs, in the operator's words, for the trust page and policies
+	Languages        []string       // what people's pages are offered in, the default first; nil: English only
 	OpenFGAURL       string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
 	OpenFGAToken     string         // OpenFGA preshared key, if it requires one
 	OpenFGAStore     string         // name of the installation's OpenFGA store
@@ -359,6 +364,9 @@ func FromEnv() (Config, error) {
 		OpenFGAStore:       getenv("MATURA_OPENFGA_STORE", "matura"),
 	}
 	var err error
+	if c.Languages, err = languages(os.Getenv("MATURA_LANGUAGES")); err != nil {
+		return c, err
+	}
 	if c.TrustPage, err = onOff("MATURA_TRUST_PAGE"); err != nil {
 		return c, err
 	}
@@ -444,6 +452,9 @@ func FromEnv() (Config, error) {
 	c.OperatorSecondFactor = strings.ToLower(os.Getenv("MATURA_OPERATOR_SECOND_FACTOR"))
 	if v := c.OperatorSecondFactor; v != "" && v != "required" && v != "off" {
 		return c, fmt.Errorf("MATURA_OPERATOR_SECOND_FACTOR must be required or off, got %q", v)
+	}
+	if c.MCPClientHosts, err = clientHosts(os.Getenv("MATURA_MCP_CLIENT_HOSTS")); err != nil {
+		return c, err
 	}
 	c.TenantSignup = strings.ToLower(getenv("MATURA_TENANT_SIGNUP", "open"))
 	if c.TenantSignup != "open" && c.TenantSignup != "operators" {
@@ -567,6 +578,27 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_OUTBOUND_ALLOW: %w", err)
 	}
 	return c, c.Validate()
+}
+
+// languages reads MATURA_LANGUAGES: a list of en and ja, the first for a browser that asks for neither. English alone,
+// which is also the default, is nil: nothing is chosen or translated then.
+func languages(list string) ([]string, error) {
+	var out []string
+	for _, l := range strings.Split(list, ",") {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		if l != "en" && l != "ja" {
+			return nil, fmt.Errorf("MATURA_LANGUAGES may hold en and ja, got %q", l)
+		}
+		if !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 1 && out[0] == "en" {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // maxRegion is how many characters MATURA_REGION may have.
@@ -788,4 +820,23 @@ func metricsAddr() string {
 		return v
 	}
 	return ":6006"
+}
+
+var clientHostRE = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$`)
+
+// clientHosts reads MATURA_MCP_CLIENT_HOSTS, names separated by commas. Keycloak fetches documents from these hosts, so an
+// address, a name without a dot and a pattern for everything are refused.
+func clientHosts(raw string) ([]string, error) {
+	var out []string
+	for _, h := range strings.Split(raw, ",") {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if !clientHostRE.MatchString(h) || strings.HasSuffix(h, ".localhost") {
+			return nil, fmt.Errorf("MATURA_MCP_CLIENT_HOSTS: %q is not a host name such as claude.ai or *.example.com", h)
+		}
+		out = append(out, h)
+	}
+	return out, nil
 }

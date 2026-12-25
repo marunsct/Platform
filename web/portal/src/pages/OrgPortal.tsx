@@ -17,6 +17,7 @@ import { ErrorState, Forbidden } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { PortalApp } from "../lib/types";
 import { Badge, EmptyState, Input, PageHeader, Skeleton } from "../ui";
+import { t } from "../i18n";
 
 const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 
@@ -36,25 +37,25 @@ function Tile({ app }: { app: PortalApp }) {
       <span className="flex w-full items-center gap-3">
         <AppIcon item={app} />
         <span className="min-w-0 flex-1 truncate font-medium text-fg">{app.name}</span>
-        {app.state === "setting-up" ? <Badge tone="warning">being set up</Badge> : null}
+        {app.state === "setting-up" ? <Badge tone="warning">{t("being set up")}</Badge> : null}
       </span>
       {app.description ? <span className="block w-full truncate text-small text-fg-muted">{app.description}</span> : null}
       {app.roles.length ? <span className="block w-full truncate text-caption text-fg-muted">{app.roles.join(", ")}</span> : null}
       {/* how the app keeps organisations apart, with the date of its evidence: the plain words, never a colour alone */}
       {app.isolation ? (
         <span id={isolationId} className="block w-full text-caption text-fg-muted">
-          Separation between organisations: {app.isolation.short}
+          {t("Separation between organisations: {level}", { level: app.isolation.short })}
         </span>
       ) : null}
     </>
   );
   return href ? (
     <li>
-      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={`Open ${app.name}`} aria-describedby={app.isolation ? isolationId : undefined}>
+      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={t("Open {app}", { app: app.name })} aria-describedby={app.isolation ? isolationId : undefined}>
         {body}
         {/* the whole tile is the link: this only shows that it opens */}
         <span aria-hidden className="mt-auto inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm border border-border px-2.5 text-small font-medium text-fg">
-          Open <ExternalLink className="size-3" />
+          {t("Open")} <ExternalLink className="size-3" />
         </span>
       </a>
     </li>
@@ -67,7 +68,7 @@ function Tile({ app }: { app: PortalApp }) {
 
 function Tiles() {
   return (
-    <div role="group" aria-busy="true" aria-label="Loading" className={grid}>
+    <div role="group" aria-busy="true" aria-label={t("Loading")} className={grid}>
       {[0, 1, 2].map((i) => (
         <div key={i} className={card}>
           <Skeleton className="size-10" />
@@ -87,13 +88,13 @@ function Apps({ apps }: { apps: PortalApp[] }) {
     <div className="flex flex-col gap-3">
       {apps.length > SEARCH_APPS_ABOVE ? (
         <div className="flex max-w-form flex-col gap-1.5">
-          <Input type="search" aria-label="Search apps" placeholder="Search apps" value={typed} onChange={(e) => setTyped(e.target.value)} />
+          <Input type="search" aria-label={t("Search apps")} placeholder={t("Search apps")} value={typed} onChange={(e) => setTyped(e.target.value)} />
           <p role="status" className={shown.length ? "sr-only" : "text-small text-fg-muted"}>
-            {shown.length ? `Apps shown: ${shown.length}` : "No app matches your search."}
+            {shown.length ? t("Apps shown: {n}", { n: shown.length }) : t("No app matches your search.")}
           </p>
         </div>
       ) : null}
-      <ul aria-label="Apps" className={grid} hidden={!shown.length}>
+      <ul aria-label={t("Apps")} className={grid} hidden={!shown.length}>
         {shown.map((a) => (
           <Tile key={a.app} app={a} />
         ))}
@@ -121,16 +122,16 @@ export function OrgPortalPage() {
     };
     return (
       <>
-        <PageHeader title="Your apps" />
+        <PageHeader title={t("Your apps")} />
         {error instanceof ApiError && error.forbidden ? <Forbidden error={error} what="open this portal" /> : <ErrorState error={error} onRetry={retry} />}
       </>
     );
   }
-  const name = info.data?.organisation.name ?? organisation?.name ?? "this organisation";
+  const name = info.data?.organisation.name ?? organisation?.name ?? t("this organisation");
   const support = supportAddress(info.data?.organisation.support_url);
   return (
     <>
-      <PageHeader title="Your apps" description={info.data?.organisation.welcome || undefined} />
+      <PageHeader title={t("Your apps")} description={info.data?.organisation.welcome || undefined} />
       <Suspense fallback={null}>
         <WaitingApprovals slug={slug} />
       </Suspense>
@@ -141,17 +142,17 @@ export function OrgPortalPage() {
       ) : (
         <EmptyState
           icon={<AppWindow />}
-          title="No apps yet"
+          title={t("No apps yet")}
           ask="empty"
           action={
             support ? (
               <a href={support} rel="noopener noreferrer" className="inline-flex min-h-(--control-h) items-center rounded-sm border border-border-strong px-3 text-body font-medium text-fg hover:bg-bg-muted">
-                Contact support
+                {t("Contact support")}
               </a>
             ) : undefined
           }
         >
-          You have no access to an app in {name}. Ask one of its admins.
+          {t("You have no access to an app in {organisation}. Ask one of its admins.", { organisation: name })}
         </EmptyState>
       )}
     </>

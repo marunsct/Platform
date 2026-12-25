@@ -96,6 +96,10 @@ spec:
             - {{ printf "--realm=%s" $realm | quote }}
             - "--realm-file=/realm/matura-realm.json"
             - {{ printf "--role=%s" .Values.maturad.operatorRole | quote }}
+            {{- with .Values.maturad.languages }}
+            - {{ printf "--languages=%s" (join "," .) | quote }}
+            {{- end }}
+            - {{ printf "--mcp-hosts=%s" (join "," (.Values.maturad.mcpClientHosts | default list)) | quote }}
             - --apply
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           env:

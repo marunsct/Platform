@@ -115,7 +115,7 @@ describe("the audit log's address", () => {
     expect(((await screen.findByLabelText("Filter by actor")) as HTMLInputElement).value).toBe("ann@acme.test");
     expect((screen.getByLabelText("From") as HTMLInputElement).value).toBe("2026-03-01");
     await waitFor(() => expect(calls.some((c) => c.includes("actor=ann%40acme.test&from="))).toBe(true));
-    const agents = "agent.,assistant.";
+    const agents = "agent.,assistant.,outside_client.";
     fireEvent.change(screen.getByLabelText("What"), { target: { value: agents } });
     await waitFor(() => expect(router.state.location.search).toMatchObject({ action: agents, actor: "ann@acme.test" }));
     fireEvent.click(screen.getByRole("tab", { name: "Streaming destinations" }));

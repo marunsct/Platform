@@ -336,15 +336,16 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Info("social sign-in", "google", cfg.Social.Google(), "github", cfg.Social.GitHub())
 	}
 	server.AllowOperatorServiceAccounts(cfg.OperatorServiceAccounts)
+	server.SetMCPClientHosts(cfg.MCPClientHosts)
 	secondFactor, err := operatorSecondFactor(ctx, st, cfg.OperatorSecondFactor, log)
 	if err != nil {
 		return err
 	}
 	server.RequireOperatorSecondFactor(secondFactor)
 	server.SetInvitations(api.Invitations{AcceptURL: cfg.InviteAcceptURL, PublicURL: cfg.PublicURL,
-		Product: cfg.ProductName, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
+		Product: cfg.ProductName, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID, Languages: cfg.Languages})
 	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID,
-		Mail: cfg.SMTPAddr != ""})
+		Mail: cfg.SMTPAddr != "", Languages: cfg.Languages})
 	server.SetReadiness(readiness.Install{Product: cfg.ProductName, Env: cfg.Env, Auth: cfg.Auth,
 		KEKConfigured: cfg.KEK != "" || (cfg.KEKProvider != "" && cfg.KEKProvider != "local"), KEKProvider: cfg.KEKProvider,
 		TenantKeys: sealing, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",

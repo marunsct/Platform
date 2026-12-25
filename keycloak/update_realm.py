@@ -35,6 +35,12 @@ What it does:
            endpoint unless you made one that does.
   login    adds the client "matura-cli", which `matura login` signs operators in with, exactly as the realm file has it.
            A client of that name that exists is never changed: when it differs from the file, the script says in what.
+  languages  with --languages en,ja (MATURA_LANGUAGES of maturad): turns the realm's languages on and adds the missing
+           ones to those it supports, so that the sign-in pages are shown in them. The first becomes the default only
+           when languages were off before. None is ever taken away, and with "en" alone nothing is changed.
+  mcp      with --mcp-hosts only (MATURA_MCP_CLIENT_HOSTS; docs/guide/mcp-clients.md): lets the realm accept the client
+           metadata documents of these hosts, by the client profile and the client policy "matura-mcp-clients", or, with
+           an empty list, takes both away. Other profiles and policies are kept.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -42,6 +48,7 @@ Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be 
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -66,8 +73,14 @@ HOME = "/portal/account"
 ADDED_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
                 "REMOVE_FEDERATED_IDENTITY_ERROR", "CODE_TO_TOKEN_ERROR"]
 LISTENER = "matura-events"
+LANGUAGES = ("en", "ja")  # those the sign-in theme has texts for
 CLI = "admin-cli"
 LOGIN = "matura-cli"
+MCP = "matura-mcp-clients"
+MCP_EXECUTOR, MCP_CONDITION = "client-id-metadata-document", "client-id-uri"
+# where a program on the person's own computer is sent back to: a redirect, never where a document is fetched from
+LOOPBACK = ["localhost", "127.0.0.1", "[::1]"]
+HOST = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*")
 # what decides who can sign in through a client and what its tokens are good for
 LOGIN_SETTINGS = ("enabled", "publicClient", "bearerOnly", "standardFlowEnabled", "implicitFlowEnabled",
                   "directAccessGrantsEnabled", "serviceAccountsEnabled")
@@ -263,6 +276,98 @@ def listeners_offered(kc, url):
     return set((info.get("providers", {}).get("eventsListener", {}).get("providers") or {}).keys())
 
 
+def languages(text):
+    """The languages asked for, in order, each once; none when it is English alone, which needs no setting."""
+    out = list(dict.fromkeys(part.strip() for part in text.split(",") if part.strip()))
+    unknown = [lang for lang in out if lang not in LANGUAGES]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"may hold {' and '.join(LANGUAGES)}, not {', '.join(unknown)}")
+    return [] if out == ["en"] else out
+
+
+def language_settings(realm, wanted):
+    """What the realm's settings must become for the languages wanted; {} when they are offered already."""
+    if not wanted:
+        return {}
+    on = bool(realm.get("internationalizationEnabled"))
+    offered = realm.get("supportedLocales") or []
+    if on and not set(wanted) - set(offered):
+        return {}
+    out = {"internationalizationEnabled": True,
+           "supportedLocales": offered + [lang for lang in wanted if lang not in offered]}
+    if not on or not realm.get("defaultLocale"):
+        out["defaultLocale"] = wanted[0]
+    return out
+
+def mcp_hosts(raw):
+    hosts = [h.strip().lower() for h in raw.split(",") if h.strip()]
+    for h in hosts:
+        if not HOST.fullmatch(h) or h.endswith(".localhost"):
+            sys.exit(f"--mcp-hosts: {h!r} is not a host name such as claude.ai or *.example.com")
+    return hosts
+
+
+def mcp_wanted(hosts):
+    """The client profile and the client policy that accept the documents of these hosts, and of no others."""
+    return ({"name": MCP, "description": "Outside MCP clients (Matura, MATURA_MCP_CLIENT_HOSTS)", "executors": [
+                {"executor": MCP_EXECUTOR, "configuration": {
+                    "cimd-allow-http-scheme": False, "cimd-allow-permitted-domains": hosts + LOOPBACK,
+                    "cimd-restrict-same-domain": False, "cimd-required-properties": ["client_name"],
+                    "only-allow-confidential-client": False,
+                    # Claude's document lists a grant that Keycloak gives no public client: it is left out
+                    "accept-public-client-with-confidential-client-only-grant": True}}]},
+            {"name": MCP, "description": "Outside MCP clients (Matura, MATURA_MCP_CLIENT_HOSTS)", "enabled": True,
+             "conditions": [{"condition": MCP_CONDITION, "configuration": {
+                 "client-id-uri-scheme": ["https"], "client-id-uri-allow-permitted-domains": hosts}}],
+             "profiles": [MCP]})
+
+
+def holds(have, want):
+    """Whether what Keycloak has says all of what is wanted; it may say more (defaults), lists in any order."""
+    if isinstance(want, dict):
+        return isinstance(have, dict) and all(holds(have.get(k), v) for k, v in want.items())
+    if isinstance(want, list) and want and isinstance(want[0], dict):
+        return isinstance(have, list) and len(have) == len(want) and all(map(holds, have, want))
+    if isinstance(want, list):
+        return isinstance(have, list) and sorted(map(str, have)) == sorted(map(str, want))
+    return have == want
+
+
+def mcp_state(kc):
+    """The realm's own client profiles and client policies, without Keycloak's global ones."""
+    return ((kc.call("GET", "/client-policies/profiles") or {}).get("profiles") or [],
+            (kc.call("GET", "/client-policies/policies") or {}).get("policies") or [])
+
+
+def mcp_missing(kc, hosts):
+    profiles, policies = mcp_state(kc)
+    mine = [x for x in profiles + policies if x.get("name") == MCP]
+    if not hosts:
+        return bool(mine)
+    return len(mine) != 2 or not all(holds(have, want) for have, want in zip(mine, mcp_wanted(hosts)))
+
+
+def set_mcp(kc, hosts):
+    """A profile exists before the policy that names it, and goes after it."""
+    profiles, policies = mcp_state(kc)
+    profiles, policies = ([x for x in found if x.get("name") != MCP] for found in (profiles, policies))
+    if hosts:
+        profile, policy = mcp_wanted(hosts)
+        kc.call("PUT", "/client-policies/profiles", {"profiles": profiles + [profile]})
+        kc.call("PUT", "/client-policies/policies", {"policies": policies + [policy]})
+    else:
+        kc.call("PUT", "/client-policies/policies", {"policies": policies})
+        kc.call("PUT", "/client-policies/profiles", {"profiles": profiles})
+
+
+def mcp_offered(kc, url):
+    """Whether this Keycloak can read client metadata documents (its server info, outside the realm's admin path)."""
+    req = urllib.request.Request(url.rstrip("/") + "/admin/serverinfo", headers={"Authorization": "Bearer " + kc.token})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        info = json.load(res)
+    return MCP_EXECUTOR in (info.get("providers", {}).get("client-policy-executor", {}).get("providers") or {})
+
+
 def operator_condition(kc, role):
     """The state of R2: 'current', 'stock' (with the stock execution and its config), 'half' (a run that stopped after
     it had removed the stock condition), 'other' or 'absent'."""
@@ -338,9 +443,14 @@ def main():
     p.add_argument("--role", default="matura-operator", help="the operator role (MATURA_OPERATOR_ROLE)")
     p.add_argument("--realm-file", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "realm",
                                                         "matura-realm.json"))
+    p.add_argument("--mcp-hosts", help="the hosts outside MCP clients may come from, separated by commas "
+                                       "(MATURA_MCP_CLIENT_HOSTS); empty: none; not given: left as it is")
     p.add_argument("--apply", action="store_true", help="make the changes (default: only say what is missing)")
+    p.add_argument("--languages", type=languages, default=[], metavar="en,ja",
+                   help="what the sign-in pages are offered in, the default first (MATURA_LANGUAGES; default: en)")
     args = p.parse_args()
 
+    hosts = None if args.mcp_hosts is None else mcp_hosts(args.mcp_hosts)
     flows, configs = realm_flows(args.realm_file)
     kc = Keycloak(args.url, args.realm, admin_token(args.url))
     if kc.call("GET", "", missing_ok=True) is None:
@@ -402,6 +512,14 @@ def main():
             plan.note(f'the client "{LOGIN}" is not as the realm file has it ({", ".join(different)}): left as it is. '
                       "Delete it and run this again, or `matura login` may not work")
 
+    speak = language_settings(kc.call("GET", ""), args.languages)
+    if speak:
+        plan.todo(f"the sign-in pages are offered in {', '.join(speak['supportedLocales'])}")
+    mcp = hosts is not None and mcp_missing(kc, hosts)
+    if mcp:
+        plan.todo("the realm accepts the client metadata documents of outside MCP clients from " +
+                  (", ".join(hosts) + " only" if hosts else "nowhere any more"))
+
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
         return 0
@@ -416,6 +534,8 @@ def main():
         lacking.append(f"the sign-in theme {THEME}")
     if listener and LISTENER not in listeners_offered(kc, args.url):
         lacking.append(f"the event listener {LISTENER}")
+    if mcp and hosts and not mcp_offered(kc, args.url):
+        lacking.append("client metadata documents (the feature cimd)")
     if lacking:
         sys.exit(f"this Keycloak does not offer {lacking}: run Matura's Keycloak image of this release first; "
                  "nothing was changed")
@@ -455,6 +575,13 @@ def main():
     if login:
         kc.call("POST", "/clients", login_wanted)
         print(f'done: the client "{LOGIN}"', flush=True)
+    if speak:
+        # read again just before writing
+        kc.call("PUT", "", {"realm": args.realm, **language_settings(kc.call("GET", ""), args.languages)})
+        print("done: the languages of the sign-in pages", flush=True)
+    if mcp:
+        set_mcp(kc, hosts)
+        print("done: the hosts of outside MCP clients", flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

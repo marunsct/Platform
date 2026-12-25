@@ -123,6 +123,20 @@ func TestPortalServed(t *testing.T) {
 			t.Errorf("config.json %s = %v, want %q", k, cfg[k], v)
 		}
 	}
+	if _, there := cfg["languages"]; there {
+		t.Errorf("config.json names languages %v where there is only English", cfg["languages"])
+	}
+	server.SetPortal(portal.Config{Languages: []string{"ja", "en"}})
+	two := httptest.NewServer(server.Handler())
+	defer two.Close()
+	res, err := http.Get(two.URL + "/portal/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); !strings.Contains(string(b), `"languages":["ja","en"]`) {
+		t.Errorf("config.json does not name the languages offered: %s", b)
+	}
 }
 
 // TestPortalCompression checks that the portal's files and its page are sent compressed to who accepts gzip, plain to

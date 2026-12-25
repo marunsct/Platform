@@ -28,6 +28,8 @@ type UserData struct {
 	Identities []UserIdentity `json:"identities"`
 	// APIKeys describes their API keys that were not revoked, without the keys (apikeys.go).
 	APIKeys []APIKey `json:"api_keys"`
+	// ClientConsents is what they allow outside programs now (outsideclients.go).
+	ClientConsents []OutsideConsent `json:"client_consents"`
 	// Approvals are what apps asked the person to approve for an agent in the last 90 days (approvals.go).
 	Approvals []Approval `json:"approvals"`
 }
@@ -112,6 +114,10 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			apiKeyListed+` ORDER BY k.created_at, k.id`, userID)); err != nil {
 			return err
 		}
+		if out.ClientConsents, err = collectOutsideConsents(tx.Query(ctx, `SELECT `+outsideConsentCols+outsideConsentFrom+`
+			WHERE c.user_id = $1`+outsideConsentLive+` ORDER BY c.granted_at, c.id`, userID)); err != nil {
+			return err
+		}
 		if out.Approvals, err = exportUserApprovals(ctx, tx, userID); err != nil {
 			return err
 		}
@@ -119,14 +125,14 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
 			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
 			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities),
-			"api_keys":  len(out.APIKeys),
+			"api_keys": len(out.APIKeys), "client_consents": len(out.ClientConsents),
 			"approvals": len(out.Approvals)})
 	})
 	if err == nil {
 		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
 	}
 	out.Assistant, out.Identities = nonNilSlice(out.Assistant), nonNilSlice(out.Identities)
-	out.APIKeys = nonNilSlice(out.APIKeys)
+	out.APIKeys, out.ClientConsents = nonNilSlice(out.APIKeys), nonNilSlice(out.ClientConsents)
 	out.Approvals = nonNilSlice(out.Approvals)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)

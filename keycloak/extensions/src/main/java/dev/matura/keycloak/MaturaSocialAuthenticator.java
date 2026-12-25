@@ -60,16 +60,15 @@ public class MaturaSocialAuthenticator implements Authenticator {
             LOG.warnf("Matura: could not ask maturad about a first sign-in through %s: %s",
                     ctx.getIdentityProviderId(), e.toString());
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
-                    .setError("Sign-in is unavailable right now. Try again in a minute.")
+                    .setError(Texts.SIGN_IN_UNAVAILABLE)
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));
             return;
         }
         if (answer.refused()) {
-            String message = answer.detail() == null || answer.detail().equals("null")
-                    ? "This account cannot sign in here." : answer.detail();
             LOG.infof("Matura: realm %s refused a first sign-in through %s: %s", realm.getName(),
                     ctx.getIdentityProviderId(), answer.refusal());
-            context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form().setError(message)
+            context.failure(AuthenticationFlowError.ACCESS_DENIED, context.form()
+                    .setError(Texts.reasonOr(answer.detail(), Texts.SOCIAL_REFUSED))
                     .createErrorPage(Response.Status.FORBIDDEN));
             return;
         }
