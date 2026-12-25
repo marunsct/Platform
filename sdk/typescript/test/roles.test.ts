@@ -59,7 +59,7 @@ describe("checkRuntimeRole", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_UR
         pools[kind] = new pg.Pool({ connectionString: at(name(kind)) });
       }
       pools["superuser"] = new pg.Pool({ connectionString: at() });
-      for (const p of Object.values(pools)) p.on("connect", (c) => c.on("error", () => {}));
+      for (const p of Object.values(pools)) p.on("error", () => {}).on("connect", (c) => c.on("error", () => {})); // the DROP below ends them
       await owner.query("CREATE TABLE matura_tenant (id uuid PRIMARY KEY)");
       await owner.query(`ALTER TABLE matura_tenant OWNER TO ${name("owner")}`);
       await owner.query(`GRANT ${name("owner")} TO ${name("member")}`);
