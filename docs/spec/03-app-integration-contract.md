@@ -42,7 +42,7 @@ Issued by Keycloak with the Matura mapper (TS5). JWT, ES256 or RS256, 5-minute l
 |---|---|---|
 | `typ` | string | `Bearer`: this is an access token (§2.1) |
 | `iss` | string | `https://<matura-host>/realms/matura` |
-| `aud` | string | the app's client id, e.g. `devflow` |
+| `aud` | string, or string[] | the app's client id, e.g. `devflow`. An array that contains it when the manifest sets `auth.delegation`: the agents that may exchange the token are named beside it ([agents guide §3](../guide/agents.md#3-acting-for-a-person-delegation-rfc-8693)). Check that your client id is in it |
 | `sub` | uuid | Matura user id (same as the Keycloak user id) |
 | `email`, `email_verified`, `name`, `locale` | | profile basics |
 | `tid` | uuid | tenant the token is for (absent only before the user has any tenant) |
@@ -598,6 +598,13 @@ role and tenant role in Go; requiring a second factor is the app's check of `mfa
 handler and `Sync` feed it) makes the verifier refuse revoked tokens before they expire (§2.2, §6). A
 `Matura.from_env()` that configures all of this from environment variables is **planned**.
 
+**API keys** ([guide](../guide/api-keys.md)). A bearer value that starts with `mk_` is not a token: the app asks
+`POST /v1/apps/{app}/api-keys:verify` (`{"key": …}`, the app's client id and secret), which answers `{"active": false}` or
+`{"active": true, "ttl": <seconds>, "principal": {…}}`. `principal` has the claims of §2 that say who and where (`sub`,
+`kind`, `tid`, `tenant`, `wid`, `email`, `name`), `perms` cut to what the holder may do now, empty `roles` and `troles`,
+and `api_key` (`id`, `name`, `expires_at`). An answer is kept for `ttl` at most, and nothing older is used when maturad is
+away. A key is never a second factor.
+
 ## 9. Adopting the contract in an existing app
 
 | App | Today | With the contract |
@@ -854,6 +861,7 @@ holds a cookie it cannot read. Numbers, names and codes here are normative (`mat
 | `sign_out` | | `everywhere` (default) or `app` (§13.6) |
 | `store`, `error_page` | | optional: a session store (§13.3); a function from error code to a response, whose status 200 becomes the code's |
 | `revocations`, `role_permissions` | | optional: handed to the SDK's verifier (§2.2, `perms_ref`) |
+| `api_keys` | `MATURA_APP_SECRET`, with `MATURA_APP` (else the client id) and `MATURA_URL` | optional: verifies API keys (§8) on routes with `bearer` |
 
 The kit refuses to start without `issuer`, `client_id`, `app_url` or `session_secret`, with a secret that is shorter or not
 base64, with an `app_url` that is more than an origin, and when `issuer` or `app_url` is `http://` on a host other than
@@ -935,6 +943,8 @@ Without a store nothing can end a copied cookie before its access token does, at
 
 1. With `bearer`, and an `Authorization: Bearer` header: the SDK's verifier decides (401 `invalid_token`), the cookie is not
    looked at, no redirect is given and the cross-site rule does not apply. A token without `tid`: 403 `no_organisation`.
+   With `api_keys`, a value that starts with `mk_` is verified as an API key instead (maturad away: 503); the handler does
+   not get the key itself.
 2. The cross-site rule.
 3. The session. None: a navigation goes to `/sign-in?return_to=<path and query>`; else 401 `signed_out`.
 4. A refresh when it is due (below); then the SDK's verifier reads the access token, on every request, which also applies
@@ -943,6 +953,7 @@ Without a store nothing can end a copied cookie before its access token does, at
    `permissions_not_expanded`, here and for `allowed`.
 6. `step_up` and the token has no second factor (the SDKs' `mfa`): a navigation goes to
    `/sign-in?step_up=1&organisation=<tid>&return_to=…`; else 401 `step_up_required`.
+   An API key: 403 `key_not_allowed`.
 
 The handler gets the principal, the access token and its expiry. `/me` and `/organisations` do steps 3 and 4.
 

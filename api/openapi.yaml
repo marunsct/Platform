@@ -643,6 +643,117 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/me/api-keys:
+    get:
+      operationId: listMyAPIKeys
+      x-stability: preview
+      summary: My API keys
+      description: |
+        People only. The caller's keys in every organisation, newest first, without the keys themselves: those that work
+        and those that expired in the last 30 days.
+      tags: [me]
+      responses:
+        '200':
+          description: Keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/APIKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createMyAPIKey
+      x-stability: preview
+      summary: Make an API key
+      description: |
+        People only. A key lets a script use one app of one organisation as the caller, with only these permissions, and
+        at each use with no more than the caller may do then. The caller must hold each permission now (422
+        `api-key-wider`). The key (`mk_…`) is shown once; only its SHA-256 is kept. At most 20 live keys a person and 500
+        an organisation (409 `api-key-limit`). 403 `api-keys-off` where the organisation allows none; 401
+        `insufficient-user-authentication` where it requires a second factor and this sign-in had none. Audited
+        (`api_key.created`).
+      tags: [me]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenant_id, app, name, permissions]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                app:
+                  type: string
+                  description: The app's slug.
+                name:
+                  type: string
+                  maxLength: 100
+                permissions:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  description: From the app's catalogue; never `*`.
+                  items:
+                    type: string
+                expires_in_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 365
+                  description: Default 90, or the organisation's maximum when that is less.
+      responses:
+        '201':
+          description: The key, shown this once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewAPIKey'
+        '401':
+          $ref: '#/components/responses/SignInAgain'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/me/api-keys/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: revokeMyAPIKey
+      x-stability: preview
+      summary: Revoke my API key
+      description: People only. An app may accept it for up to 60 seconds more. Audited (`api_key.revoked`).
+      tags: [me]
+      responses:
+        '204':
+          description: Revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/me/tenants:
     get:
       operationId: listMyTenants
@@ -968,6 +1079,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Entitlements'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/OperatorForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/usage:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getUsageHistory
+      x-stability: preview
+      x-matura-operator-scope: tenants:read
+      summary: Get what the tenant used, month by month
+      description: |
+        Members and operators. Calendar months in UTC, newest first, this month included; only months and meters with a
+        counter. Usage counted per day is added up, and left out for a month that began before the days
+        `MATURA_USAGE_RETENTION` keeps.
+      tags: [entitlements]
+      parameters:
+        - name: months
+          in: query
+          description: How many months, this one included.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 24
+            default: 12
+      responses:
+        '200':
+          description: The usage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageHistory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2887,6 +3037,191 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/api-keys:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listAPIKeys
+      x-stability: preview
+      summary: The organisation's API keys
+      description: Owners and admins. People's and service accounts' keys, newest first, as `GET /v1/me/api-keys`.
+      tags: [security]
+      parameters:
+        - name: holder
+          in: query
+          description: Only the keys of this person or service account.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: A page of keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/APIKey'
+                  next_cursor:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/api-keys/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: revokeAPIKey
+      x-stability: preview
+      summary: Revoke anyone's API key
+      description: Owners and admins. As `DELETE /v1/me/api-keys/{id}`.
+      tags: [security]
+      responses:
+        '204':
+          description: Revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/api-key-options:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getAPIKeyOptions
+      x-stability: preview
+      summary: What a new API key could carry
+      description: |
+        For the caller, a person; with `holder`, for a service account (owners and admins). The apps in which the holder
+        has a permission now, with those permissions, and what the organisation allows.
+      tags: [security]
+      parameters:
+        - name: holder
+          in: query
+          description: A service account.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed, max_days, apps]
+                properties:
+                  allowed:
+                    type: boolean
+                  max_days:
+                    type: integer
+                  apps:
+                    type: array
+                    items:
+                      type: object
+                      required: [app, name, permissions]
+                      properties:
+                        app:
+                          type: string
+                        name:
+                          type: string
+                        permissions:
+                          type: array
+                          items:
+                            type: object
+                            required: [name]
+                            properties:
+                              name:
+                                type: string
+                              description:
+                                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/agents/{id}/api-keys:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: createAgentAPIKey
+      x-stability: preview
+      summary: Make an API key for a service account
+      description: |
+        Owners and admins. As `POST /v1/me/api-keys`, with the service account as holder. An agent of kind `agent` gets
+        none (404).
+      tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [app, name, permissions]
+              properties:
+                app:
+                  type: string
+                  description: The app's slug.
+                name:
+                  type: string
+                  maxLength: 100
+                permissions:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  description: From the app's catalogue; never `*`.
+                  items:
+                    type: string
+                expires_in_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 365
+                  description: Default 90, or the organisation's maximum when that is less.
+      responses:
+        '201':
+          description: The key, shown this once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewAPIKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/security-policy:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -2928,7 +3263,8 @@ paths:
         change the rest). Turning `require_mfa` off is the owners' (and operators') decision too: an admin's request
         that turns it from true to false is 403; admins may turn it on. `require_mfa`,
         `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
-        app token (`mfa_required`).
+        app token (`mfa_required`). `api_keys` and `api_key_max_days` stay as they are when left out; allowing keys
+        again after `off` is the owners' decision.
       tags: [security]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -2955,6 +3291,15 @@ paths:
                   type: array
                   items:
                     type: string
+                api_keys:
+                  type: string
+                  enum: ['on', 'off']
+                  description: Whether API keys work in the organisation.
+                api_key_max_days:
+                  type: [integer, 'null']
+                  minimum: 1
+                  maximum: 365
+                  description: The longest a new API key may live; null is 365.
                 ip_allowlist:
                   type: array
                   description: Addresses or CIDR ranges.
@@ -8443,6 +8788,62 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/api-keys:verify:
+    parameters:
+      - $ref: '#/components/parameters/app'
+    post:
+      operationId: verifyAPIKey
+      x-stability: preview
+      summary: Whom an API key acts as
+      description: |
+        For a request that carries an API key (contract §8). `active` is true while the key works at this app: not revoked
+        or expired, its holder active in an active organisation that has the app enabled and allows keys. `principal` has
+        the claims of an access token that say who and where, and in `perms` what the key may do now. Why a key is not
+        active is not said. Keep an answer for `ttl` seconds at most. Wrong keys answer 429 when an app sends many; a
+        working one never does for that reason. An answer is never replayed for an `Idempotency-Key`. The first use is
+        audited (`api_key.used_first`).
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties:
+                key:
+                  type: string
+      responses:
+        '200':
+          description: The answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active]
+                properties:
+                  active:
+                    type: boolean
+                  ttl:
+                    type: integer
+                    minimum: 1
+                    maximum: 60
+                    description: Seconds; only with `active`.
+                  principal:
+                    $ref: '#/components/schemas/APIKeyPrincipal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/apps/{app}/tenants/{tid}/oversight:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8513,6 +8914,75 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/apps/{app}/tenants/{tid}/audit:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: recordAppEvents
+      x-stability: preview
+      summary: Write the app's own actions into the organisation's audit log
+      description: |
+        Technical specification §13.5. All events are recorded or none. Each becomes `app.event.<app>.<name>`; its
+        actor is the agent it names (on behalf of the person in `for`), else that person, else the app. Send an
+        `Idempotency-Key`: a repeat with the same key and body records nothing more for 24 hours. At most 12 requests a
+        minute for each app and organisation, 24 at once (429). 409 `tenant-suspended` while the organisation is
+        suspended or being deleted. Name people with `for`, never in `id`, `summary` or `data`: an erased person is
+        hidden only where a value is their name or address.
+      tags: [app-backend]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/AppEvent'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: Recorded, all of them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recorded]
+                properties:
+                  recorded:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: |
+            An event is wrong and nothing was recorded. `detail` names the field (`events[2].name …`) and `event` is the
+            event's place in the list, from 0.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - type: object
+                    properties:
+                      event:
+                        type: integer
         default:
           $ref: '#/components/responses/Problem'
   /v1/apps/{app}/snapshot:
@@ -14704,6 +15174,9 @@ components:
         - action-expired
         - action-tampered
         - action-waiting
+        - api-key-limit
+        - api-key-wider
+        - api-keys-off
         - assistant-budget
         - assistant-busy
         - assistant-off
@@ -15091,6 +15564,48 @@ components:
           format: int64
         hard:
           type: boolean
+    MeterUse:
+      type: object
+      required: [meter, app, name, used]
+      properties:
+        meter:
+          type: string
+          description: "`<app>.<name>`."
+        app:
+          type: string
+          description: The app's slug.
+        name:
+          type: string
+        used:
+          type: integer
+          format: int64
+    UsageHistory:
+      type: object
+      required: [months, totals, apps]
+      properties:
+        months:
+          type: array
+          items:
+            type: object
+            required: [start, meters]
+            properties:
+              start:
+                type: string
+                format: date-time
+              meters:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MeterUse'
+        totals:
+          type: array
+          description: Meters counted without a period.
+          items:
+            $ref: '#/components/schemas/MeterUse'
+        apps:
+          type: object
+          description: The names of these apps, by slug.
+          additionalProperties:
+            type: string
     Entitlements:
       type: object
       required: [tenant_id, plan, limits, plan_limits, overrides, usage]
@@ -15493,8 +16008,8 @@ components:
                   also `tables_added` and `tables_removed`. `integration` on a change of `integration.profile`: it
                   changes what people are told about how the app is protected. `webhook` on a change of
                   `events.webhook_url`: applying makes or changes the app's webhook endpoint (see `webhook`).
-                  `claims` on a change of `auth.claims`: the app's tokens carry roles or permissions under another
-                  name. `logout` on a change of `auth.backchannel_logout_uri`: the client's back-channel logout
+                  `claims` on a change of `auth.claims` or `auth.delegation`: the app's tokens carry roles or
+                  permissions under another name, or name agents in `aud`. `logout` on a change of `auth.backchannel_logout_uri`: the client's back-channel logout
                   address changes.
         roles:
           type: array
@@ -15641,6 +16156,13 @@ components:
                 name, password or fragment; maturad also refuses (422) an address that is not public unless the
                 operator allows it (`MATURA_OUTBOUND_ALLOW`), because Keycloak makes the call. Left out, the next apply
                 clears it on the client.
+            delegation:
+              type: string
+              enum: [organisation_agents]
+              description: |
+                `organisation_agents`: AI agents of a person's organisation that hold a role in this app may exchange
+                the person's token for one in their name. The token's `aud` is then an array with those agents' client
+                ids (the 20 oldest) beside the app's. Left out: no agent is named.
         permissions:
           type: array
           description: The permission catalogue; derived from roles when empty.
@@ -18398,6 +18920,17 @@ components:
         aud:
           type: string
           description: Agent tokens only; the client id of the app the token is for, added to the token's audience.
+        aud_also:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+          description: >-
+            A person's token for an app whose manifest sets `auth.delegation`: the client ids of the agents that may
+            exchange it, added to the token's audience.
+        aud_left_out:
+          type: boolean
+          description: More than 20 agents hold a role in the app; `aud_also` names the oldest.
         x:
           type: object
           additionalProperties: true
@@ -18622,8 +19155,8 @@ components:
             $ref: '#/components/schemas/AuditSink'
     SecurityPolicy:
       type: object
-      required: [tenant_id, require_mfa, session_max_age, idle_timeout, allowed_email_domains, ip_allowlist, version,
-        updated_at]
+      required: [tenant_id, require_mfa, session_max_age, idle_timeout, allowed_email_domains, ip_allowlist, api_keys,
+        api_key_max_days, version, updated_at]
       properties:
         tenant_id:
           type: string
@@ -18645,12 +19178,126 @@ components:
           description: CIDR ranges.
           items:
             type: string
+        api_keys:
+          type: string
+          enum: ['on', 'off']
+        api_key_max_days:
+          type: [integer, 'null']
         version:
           type: integer
           format: int64
         updated_at:
           type: [string, 'null']
           format: date-time
+    APIKey:
+      type: object
+      required: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix,
+        permissions, created_by, created_at, expires_at, last_used_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        tenant_name:
+          type: string
+        holder_id:
+          type: string
+          format: uuid
+        holder_kind:
+          type: string
+          enum: [human, service]
+        holder_name:
+          type: [string, 'null']
+        holder_email:
+          type: [string, 'null']
+        app:
+          type: string
+        app_name:
+          type: string
+        name:
+          type: string
+        prefix:
+          type: string
+          description: The key's first characters, to tell keys apart.
+        permissions:
+          type: array
+          items:
+            type: string
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+          description: Written at most once a minute.
+    NewAPIKey:
+      allOf:
+        - $ref: '#/components/schemas/APIKey'
+        - type: object
+          required: [key]
+          properties:
+            key:
+              x-matura-secret: true
+              type: string
+    APIKeyPrincipal:
+      type: object
+      required: [sub, kind, tid, tenant, troles, roles, perms, api_key]
+      properties:
+        sub:
+          type: string
+          format: uuid
+          description: The key's holder.
+        kind:
+          type: string
+          enum: [human, service]
+        email:
+          type: string
+        email_verified:
+          type: boolean
+        name:
+          type: string
+        tid:
+          type: string
+          format: uuid
+        tenant:
+          type: string
+        wid:
+          type: string
+          format: uuid
+        troles:
+          type: array
+          maxItems: 0
+          items:
+            type: string
+        roles:
+          type: array
+          maxItems: 0
+          items:
+            type: string
+        perms:
+          type: array
+          items:
+            type: string
+        api_key:
+          type: object
+          required: [id, name, expires_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+            expires_at:
+              type: string
+              format: date-time
     OperatorScope:
       description: |
         A scope of the list, or `app-conformance:<app slug>`: recording runs of the conformance kit for that app only
@@ -19317,6 +19964,11 @@ components:
           description: The Google and GitHub accounts linked to the user's, as Matura last saw them.
           items:
             $ref: '#/components/schemas/UserIdentity'
+        api_keys:
+          type: array
+          description: The user's API keys, without the keys.
+          items:
+            $ref: '#/components/schemas/APIKey'
     Retention:
       type: object
       required: [tenant_id, retention_days, legal_hold, legal_hold_reason, anchor_seq, version, updated_at]
@@ -19765,6 +20417,46 @@ components:
         outcome:
           type: [string, 'null']
           enum: [kept, revoked, already_gone, owner_kept, last_owner_kept, collection_kept, null]
+    AppEvent:
+      type: object
+      description: One action of an app, as the app reports it.
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The app's own id for what happened.
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_]{0,39}){0,3}$'
+          examples: [workflow.exported]
+        summary:
+          type: string
+          maxLength: 200
+          description: What happened, in a sentence on one line.
+        for:
+          type: string
+          format: uuid
+          description: The person who did it or, with `agent`, for whom. Someone who was not a member at `time` is not the actor, and is kept as `unconfirmed_for`; the answer does not say so.
+        agent:
+          type: string
+          format: uuid
+          description: The agent or service account of the organisation that did it.
+        outcome:
+          type: string
+          enum: [ok, refused]
+          default: ok
+          description: "`refused`: the app refused what was asked."
+        time:
+          type: string
+          format: date-time
+          description: When it happened, within the last 30 days; now without it.
+        data:
+          type: object
+          additionalProperties: true
+          description: Anything else, at most 4,096 bytes; kept under `details`.
     OversightRecorded:
       type: object
       required: [id, recorded]

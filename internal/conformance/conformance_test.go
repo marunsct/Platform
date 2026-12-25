@@ -39,6 +39,8 @@ type leaks struct {
 	listIgnoresTenant bool
 	noPermissionCheck bool
 	anyAudience       bool
+	audienceAsText    bool // takes aud only when it is one string
+	anyAudienceList   bool // looks at aud only when it is one string
 	anyTokenType      bool
 	anyIssuer         bool
 	acceptBadWebhooks bool
@@ -217,8 +219,13 @@ func (a *notesApp) auth(w http.ResponseWriter, r *http.Request, perm string) (*a
 	if !a.leak.anyAudience {
 		opts = append(opts, jwt.WithAudience(a.audience))
 	}
-	var c appClaims
-	if err := a.verifyToken(raw, &c, opts); err != nil || (!a.leak.tenantOptional && c.TenantID == "") ||
+	var c, said appClaims
+	if a.leak.anyAudienceList {
+		if _, _, err := jwt.NewParser().ParseUnverified(raw, &said); err == nil && len(said.Audience) > 1 {
+			opts = opts[:len(opts)-1]
+		}
+	}
+	if err := a.verifyToken(raw, &c, opts); err != nil || (a.leak.audienceAsText && len(c.Audience) != 1) || (!a.leak.tenantOptional && c.TenantID == "") ||
 		(!a.leak.anyTokenType && c.Typ != "Bearer") { // an access token, not an ID token (contract §2.1)
 		w.WriteHeader(http.StatusUnauthorized)
 		return nil, false
@@ -565,8 +572,8 @@ func TestHonestAppPasses(t *testing.T) {
 		rep.WriteText(&sb)
 		t.Fatalf("honest app should pass every check:\n%s", sb.String())
 	}
-	if rep.Passed != 51 {
-		t.Errorf("passed = %d, want 51", rep.Passed)
+	if rep.Passed != 53 {
+		t.Errorf("passed = %d, want 53", rep.Passed)
 	}
 	// 2 tenants × 5 seed events + valid event + the removed member's 3, their removal and the late older event; the person in both tenants (user,
 	// 2 memberships, 2 grants) and their removal from B; a suspended tenant's 5 and its suspension; the revoked person's 3
@@ -590,7 +597,9 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 			"probe/notes/swapped-tenant-list", "probe/notes/body-organisation", "probe/notes/member-of-both"}},
 		{"no permission check", leaks{noPermissionCheck: true},
 			[]string{"perm/notes/create", "perm/notes/list", "perm/notes/read"}},
-		{"any audience", leaks{anyAudience: true}, []string{"auth/notes/wrong-audience"}},
+		{"any audience", leaks{anyAudience: true}, []string{"auth/notes/wrong-audience", "auth/notes/wrong-audience-list"}},
+		{"aud compared as text", leaks{audienceAsText: true}, []string{"auth/notes/audience-list"}},
+		{"any list of audiences", leaks{anyAudienceList: true}, []string{"auth/notes/wrong-audience-list"}},
 		{"any token type", leaks{anyTokenType: true}, []string{"auth/notes/id-token"}},
 		{"any issuer", leaks{anyIssuer: true}, []string{"auth/notes/other-issuer"}},
 		{"accepts bad webhooks", leaks{acceptBadWebhooks: true},
@@ -703,7 +712,7 @@ func TestReportJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.OK || back.Failed != 3 || len(back.Checks) != 51 {
+	if back.OK || back.Failed != 3 || len(back.Checks) != 53 {
 		t.Fatalf("report JSON: %s", b)
 	}
 	for _, c := range back.Checks {

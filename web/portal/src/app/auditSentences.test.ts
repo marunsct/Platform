@@ -60,12 +60,33 @@ describe("a sentence for an audit event", () => {
     expect(say("binding.data_held", { target: `${target}/apps/notes/bindings/main` }, { ...names, tenants: { [ORG]: "Acme" } })).toContain("this organisation's data in Notes");
   });
 
-  it("shows an app's own event with what the app says of it", () => {
-    const app = { kind: "app", id: null, email: "" };
-    expect(say("app.notes.page_published", { actor: app, data: { summary: "Published the page Plans." } })).toBe("Notes: Published the page Plans.");
-    expect(say("app.notes.page_published", { actor: app, data: { for: BEN } })).toBe("Notes: page published for Ben Okoro.");
-    expect(say("app.notes.page_published", { actor: app, data: { summary: "x".repeat(201) } })).toBe("Notes: page published.");
-    expect(say("app.other.page_published", { actor: app, data: { summary: { a: 1 } } })).toBe("other: page published.");
+  it("shows an app's own event with what the app says of it, always as the app's word", () => {
+    const app = { kind: "app", id: "x", email: "" };
+    const bot = { kind: "agent", id: BOT, email: "" };
+    const summary = "Exported workflow 12 as PDF.";
+    for (const [want, actor, data] of [
+      ["Notes: Exported workflow 12 as PDF.", app, { summary }],
+      ["Notes: Report bot (agent) for Ana Ito: Exported workflow 12 as PDF.", { ...bot, on_behalf_of: ANA }, { summary, for: ANA, agent: BOT }],
+      ["Notes: Report bot (agent): workflow exported.", bot, { agent: BOT }],
+      ["Notes: Ana Ito: Exported workflow 12 as PDF (refused).", ana, { summary, for: ANA, outcome: "refused" }],
+      ["Notes: workflow exported (refused).", app, { outcome: "refused" }],
+      ["Notes: workflow exported.", app, { summary: "x".repeat(201) }],
+      ["Notes: workflow exported.", app, { summary: { a: 1 }, outcome: "ok" }],
+      [`Notes: ${"\u{1f600}".repeat(200)}.`, app, { summary: "\u{1f600}".repeat(200) }],
+    ] as const) {
+      expect(say("app.event.notes.workflow.exported", { actor, data })).toBe(want);
+    }
+    expect(say("app.event.other.page_published", { actor: app })).toBe("other: page published.");
+    expect(say("app.event.notes.page_published", { actor: app, data: { unconfirmed_for: BEN, outcome: "refused" } })).toBe("Notes: page published (refused, person not confirmed).");
+  });
+
+  it("does not take an app's event for one of Matura's own, whatever the app is called", () => {
+    const called = { ...names, apps: { role: "role" } };
+    const data = { app: "notes", name: "admin", summary: "made the role admin of Notes" };
+    expect(say("app.role.created", { data })).toBe("Ana Ito made the role admin of Notes.");
+    expect(say("app.event.role.created", { data }, called)).toBe("role: Ana Ito: made the role admin of Notes.");
+    // and nothing else is taken for an app's
+    expect(say("app.notes.shiny", { actor: { kind: "app", id: "x", email: "notes" }, data })).toBe("notes: app notes shiny.");
   });
 
   it("takes line breaks and marks that turn text around out of names and data", () => {

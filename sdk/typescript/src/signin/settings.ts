@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** The kit's settings, checked before anything is served (contract §13.1). */
 
+import { apiKeys, type ApiKeys } from "../api-keys.js";
 import { unb64url, type Bytes } from "../bytes.js";
 import type { Revocations } from "../revocations.js";
 import type { RolePermissions } from "../tokens.js";
@@ -56,6 +57,11 @@ export interface SignInOptions {
   revocations?: Revocations;
   /** For the verifier: the permissions of a token with over 40 of them. */
   rolePermissions?: RolePermissions;
+  /**
+   * Makes routes with `bearer` take API keys too: `apiKeys(client, app)`. From the environment when `MATURA_URL` and
+   * `MATURA_APP_SECRET` (the app's own secret) are set; `MATURA_APP` is the app's slug when that is not its client id.
+   */
+  apiKeys?: ApiKeys;
   /** Next.js: `{ headers, redirect, NextResponse }`. */
   next?: NextFunctions;
   /** Gets why something did not work, never a token, code or cookie; default `console.warn`. */
@@ -89,7 +95,12 @@ const ENVIRONMENT = {
 export function optionsFromEnv(env: Record<string, string | undefined>): SignInOptions {
   const out: Record<string, string> = {};
   for (const [option, names] of Object.entries(ENVIRONMENT)) out[option] = names.map((n) => env[n]).find(Boolean) ?? "";
-  return out as unknown as SignInOptions;
+  const made = out as unknown as SignInOptions;
+  const secret = env["MATURA_APP_SECRET"];
+  if (made.maturaUrl && made.clientId && secret) {
+    made.apiKeys = apiKeys({ baseUrl: made.maturaUrl, clientId: made.clientId, clientSecret: secret }, env["MATURA_APP"] || made.clientId);
+  }
+  return made;
 }
 
 function bad(option: string, why: string): never {

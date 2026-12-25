@@ -272,7 +272,7 @@ operator roles for people later.
 | Area | Endpoints |
 |---|---|
 | Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
-| Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
+| Entitlements | `GET /v1/tenants/{tid}/entitlements`, `…/usage` (§22.2); operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `GET/PATCH …/{wid}` (archive by status) |
 | Members | `GET/POST /v1/tenants/{tid}/members`, `GET/PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
@@ -289,7 +289,7 @@ operator roles for people later.
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
-| Audit | `GET /v1/tenants/{tid}/audit`, `GET …/audit/export` (NDJSON), `GET …/audit:verify`, `GET/POST …/audit/sinks`, `PATCH/DELETE …/audit/sinks/{id}`; operators: `GET /admin/v1/audit`, `GET /admin/v1/audit:verify` (§13) |
+| Audit | `GET /v1/tenants/{tid}/audit`, `GET …/audit/export` (NDJSON), `GET …/audit:verify`, `GET/POST …/audit/sinks`, `PATCH/DELETE …/audit/sinks/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/audit` (§13.5); operators: `GET /admin/v1/audit`, `GET /admin/v1/audit:verify` (§13) |
 | Security policy | `GET/PUT /v1/tenants/{tid}/security-policy` (§13.4) |
 | Sessions and MFA | `GET /v1/me/sessions`, `DELETE /v1/me/sessions[?keep_current=true]`, `DELETE /v1/me/sessions/{id}`, `GET /v1/me/mfa`; owners and admins: `GET /v1/tenants/{tid}/members/{uid}/sessions`, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa` (§16) |
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
@@ -299,6 +299,7 @@ operator roles for people later.
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
 | Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight` (§20) |
+| API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
 | Keys | `GET /v1/tenants/{tid}/keys`, `POST …/keys:rotate`, `PUT/DELETE …/keys/provider`; operators: `GET /admin/v1/keys`, `POST /admin/v1/keys:rewrap` (§9) |
@@ -509,7 +510,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
   they offer revoking tokens only, since their organisation manages them (§20).
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
+  entitlements, usage, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
   owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
   name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
   Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
@@ -583,7 +584,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `tenant-suspended` on every tenant route, and members of a tenant pending deletion 403 `tenant-pending-deletion`
   except `GET /v1/tenants/{tid}`, `DELETE` and `:restore`. A `deleting` or `deleted` tenant is 404 to members.
 - **Operators inside tenants.** Operators keep operator scope on the tenant record (`GET/PATCH/DELETE
-  /v1/tenants/{tid}`, `:restore`), its placements, its entitlements and its security policy (to lift an IP
+  /v1/tenants/{tid}`, `:restore`), its placements, its entitlements, its usage and its security policy (to lift an IP
   allow-list that locked the tenant out). Every other tenant route (members,
   workspaces, apps, grants, invitations, support access) needs active support access (403
   `support-access-required`), runs in the tenant's own scope (not operator scope) and is read-only (403
@@ -2551,6 +2552,26 @@ tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Ch
 Keycloak enforces `require_mfa` at sign-in through the extension (§16.2); that rule, at every token issue, and the
 session limits are enforced through the token mapper (§6).
 
+### 13.5 Events of apps
+
+An app writes its own actions into the chain of an organisation that has it enabled: `POST
+/v1/apps/{app}/tenants/{tid}/audit {events: [{id, name, summary?, for?, agent?, outcome?, time?, data?}]}`, 1 to 50, all
+in one transaction or none. A refusal because of one event is 422 with its index as `event`. No table holds event ids:
+`Idempotency-Key` makes a repeated request one, for 24 hours.
+
+- **Action** `app.event.<slug>.<name>`. maturad starts no action of its own with `app.event.`
+  (`TestAuditActionsHaveSentences`), so no slug and no name makes an app's event look like one of Matura's. **Target**
+  `tenants/<tid>/apps/<slug>/events/<id>`, the id escaped.
+- **Actor**, on the app's word: the agent or service account in `agent`, on behalf of the person in `for`; else that
+  person; else the app. The agent is one of the organisation's that is not deleted (else 422). The person was a human member
+  with an active account at the event's `time`: a member now, or one whose membership and account ended after it, by
+  `joined_at` and `updated_at` of the rows that stay. Anyone else, member or not, is recorded as `unconfirmed_for` in place
+  of `for` and is not the actor; the answer is the same, so that it does not tell an app whom the organisation knows. Request id, address and user agent are those of the app's request.
+- **Data** `{app, id, summary, for or unconfirmed_for, agent, outcome, occurred_at, details}`; `details` is the app's `data`, an object of at
+  most 4,096 bytes. Its numbers are written as PostgreSQL gives them back (`1e6` as `1000000`), so that the chain verifies.
+- **Limits.** 12 requests a minute for each app and organisation, 24 at once, on each replica, beside the app's own limit.
+  409 `tenant-suspended` for an organisation that is suspended, waiting for deletion or being deleted.
+
 ## 14. Privacy: export, erasure, retention (TS17)
 
 Per-tenant keys, field encryption, customer-managed keys and crypto-shredding are in §9.2: deleting a tenant
@@ -3385,8 +3406,12 @@ The mapper sends maturad the client id and, on an agent's client, the audience t
 
 Refusals: `agent_inactive`, `agent_expired`, `unknown_audience`, `audience_required`, `not_delegable` (an agent
 acting for another agent), plus the tenant refusals of §6. Standard token exchange needs the requesting agent to be
-in the subject token's audience: either the person's token was issued to the agent's client itself, or the app's
-client adds the agent as an audience (an `oidc-audience-mapper`). An agent with consent `required` also needs the
+in the subject token's audience: the person's token was issued to the agent's client itself, the app's client adds
+the agent as an audience (an `oidc-audience-mapper`), or the app's manifest sets `auth.delegation` to
+`organisation_agents`. Then `token-context` answers a person's token with `aud_also`: the client ids of the
+organisation's agents (kind `agent`, active, not expired, an active member) with a role in the app, the 20 oldest;
+`aud_left_out` says that there are more, which maturad logs once an hour. The mapper adds only names of the form
+`agent-` and 12 hexadecimal digits. Agents' own tokens and delegated tokens name no further agent. An agent with consent `required` also needs the
 person's consent (§20.5).
 
 ### 20.3 maturad's own API and audit
@@ -3546,6 +3571,9 @@ limited or used meter's current period under `usage.meters`.
   `usage_event_occurred`, migration 0062). With a billing provider configured only events at or before its export
   cursor go; events in a dead letter stay. `day` counters older than the retention go as well; `month` and `total`
   counters stay. After the retention an event id is forgotten, so a reused id is new usage.
+- **History** — `GET /v1/tenants/{tid}/usage?months=` (1 to 24, default 12; members and operators) answers the counters
+  by calendar month in UTC, `day` counters added up, `total` counters under `totals`. `day` counters of a month that
+  began longer ago than the retention are left out, since some of its days may be gone.
 - **SDK** — `GET /v1/apps/{app}/tenants/{tid}/entitlements` gives the tenant's features and the app's meters
   (`ETag`: the tenant's version). The Go SDK's `EntitlementCache` keeps it for 30 s and serves a stale copy when
   maturad is down. `ConsumeQuota` and `RecordUsage` wrap the calls.

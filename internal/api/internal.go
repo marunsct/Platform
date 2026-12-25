@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -130,8 +131,21 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stats.TokenContext("issued")
+	s.warnDelegatesLeftOut(r.Context(), in.ClientID, out)
 	s.seen.Delete(in.UserID)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// warnDelegatesLeftOut says in the log, once an hour for each organisation and app, that a person's token could not
+// name every agent that holds a role in the app (auth.delegation).
+func (s *Server) warnDelegatesLeftOut(ctx context.Context, clientID string, out store.TokenContext) {
+	if !out.AudLeftOut || out.TenantID == nil {
+		return
+	}
+	if ok, _ := s.delegatesLeftOut.Take(out.TenantID.String() + " " + clientID); ok {
+		s.log.WarnContext(ctx, "more than 20 agents of an organisation hold a role in an app: the newest cannot exchange "+
+			"people's tokens for it", "client", clientID, "tenant", out.TenantID)
+	}
 }
 
 // tenantChoices answers the extension's organisation chooser: which organisations the user may choose between when

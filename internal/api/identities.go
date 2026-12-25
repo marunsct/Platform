@@ -275,6 +275,14 @@ func insufficientAuthentication(w http.ResponseWriter, challenge string, secondF
 	problemWith(w, http.StatusUnauthorized, "insufficient-user-authentication", detail, ext)
 }
 
+// needSecondFactor answers 401 as RFC 9470 says, for what takes a sign-in with a second factor, however old.
+func needSecondFactor(w http.ResponseWriter, challenge, detail string) {
+	level := strconv.Itoa(secondFactorLevel)
+	w.Header().Set("WWW-Authenticate", challenge+`, error="insufficient_user_authentication", error_description="`+
+		`a second factor is required", acr_values="`+level+`"`)
+	problemWith(w, http.StatusUnauthorized, "insufficient-user-authentication", detail, map[string]any{"acr_values": level})
+}
+
 // identityMail is the message a person gets when Google or GitHub was connected to their account or disconnected
 // from it, wherever that was done.
 func (s *Server) identityMail(c store.IdentityChange) store.Email {

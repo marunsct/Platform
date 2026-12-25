@@ -113,7 +113,9 @@ app.get("/api/notes", signIn.requireUser({ bearer: true }), list);  // also Auth
 
 Without a session a page goes to sign-in and comes back; any other request gets 401 with
 `{"error": "signed_out", "sign_in_url": …}`. A missing permission is 403. A request that changes something must come from
-the app's own pages (`Origin`), or it is refused. Both functions also fit Connect and `node:http`: they take
+the app's own pages (`Origin`), or it is refused. With `MATURA_URL` and `MATURA_APP_SECRET` set, a route with `bearer` takes
+[API keys](../../docs/guide/api-keys.md) too; `principal.apiKey` then says which. Without the kit: `apiKeys(client, app).verify(value)`.
+Both functions also fit Connect and `node:http`: they take
 `(req, res, next)`.
 
 ### Next.js (App Router)
@@ -276,6 +278,22 @@ tenant's entitlements for 30 s (`ttlMs`). Older ones are returned at once and re
 tenant it does not hold waits for maturad; while maturad cannot be reached `get` returns the older entry
 (`lastError` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`maxTenants`). Call
 `forget(tenantId)` on `matura.tenant.updated`.
+
+## The app's own actions in the audit log
+
+```ts
+import { auditQueue } from "@matura/sdk";
+
+const audit = auditQueue(api, "notes");                              // one per process
+audit.add(tenantId, { name: "note.exported", summary: "Exported 3 notes", for: principal.userId });
+await audit.close();                                                 // when the app stops
+```
+
+The queue sends batches beside your requests and tries again while maturad is away; `dropped` counts what was refused or
+had no room. For an agent's action give `agent: principal.actor?.sub` too, or `agent: principal.userId`
+alone when `principal.kind` is not `human`. `await api.recordAudit("notes", tenantId,
+events)` writes at once. Name people with `for`, never in the summary or data. More:
+[agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
 
 ## Encrypted fields (crypto-shredding)
 

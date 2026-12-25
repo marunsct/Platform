@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -32,7 +33,8 @@ import (
 // Keycloak's MATURA_URL must point at MATURA_TEST_KEYCLOAK_MATURA_ADDR, where this test serves maturad, and its
 // MATURA_INTERNAL_TOKEN must be MATURA_TEST_KEYCLOAK_INTERNAL_TOKEN. It works in a throwaway realm: maturad creates
 // an agent (a Keycloak client), the agent signs in with client credentials, and exchanges a person's token for a
-// delegated one (standard token exchange, RFC 8693) whose permissions are the intersection of both.
+// delegated one (standard token exchange, RFC 8693) whose permissions are the intersection of both. The app's manifest
+// alone (auth.delegation) makes that possible: the test adds no audience mapper.
 func TestAgentsAgainstKeycloak(t *testing.T) {
 	base := strings.TrimRight(os.Getenv("MATURA_TEST_KEYCLOAK_URL"), "/")
 	addr, itok := os.Getenv("MATURA_TEST_KEYCLOAK_MATURA_ADDR"), os.Getenv("MATURA_TEST_KEYCLOAK_INTERNAL_TOKEN")
@@ -124,26 +126,59 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 		t.Fatalf("agent token: %v", c)
 	}
 
-	// ana's token for the app lists the agent as an audience, so the agent may exchange it
-	var apps []struct{ ID string }
-	adm.call(t, "GET", "/admin/realms/"+realm+"/clients?clientId=itcanvas", nil, &apps, 200)
-	adm.call(t, "POST", "/admin/realms/"+realm+"/clients/"+apps[0].ID+"/protocol-mappers/models", map[string]any{
-		"name": "audience " + clientID, "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
-		"config": map[string]string{"included.client.audience": clientID, "access.token.claim": "true"}}, nil, 201)
+	// Keycloak exchanges a token only for a client in its audience. Without auth.delegation, and with no audience mapper
+	// made by hand, ana's token names no agent and the exchange is refused.
 	code, user := postForm(t, tokenURL, url.Values{"grant_type": {"password"}, "client_id": {"itcanvas"},
 		"username": {"ana@acme.test"}, "password": {"ana-password-123"}})
 	if code != 200 {
 		t.Fatalf("ana's sign-in: %d %v", code, user)
 	}
-	uc := jwtClaims(t, user["access_token"].(string))
-	if uc["sub"] != anaID || uc["kind"] != "human" || !audHas(uc["aud"], clientID) {
-		t.Fatalf("ana's token: %v", uc)
+	// each refresh token is used once: a second use ends the client's part of the session
+	refresh := func(from map[string]any) map[string]any {
+		t.Helper()
+		code, out := postForm(t, tokenURL, url.Values{"grant_type": {"refresh_token"}, "client_id": {"itcanvas"},
+			"refresh_token": {from["refresh_token"].(string)}})
+		if code != 200 {
+			t.Fatalf("ana's refresh: %d %v", code, out)
+		}
+		return out
+	}
+	// the extension keeps maturad's answer for five seconds: a change shows in the first token after that
+	refreshUntil := func(from map[string]any, names bool) (map[string]any, map[string]any) {
+		t.Helper()
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(time.Second) {
+			from = refresh(from)
+			c := jwtClaims(t, from["access_token"].(string))
+			if audHas(c["aud"], clientID) == names || time.Now().After(until) {
+				return from, c
+			}
+		}
 	}
 	exchange := func(secret string) (int, map[string]any) {
 		return postForm(t, tokenURL, url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"},
 			"client_id": {clientID}, "client_secret": {secret}, "subject_token": {user["access_token"].(string)},
 			"subject_token_type":   {"urn:ietf:params:oauth:token-type:access_token"},
 			"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"}, "audience": {"itcanvas"}})
+	}
+	if uc := jwtClaims(t, user["access_token"].(string)); audHas(uc["aud"], clientID) {
+		t.Fatalf("ana's token names the agent without auth.delegation: %v", uc)
+	}
+	code, no := exchange(secret)
+	if code == 200 {
+		t.Fatalf("Keycloak exchanged a token that does not name the agent (auth.delegation would change nothing): %v", no)
+	}
+	t.Logf("exchange without the agent in the audience: %d %v", code, no)
+
+	// with auth.delegation the next token names the agent, and the same exchange is allowed
+	auth := map[string]any{"delegation": "organisation_agents"}
+	for k, v := range agentCanvasManifest["auth"].(map[string]any) {
+		auth[k] = v
+	}
+	m["auth"] = auth
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/itcanvas", m)
+	user, uc := refreshUntil(user, true)
+	if uc["sub"] != anaID || uc["kind"] != "human" || !audHas(uc["aud"], clientID) || uc["aud_also"] != nil {
+		t.Fatalf("ana's token: %v", uc)
 	}
 	code, del := exchange(secret)
 	if code != 200 {
@@ -173,6 +208,9 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	}
 	if code, out := exchange(secret); code == 200 {
 		t.Fatalf("deactivated agent exchanged a token: %v", out)
+	}
+	if _, c := refreshUntil(user, false); audHas(c["aud"], clientID) {
+		t.Fatalf("ana's next token still names the deactivated agent: %v", c)
 	}
 	olga.must(http.StatusNoContent, "DELETE", tb+"/agents/"+agentID, nil)
 	var left []any

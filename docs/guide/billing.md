@@ -48,6 +48,12 @@ The [Python](../../sdk/python/README.md#plan-entitlements-usage-and-quotas) (`co
 `POST /v1/apps/{app}/tenants/{tid}/quota:consume`, `…/usage` and `GET …/entitlements` with the app's client id and
 secret (HTTP Basic).
 
+### See what was used
+
+Owners and admins see this month's use under **Settings → Plan and usage**, and the months before with **Earlier
+months**. `GET /v1/tenants/{tid}/usage?months=12` (1 to 24) answers the same to members and operators. Months are in
+UTC; a meter counted per day is added up, for as long as `MATURA_USAGE_RETENTION` (400 days) keeps whole months of it.
+
 ## 3. Send usage to billing
 
 | Provider | Settings | Link a tenant with |

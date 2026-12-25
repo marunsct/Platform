@@ -23,6 +23,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   export](docs/guide/billing.md#bill-usage-from-before) for earlier usage. **Migrations 0115 and 0116** break nothing;
   with Stripe and event ids over 50 characters read the
   [upgrade guide](docs/guide/upgrade.md#mail-by-address-usage-billed-once-migrations-0115-and-0116) first.
+- **Migration 0117** (API keys: a new table, two columns on `security_policy`) breaks nothing. **API keys are allowed in
+  every organisation** until an owner or admin turns them off ([upgrade guide](docs/guide/upgrade.md#api-keys-migration-0117)).
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
@@ -212,6 +214,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   made (`cache` or `tasks` without `--valkey`, say). New checks: an event signature dated in the future is refused, and an
   older membership event that arrives late changes nothing (with `enforces_membership`). The evidence carries `coverage`,
   which an older maturad refuses: upgrade maturad before the kit ([guide](docs/guide/conformance.md#reading-the-report)).
+- **Conformance kit 1.4.0**: an app must take a token whose `aud` is a list that holds it, as tokens are when the manifest
+  sets `auth.delegation`, and refuse one whose list does not. An app that compares `aud` as text fails
+  `auth/<resource>/audience-list`: look for the client id in the list, as the SDKs do. `matura-conformance signin` checks
+  the same in S7 and S19. Runs of kit 1.3.0 still count for the isolation level.
 - **Isolation levels:** kinds of record with no `update` or `delete` endpoint declared to the kit are named under *Not
   covered*. What organisations are shown may be up to a minute old.
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
@@ -1040,8 +1046,24 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **API keys for scripts.** A person makes a key for one app under **My account**, an owner or admin one for a service
+  account under **Agents**: with permissions they choose, never more than its holder has at that moment, for 90 days or up
+  to 365. An organisation may forbid keys or shorten their life. The three SDKs verify them (`ApiKeys`, `apiKeys`,
+  `NewAPIKeys`), and routes of the sign-in kits that take bearer tokens take keys too once `MATURA_URL` and
+  `MATURA_APP_SECRET` are set ([guide](docs/guide/api-keys.md)).
 - **Matura on one small server.** `scripts/matura-compose` runs a production Compose file with TLS and passwords of its own:
   `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)).
+- **Apps write their own actions into the organisation's audit log**: `POST /v1/apps/{app}/tenants/{tid}/audit`, and in the
+  SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
+  `app.event.<app>.<name>`, with the agent or person the app names as actor
+  ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
+  app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
+- **Delegation from the manifest**: with `"auth": {"delegation": "organisation_agents"}` an organisation's AI agents that
+  hold a role in the app can exchange a person's token for the app for one in that person's name, with no audience mapper
+  made in Keycloak. The `aud` of such an app's tokens is an array when agents are named, 20 at most; for every other app
+  nothing changes. Needs this release's Keycloak image; mappers made by hand keep working
+  ([guide](docs/guide/agents.md#3-acting-for-a-person-delegation-rfc-8693)).
 - **`make quickstart`** starts Matura on your own computer with real sign-in, an operator, an organisation with an owner
   and a member, and the sample app `examples/fastapi` ([try it](docs/user-guide/getting-started.md#the-quick-start)). It
   is a Compose project of its own, `matura-quickstart`, and never touches the data of a stack started from

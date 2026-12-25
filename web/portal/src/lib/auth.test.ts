@@ -64,8 +64,8 @@ async function signIn(s: ReturnType<typeof setup>) {
 
 it("leaves once when several requests need a sign-in, so that the state which comes back is the one kept", async () => {
   const s = setup();
-  const asked = [s.auth.accessToken(), s.auth.accessToken(), s.auth.accessToken()];
-  for (const a of asked) await expect(a).rejects.toBeInstanceOf(RedirectingError);
+  const asked = await Promise.allSettled([s.auth.accessToken(), s.auth.accessToken(), s.auth.accessToken()]);
+  for (const a of asked) expect(a).toMatchObject({ status: "rejected", reason: expect.any(RedirectingError) as unknown });
   expect(s.navigate).toHaveBeenCalledOnce();
   s.tick(11_000); // the browser did not go: asked again, it is sent again
   await expect(s.auth.accessToken()).rejects.toBeInstanceOf(RedirectingError);

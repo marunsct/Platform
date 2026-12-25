@@ -506,6 +506,13 @@
           },
           "type": "object"
         },
+        "delegation": {
+          "description": "`organisation_agents`: AI agents of a person's organisation that hold a role in this app may exchange\nthe person's token for one in their name. The token's `aud` is then an array with those agents' client\nids (the 20 oldest) beside the app's. Left out: no agent is named.\n",
+          "enum": [
+            "organisation_agents"
+          ],
+          "type": "string"
+        },
         "post_logout_redirect_uris": {
           "items": {
             "type": "string"

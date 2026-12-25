@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Matura SDK for TypeScript: verify Matura tokens, check permissions, keep the matura_* contract tables in sync. */
 
-export { Principal, type Actor, type Claims, type PrincipalInit, type PrincipalKind } from "./principal.js";
+export { Principal, type Actor, type ApiKey, type Claims, type PrincipalInit, type PrincipalKind } from "./principal.js";
+export { API_KEY_PREFIX, APIKeysUnavailable, apiKeys, isApiKey, type ApiKeys, type ApiKeysOptions } from "./api-keys.js";
 export {
   WELL_KNOWN_RESOURCE, metadataUrl, protectedResourceMetadata, wwwAuthenticate, type ChallengeOptions,
   type ResourceMetadataOptions,
@@ -25,6 +26,7 @@ export {
   type MaturaAPIOptions, type MyTenant, type Placement, type Snapshot, type SnapshotIndex, type StorageRegistration, type SyncOptions,
   type TenantLeft, type Transaction,
 } from "./feed.js";
+export { AuditQueue, auditQueue, type AuditEvent, type AuditQueueOptions } from "./audit.js";
 export { MaturaAPIError, PROBLEM_TYPE_PREFIX, problemName, VERSION, withoutRetry } from "./errors.js";
 export {
   EntitlementCache, hasFeature, type EntitlementCacheOptions, type MeterUsage, type Quota, type TenantEntitlements,

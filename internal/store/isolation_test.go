@@ -99,6 +99,9 @@ var tenantTables = []tenantTable{
 		VALUES (gen_random_uuid(), '{t}', '{u}', now(), 'r')`},
 	{name: "agent_consent", column: "tenant_id", seed: `INSERT INTO agent_consent (id, tenant_id, agent_id, user_id, status, version)
 		SELECT gen_random_uuid(), '{t}', id, '{u}', 'active', 1 FROM agent WHERE tenant_id = '{t}'`},
+	{name: "api_key", column: "tenant_id", seed: `INSERT INTO api_key (id, tenant_id, holder_id, app_id, name, prefix, key_hash,
+		permissions, created_by, expires_at) VALUES (gen_random_uuid(), '{t}', '{u}', '{app}', 'K', 'mk_', decode(md5('k{t}'), 'hex'),
+		'{}', '{u}', now() + interval '1 day')`},
 	{name: "tenant_key", column: "tenant_id", seed: `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
 		VALUES ('{t}', 1, '\x01', 'installation', 'active')`},
 	{name: "tenant_key_provider", column: "tenant_id", seed: `INSERT INTO tenant_key_provider (tenant_id, provider, key_ref,

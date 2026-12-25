@@ -41,6 +41,22 @@ describe("an audit event", () => {
   });
 });
 
+describe("who did it, when an app says so", () => {
+  it("names the app beside the person or the agent, and only there", async () => {
+    const of = (id: number, action: string, actor: object) => ({ ...event, id, seq: id, action, actor, target: "", data: { summary: `Did ${id}` } });
+    const items = [
+      of(4, "app.event.notes.note.exported", { kind: "user", id: "u1", email: "ana@acme.test" }),
+      of(3, "app.event.notes.note.exported", { kind: "agent", id: "b1", email: "", on_behalf_of: "u1" }),
+      of(2, "app.event.notes.note.exported", { kind: "app", id: "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d01", email: "" }),
+      of(1, "membership.shiny", { kind: "user", id: "u1", email: "ana@acme.test" }),
+    ];
+    renderPortal("/t/t1/audit", { ...signedIn("owner"), "GET /v1/tenants/t1/audit": { body: { items, names: { users: { u1: "Ana Silva" }, agents: { b1: "Report bot" }, apps: { notes: "Notes" } } } } });
+    await screen.findByText(/Did 4/);
+    const actors = [...document.querySelectorAll('td[data-label="Actor"]')].map((td) => td.textContent);
+    expect(actors).toEqual(["Ana Silva, reported by Notes", "Report bot, reported by Notesagent", "Notesapp", "ana@acme.test"]);
+  });
+});
+
 describe("the filter of the audit log", () => {
   it("offers kinds of events and asks for the names", async () => {
     const { calls } = renderPortal("/t/t1/audit", { ...signedIn("owner"), "GET /v1/tenants/t1/audit": { body: { items: [event], names } } });

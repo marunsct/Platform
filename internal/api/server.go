@@ -44,10 +44,14 @@ type Server struct {
 	jobsWake jobsWake
 
 	denied *ratelimit.Limiter // how often a refusal is written to the audit log (auditDenied)
+	// appAudit is how often one app may write into one organisation's audit log (appaudit.go)
+	appAudit *ratelimit.Limiter
 	// signInFailures is how often a failed sign-in Keycloak reports is written to the audit log, per account and, for
 	// unknown accounts, per address and in all (signinevents.go)
 	signInFailures *ratelimit.Limiter
-	requestTimeout time.Duration // how long an ordinary request may take; 0: requestTimeout
+	// delegatesLeftOut is how often the log says that a token could not name every agent (warnDelegatesLeftOut)
+	delegatesLeftOut *ratelimit.Limiter
+	requestTimeout   time.Duration // how long an ordinary request may take; 0: requestTimeout
 
 	source         string      // CloudEvents source of this installation
 	internalRoutes []route     // /internal/v1 routes for Keycloak (TS5)
@@ -56,6 +60,8 @@ type Server struct {
 	invites        Invitations // invitation links and accept page (TS6)
 	deleteGrace    time.Duration
 	operatorSignup bool // only operators create tenants (MATURA_TENANT_SIGNUP=operators)
+	// usageRetention is how long usage counted per day is kept (usagehistory.go); 0: not known, nothing is left out
+	usageRetention time.Duration
 	// operatorServiceAccounts gives operator access to clients' service accounts that hold the operator role
 	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on)
 	operatorServiceAccounts bool
@@ -176,7 +182,10 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"},
 		denied:         ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst}),
-		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst})}
+		appAudit:       ratelimit.New(ratelimit.Limit{Rate: appAuditRate, Burst: appAuditBurst}),
+		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst}),
+
+		delegatesLeftOut: ratelimit.New(perHour(1))}
 }
 
 // SetPostgresExtensions sets the extensions an app's manifest may list (MATURA_POSTGRES_EXTENSIONS); none by default.
@@ -291,6 +300,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/tenants/{tid}", s.deleteTenant)
 	s.handle(api, "POST /v1/tenants/{tid}", s.tenantAction) // {tid}:restore
 	s.handle(api, "GET /v1/tenants/{tid}/entitlements", s.getEntitlements)
+	s.handle(api, "GET /v1/tenants/{tid}/usage", s.getUsageHistory)
 	s.handle(api, "GET /v1/tenants/{tid}/support-access", s.listSupportAccess)
 	s.handle(api, "POST /v1/tenants/{tid}/support-access/{id}", s.supportAccessDecision) // {id}:approve, :deny, :revoke
 	s.handle(api, "GET /v1/tenants/{tid}/workspaces", s.listWorkspaces)
@@ -393,6 +403,13 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /v1/me/consents", s.myConsents)
 	s.handle(api, "POST /v1/me/consents", s.grantConsent)
 	s.handle(api, "DELETE /v1/me/consents/{id}", s.withdrawMyConsent)
+	s.handle(api, "GET /v1/me/api-keys", personOnly(s.myAPIKeys)) // API keys for scripts: apikeys.go
+	s.handle(api, "POST /v1/me/api-keys", personOnly(s.createMyAPIKey))
+	s.handle(api, "DELETE /v1/me/api-keys/{id}", personOnly(s.revokeMyAPIKey))
+	s.handle(api, "GET /v1/tenants/{tid}/api-keys", s.listAPIKeys)
+	s.handle(api, "GET /v1/tenants/{tid}/api-key-options", s.apiKeyOptions)
+	s.handle(api, "DELETE /v1/tenants/{tid}/api-keys/{id}", s.revokeAPIKey)
+	s.handle(api, "POST /v1/tenants/{tid}/agents/{id}/api-keys", s.createAgentAPIKey)
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/consents", s.agentConsents)
 	s.handle(api, "DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}", s.withdrawAgentConsent)
 	s.handle(api, "GET /v1/me/sessions", personOnly(s.mySessions))
@@ -514,9 +531,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "GET /v1/apps/{app}/changes", s.appChanges)
 	s.handle(appAPI, "GET /v1/apps/{app}/snapshot", s.appSnapshot)
 	s.handle(appAPI, "GET /v1/apps/{app}/revocations", s.appRevocations)
+	s.handle(appAPI, "POST /v1/apps/{app}/api-keys:verify", s.verifyAPIKey)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/data-keys", s.newDataKey)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/usage", s.recordUsage)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/oversight", s.recordOversight)
+	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/audit", s.recordAppEvents)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/quota:consume", s.consumeQuota)
 	s.handle(appAPI, "GET /v1/apps/{app}/tenants/{tid}/entitlements", s.appEntitlements)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/data-keys:unwrap", s.unwrapDataKey)
@@ -1221,12 +1240,12 @@ func ifMatch(r *http.Request) (int64, error) {
 }
 
 // operatorTenantRoutes are the tenant routes where operators act with operator scope: the tenant record, its
-// lifecycle, its placements, its entitlements and its security policy. Everything else in a tenant is the tenant's own business:
-// operators see it only through support access (read-only).
+// lifecycle, its placements, its entitlements, its usage and its security policy. Everything else in a tenant is the
+// tenant's own business: operators see it only through support access (read-only).
 var operatorTenantRoutes = map[string]bool{
 	"GET /v1/tenants/{tid}": true, "PATCH /v1/tenants/{tid}": true, "DELETE /v1/tenants/{tid}": true,
 	"POST /v1/tenants/{tid}": true, "GET /v1/tenants/{tid}/placements": true, "GET /v1/tenants/{tid}/bindings": true,
-	"GET /v1/tenants/{tid}/entitlements": true,
+	"GET /v1/tenants/{tid}/entitlements": true, "GET /v1/tenants/{tid}/usage": true,
 	// an operator can lift an IP allow-list that locked a tenant out
 	"GET /v1/tenants/{tid}/security-policy": true, "PUT /v1/tenants/{tid}/security-policy": true,
 }

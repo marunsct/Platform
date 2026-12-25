@@ -89,10 +89,18 @@ curl -s "$TOKEN_ENDPOINT" -d grant_type=urn:ietf:params:oauth:grant-type:token-e
   start runs, the token allows reading workflows only. An owner's `*` gives the agent's own permissions. The token
   has the tenant role only when both share it, so it has none for an owner. Delegated tokens never manage the tenant.
 - **Ana must be an active member of the agent's tenant.** Her organisation's session limits still apply.
-- **Keycloak lets the agent exchange a token only if the agent is in that token's audience.** There are two ways:
+- **Keycloak lets the agent exchange a token only if the agent is in that token's audience.** There are three ways:
+  - **The app's manifest says so:** `"auth": {"delegation": "organisation_agents"}`. A person's token for the app then
+    names the AI agents of their organisation that are active and hold a role in the app, from the next sign-in or
+    refresh on. Service accounts and other organisations' agents are never named. A token names 20 agents at most, the
+    oldest; with more, the newest cannot exchange tokens and maturad's log says so. `aud` is then an array
+    (`["agentcanvas", "agent-3f9c2a1b7d4e"]`), which the SDKs accept.
   - The person signs in to the agent's client.
-  - The app's client adds the agent as an audience: an `oidc-audience-mapper` with
-    `included.client.audience` set to the agent's client id.
+  - The app's client in Keycloak adds one agent as an audience: an `oidc-audience-mapper` with
+    `included.client.audience` set to the agent's client id. With the manifest setting it is not needed.
+- **An app that turns delegation on** gives an agent a person's token only for that person's own request, and only the
+  access token: a refresh token used a second time ends the person's sign-in to the app. Set `"consent": "required"`
+  on the agents of such an app, so that each person decides.
 
 - **Consent.** Create the agent with `"consent": "required"` (or `PATCH` it later) and it gets a delegated token
   for Ana only after she approves it. Until then token requests fail with `consent_required`, whose description
@@ -187,7 +195,7 @@ A token for maturad, the agent's own or a delegated one, works only in the agent
 export, erasure), create an organisation, accept an invitation or leave an organisation: the person does those
 themselves.
 
-## 6. Human oversight
+## 6. Human oversight and your app's own actions
 
 When a person approves, rejects, overrides, interrupts or stops something an agent did, have the app record it:
 
@@ -200,6 +208,40 @@ curl -u "$APP_ID:$APP_SECRET" -X POST "$MATURA/v1/apps/agentcanvas/tenants/$TID/
 The record lands in the tenant's audit log, with the person as actor and the EU AI Act articles it evidences
 (Art. 12, 14 and 26). A tenant with agents keeps its audit log at least six months. Readiness reports whether
 every agent has an owner and whether oversight is recorded.
+
+**Your app's own actions.** Matura records what happens at Matura. What people and agents do inside your app appears in
+the organisation's audit log when your app writes it there:
+
+```sh
+curl -u "$APP_ID:$APP_SECRET" -X POST "$MATURA/v1/apps/agentcanvas/tenants/$TID/audit" \
+     -H 'Idempotency-Key: run-42' -d '{"events": [{
+  "id": "run-42-export", "name": "workflow.exported", "summary": "Exported workflow 12 as PDF",
+  "for": "'$ANA'", "agent": "'$AGENT'", "data": {"workflow": 12}}]}'
+```
+
+The portal shows "AgentCanvas: Report bot (agent) for Ana Ito: Exported workflow 12 as PDF." The action is
+`app.event.agentcanvas.workflow.exported`. Who did it:
+
+| The event names | Actor |
+|---|---|
+| `agent`, with or without `for` | the agent, on behalf of the person in `for` |
+| `for` only | that person |
+| neither | your app |
+
+So `?actor=<id>` finds it beside what the same person or agent did at Matura. It is your app's word, and the log says so ("Ana Ito, reported by
+AgentCanvas"). Matura checks that the agent is the organisation's and that the person was a member at the event's `time`, so
+send the `time`: what somebody did is still theirs when they have left before it arrives. A person who was not a member
+then is not shown as the actor. The event is recorded as your app's or the agent's, with the id under `unconfirmed_for`; the
+answer is the same. Set `"outcome": "refused"` for what your app refused.
+
+- **What belongs in it:** what an admin or auditor would ask about, such as exports, deletions, sharing, changed settings
+  and what agents did. Not every read or click, and not your debug log.
+- **Name people with `for` only.** When a person is erased, the log hides their name and address where they are a whole
+  value, not inside a `summary`, an `id` or a text in `data`.
+- **Limits:** 50 events a request; 12 requests a minute for each app and organisation, 24 at once. One wrong event refuses
+  the request, and `event` in the answer is its place. The same `Idempotency-Key` and body is recorded once for 24 hours.
+- **In the SDKs**, `AuditQueue` (Python, Go) and `auditQueue` (TypeScript) send events beside your requests, in batches,
+  and again while maturad is away. The queue is in memory: close it when your app stops.
 
 ## 7. Not built yet
 

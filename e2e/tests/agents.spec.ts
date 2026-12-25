@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { clientCredentials } from "../support/api";
+import { api, appApi, clientCredentials } from "../support/api";
 import { REALM } from "../support/env";
+import { tokenOf } from "../support/people";
 import { clickBackdrop, expect, seed, test, visit, type Role } from "../support/portal";
 
 for (const role of ["owner", "admin"] as Role[]) {
@@ -80,3 +81,41 @@ for (const role of ["owner", "admin"] as Role[]) {
     expect(await clientCredentials(clientId, second), "a deleted agent's secret").toBe(401);
   });
 }
+
+test("an API key made on My account works at its app until it is revoked", async ({ as }) => {
+  const { tenant } = seed();
+  const operator = api(await tokenOf(await as("operator")));
+  const secret = await operator<{ client_id: string; secret: string }>("POST", "/admin/v1/apps/agentcanvas/secrets", { label: "API key test" });
+  const verify = (key: string) => appApi(secret.client_id, secret.secret)("POST", "/v1/apps/agentcanvas/api-keys:verify", { key });
+  const page = await as("owner");
+  await visit(page, "/account", "My account");
+
+  await page.getByRole("button", { name: "New key" }).click();
+  const form = page.getByRole("dialog").filter({ hasText: "New API key" });
+  await form.getByLabel("Organisation").selectOption(tenant.id);
+  await form.getByLabel("App", { exact: true }).selectOption("agentcanvas");
+  await form.getByLabel("Name").fill("nightly export");
+  const first = form.getByRole("checkbox").first();
+  await expect(first).not.toBeChecked();
+  await first.check();
+  await form.getByRole("button", { name: "Make key" }).click();
+  const shown = page.getByRole("dialog").filter({ hasText: "The API key nightly export" });
+  const key = await shown.getByLabel("API key", { exact: true }).inputValue();
+  expect(key).toMatch(/^mk_[A-Za-z0-9_-]{43}$/);
+  await page.keyboard.press("Escape");
+  await expect(shown).toBeVisible();
+  await shown.getByRole("button", { name: "I have copied it" }).click();
+  await expect(shown).toBeHidden();
+  await expect(page.locator("body")).not.toContainText(key);
+
+  const answer = await verify(key);
+  expect(answer).toMatchObject({ active: true, principal: { tid: tenant.id, kind: "human", api_key: { name: "nightly export" } } });
+  expect(answer.principal.perms).toHaveLength(1);
+
+  const row = page.getByRole("row", { name: /nightly export/ });
+  await expect(row).toContainText(`${key.slice(0, 11)}…`);
+  await row.getByRole("button", { name: /Revoke/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Revoke key" }).click();
+  await expect(row).toHaveCount(0);
+  expect(await verify(key)).toEqual({ active: false });
+});

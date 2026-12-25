@@ -12,8 +12,9 @@ const LONGEST = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 
 const words = (s: string) => s.replace(/[._-]+/g, " ").trim();
+const oneLine = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim();
 /** Text of an event or a name: short, on one line, and unable to reorder the text around it. */
-const plain = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim().slice(0, LONGEST);
+const plain = (s: string) => oneLine(s).slice(0, LONGEST);
 const text = (v: unknown) => (typeof v === "string" ? plain(v) : typeof v === "number" ? String(v) : "");
 const counted = (n: unknown) => (typeof n === "number" ? (n === 1 ? "1 person" : `${n} people`) : "");
 const short = (id: string) => (UUID.test(id) ? id.slice(0, 8) : plain(id));
@@ -107,15 +108,29 @@ function fill(template: string, value: (placeholder: string) => string): string 
   return whole ? out : undefined;
 }
 
-/** An event an app wrote: app.<slug>.<name>, with what the app says of it. */
+const APP_EVENT = /^app\.event\.([a-z0-9-]+)\.(.+)$/;
+const appName = (slug: string, names?: AuditNames) => plain(names?.apps?.[slug] ?? slug);
+
+/** Who did what an app reports, by name, and the app whose word that is; nothing for Matura's own events. */
+export function reported(e: AuditEvent, names?: AuditNames): { actor: string; app: string } | undefined {
+  const slug = APP_EVENT.exec(e.action)?.[1];
+  if (!slug) return undefined;
+  const { kind, id, email } = e.actor;
+  const app = appName(slug, names);
+  if (kind === "app") return { actor: app, app };
+  const name = id ? names?.users?.[id] || names?.agents?.[id] : "";
+  return { actor: plain(name || email) || (id ? short(id) : kind), app };
+}
+
+/** An event an app wrote: app.event.<slug>.<name>, with what the app says of it. It starts with the app: it is its word. */
 function appEvent(e: AuditEvent, names: AuditNames | undefined, r: ReturnType<typeof reader>): string | undefined {
-  const [, slug, name] = /^app\.([a-z0-9-]+)\.(.+)$/.exec(e.action) ?? [];
-  if (!slug || !name || !(e.actor.kind === "app" || names?.apps?.[slug])) return undefined;
+  const [, slug, name] = APP_EVENT.exec(e.action) ?? [];
+  if (!slug || !name) return undefined;
   const said = r.data.summary;
-  const what = typeof said === "string" && said.length <= LONGEST ? plain(said).replace(/\.$/, "") : "";
-  const f = text(r.data.for);
-  const person = f && (r.who(f) || short(f));
-  return `${plain(names?.apps?.[slug] ?? slug)}: ${what || words(name)}${person ? ` for ${person}` : ""}.`;
+  const what = typeof said === "string" && [...said].length <= LONGEST ? oneLine(said).replace(/\.$/, "") : "";
+  const who = e.actor.kind === "app" ? "" : `${r.value("actor")}: `;
+  const notes = [r.data.outcome === "refused" && "refused", r.data.unconfirmed_for && "person not confirmed"].filter(Boolean).join(", ");
+  return `${appName(slug, names)}: ${who}${what || words(name)}${notes && ` (${notes})`}.`;
 }
 
 export function sentence(e: AuditEvent, names?: AuditNames): string {
@@ -145,7 +160,7 @@ const group = (label: string, ...prefixes: string[]): ActionGroup => ({ label, v
 /** What the filter of an organisation's log offers. */
 export const TENANT_GROUPS: ActionGroup[] = [
   group("People", "membership.", "invitation.", "user.", "signup", "member."),
-  group("Access", "grant.", "role_collection.", "app.role.", "tenant.access.", "access_review.", "authz."),
+  group("Access", "grant.", "api_key.", "role_collection.", "app.role.", "tenant.access.", "access_review.", "authz."),
   group("Apps", "tenant_app.", "app.", "binding.", "placement."),
   group("Sign-in and security", "sso.", "scim", "domain.", "security_policy.", "session.", "user.sign", "account.", "member.", "revocation.", "tenant_key."),
   group("Agents", "agent.", "assistant."),

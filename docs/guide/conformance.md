@@ -10,8 +10,8 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | Group | Check | Expected |
 |---|---|---|
 | seed | signed `matura.tenant.created`, `matura.workspace.created`, `matura.user.updated`, `matura.membership.added`, `matura.grant.added` for tenants A and B (increasing versions) | 2xx, so apps with contract tables know the test users |
-| authentication | each resource's list endpoint with a valid token | 2xx |
-| | … without a token, with an expired token, a token for another audience, an ID token (right audience, `typ` `ID`), a token signed by an unknown key, a token from another issuer | 401 |
+| authentication | each resource's list endpoint with a valid token; with one whose `aud` is a list that holds the app (`auth/<r>/audience-list`) | 2xx |
+| | … without a token, with an expired token, a token for another audience, one whose `aud` is a list without the app (`wrong-audience-list`), an ID token (right audience, `typ` `ID`), a token signed by an unknown key, a token from another issuer | 401 |
 | | … not yet valid (`nbf` in 10 minutes), a payload changed after signing (the tenant made B's, old signature) | 401 |
 | | … unsigned (`alg` `none`, `None`, `NONE`), or signed HS256 with the issuer's public key as the secret (its PEM, with and without the last newline, its PKCS #1 PEM, the raw modulus) | 401 |
 | | … naming no tenant (no `tid`, `tenant` or `wid`) | 401 or 403 |
@@ -325,7 +325,7 @@ check: `ok`, `FAILED` with what it saw and the fix, or `-` for one that was not 
 |---|---|
 | S1, S5 | sign-in comes back to the page asked for, and never leads out of the app |
 | S2, S3, S16, S17, S20 | the session cookie: its attributes, no token in it or in `/me`, a changed one, an older secret, one too large |
-| S4, S6, S7 | refused callbacks: another state, another issuer, a token that is not for this app |
+| S4, S6, S7 | refused callbacks: another state, another issuer, a token that is not for this app; a token whose `aud` is a list with the app in it is taken |
 | S8, S9, S10 | refreshing: for the session's organisation, once for two requests at a time, and after the session has ended |
 | S11, S12, S13 | switching the organisation, and the second factor |
 | S14, S15 | signing out, and requests from another site |

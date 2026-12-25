@@ -19,3 +19,8 @@ func (f *FieldCipher) HeldKeys() (opened, current int) {
 
 // DefaultClientTimeout is the time limit of the HTTP client a Client made without one uses.
 func DefaultClientTimeout() time.Duration { return defaultHTTPClient.Timeout }
+
+// SetTimings makes an audit queue wait less.
+func (q *AuditQueue) SetTimings(interval, closing time.Duration, pauses ...time.Duration) {
+	q.interval, q.closing, q.pauses = interval, closing, pauses
+}

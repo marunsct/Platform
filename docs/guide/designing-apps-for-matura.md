@@ -24,7 +24,7 @@ tenants apart even when your code has a bug.
 | Permission check on each request | | ✓ reads `perms` from the token |
 | Business data (runs, documents, canvases …) | | ✓ with `tenant_id` on every row |
 | Where each tenant's data is stored | decides mode per plan; can create schemas and databases | runs its migrations there |
-| Audit of identity, membership and role changes | ✓ | records its own business actions (writing them to Matura's audit log is not built) |
+| Audit of identity, membership and role changes | ✓ | records its own business actions, and writes those an admin should see to the organisation's log ([agents guide §6](agents.md#6-human-oversight-and-your-apps-own-actions)) |
 | App settings per user | | ✓ in its own table keyed by `user_id` |
 
 If you are about to build a screen for inviting people, changing someone's role or creating an organisation: stop,
@@ -891,10 +891,12 @@ token the page sends it.
 
 - Jobs carry `tenant_id` in their payload and open a tenant session before touching data; a job without a tenant is
   an operator job and must say so.
-- Public APIs of your app accept Matura tokens (users or service accounts); don't issue your own API keys. Service
-  Owners and admins create service accounts in the portal (**Agents**); API keys are not built yet.
+- Public APIs of your app accept Matura tokens (users or service accounts) and Matura's [API keys](api-keys.md); don't
+  issue your own. Owners and admins create service accounts in the portal (**Agents**).
 - AI agents acting for a user get their own identity and scoped, revocable tokens (TS15); design tool calls so the
-  agent's token, not the user's, reaches your API.
+  agent's token, not the user's, reaches your API. `"auth": {"delegation": "organisation_agents"}` in the manifest lets
+  the organisation's agents exchange a person's token for one of their own; `aud` is then an array
+  ([agents guide §3](agents.md#3-acting-for-a-person-delegation-rfc-8693)).
 
 ## 11. Testing your app
 
