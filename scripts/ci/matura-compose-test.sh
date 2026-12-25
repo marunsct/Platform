@@ -55,7 +55,7 @@ compose)
   shift; project="" envfile=""
   while :; do case "$1" in -p) project=$2; shift 2 ;; --env-file) envfile=$2; shift 2 ;; -f | --profile) shift 2 ;; *) break ;; esac; done
   [ -n "${MATURA_IMAGE_TAG:-}" ] || { echo "no MATURA_IMAGE_TAG" >&2; exit 1; }
-  env | grep '^MATURA_\|^COMPOSE_' >>"$FAKE/environment"
+  env | grep '^MATURA_\|^COMPOSE_\|^KC_' >>"$FAKE/environment"
   case "$1" in
   config) hook config ;;
   build) hook build; : >"$FAKE/image.$project-maturad:$MATURA_IMAGE_TAG"; : >"$FAKE/image.$project-keycloak:$MATURA_IMAGE_TAG" ;;
@@ -208,7 +208,7 @@ chmod 644 "$work/both.key"; stops_unstarted "a certificate's key others may read
 echo "# up"
 fresh; run init "${names[@]}" --tls internal
 one=$(g rev-parse HEAD)
-MATURA_KEK=from-the-shell MATURA_HOST=evil.example COMPOSE_PROFILES=openfga COMPOSE_FILE=/x works "up" up
+MATURA_KEK=from-the-shell KC_BOOTSTRAP_ADMIN_PASSWORD=from-the-shell MATURA_HOST=evil.example COMPOSE_PROFILES=openfga COMPOSE_FILE=/x works "up" up
 is "takes no setting from the shell" test -z "$(grep -E 'from-the-shell|evil|^COMPOSE_(PROFILES|FILE)' "$FAKE/environment")"
 is "always names its project, file and settings" test -z "$(grep ' compose ' "$FAKE/calls" | grep -v "compose version" | grep -vF -- "compose -p matura-prod --env-file $env -f $repo/deploy/compose/compose.prod.yaml")"
 is "completes the databases before it starts the rest" before 'exec -T postgres bash /docker-entrypoint-initdb.d' 'up -d --no-build$'
