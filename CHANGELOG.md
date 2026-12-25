@@ -1043,6 +1043,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([guide](docs/guide/conformance.md#the-sign-in-kit)). The behaviour it checks is written down in
   [contract §13](docs/spec/03-app-integration-contract.md#13-the-sign-in-kit), with test vectors for any language in
   `docs/contract/signin-vectors.json`.
+- **Python SDK: `matura.signin`** signs people in to a FastAPI app: `signin.install(app)` adds the routes, `signin.require()`
+  gives a route its session, with a permission, a second factor or a bearer token ([README](sdk/python/README.md#sign-people-in)).
 - **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
   a link by email; `maturad operator remove <email>` takes the role away
   ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).

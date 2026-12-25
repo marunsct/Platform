@@ -77,6 +77,69 @@ allowed = await api.check(p.tenant_id, f"user:{p.user_id}", "editor", f"canvas:{
 results = await api.batch_check(p.tenant_id, [(f"user:{p.user_id}", "viewer", f"canvas:{c}") for c in ids])
 ```
 
+## Sign people in
+
+`matura.signin` is the backend of a FastAPI app's sign-in: it sends people to Matura, keeps the tokens on the server and
+gives the browser a cookie it cannot read ([contract §13](../../docs/spec/03-app-integration-contract.md#13-the-sign-in-kit)).
+
+```python
+from fastapi import Depends, FastAPI
+from matura.signin import Session, SignIn
+
+app = FastAPI()
+signin = SignIn.from_env()      # MATURA_ISSUER, _CLIENT_ID, _CLIENT_SECRET, _APP_URL, _SESSION_SECRET, _URL
+signin.install(app)             # /auth/sign-in, /callback, /sign-out, /switch, /me, /organisations, and the cookies
+
+@app.get("/notes")
+async def notes(s: Session = Depends(signin.require())): ...            # s.principal, s.access_token, s.expires_at
+
+@app.delete("/notes/{id}")
+async def drop(id: str, s: Session = Depends(signin.require(permission="note.write", step_up=True))): ...
+
+@app.get("/api/notes")
+async def api(s: Session = Depends(signin.require(bearer=True))): ...   # or Authorization: Bearer, for agents
+```
+
+`MATURA_SESSION_SECRET` is `openssl rand -base64 32`; to change it, put the new one first and the old one after a comma for
+12 hours. The manifest needs `auth.redirect_uris: [<app>/auth/callback]` and `auth.post_logout_redirect_uris: [<app>/]`.
+Without a session a page goes to sign-in and comes back; other requests get 401 with `sign_in_url`. Sign out and switch
+with a form of your page (`method="post"`), or `fetch` with `URLSearchParams`: a request that changes something is refused
+unless it comes from the app itself. `error_page=` replaces the kit's error page, `revocations=` and `role_permissions=`
+are those of the `Verifier`.
+
+An app of **several processes** needs sticky sessions or `store=`, which also lets Keycloak end a session at once
+(`auth.backchannel_logout_uri: <app>/auth/backchannel-logout`). `MemoryStore` serves tests and a single process; this one
+is for Valkey or Redis:
+
+```python
+class ValkeyStore:                                      # SignIn.from_env(store=ValkeyStore(redis.asyncio.from_url(…)))
+    def __init__(self, client):
+        self.db = client                                # with decode_responses=True
+
+    async def get(self, id):
+        return await self.db.get(f"session:{id}")
+
+    async def set(self, id, sid, contents, ttl):
+        async with self.db.pipeline() as p:
+            p.set(f"session:{id}", contents, ex=ttl)
+            p.sadd(f"sid:{sid}", id).expire(f"sid:{sid}", 12 * 3600)
+            await p.execute()
+
+    async def delete(self, id):
+        await self.db.delete(f"session:{id}")
+
+    async def delete_by_sid(self, sid):
+        for id in await self.db.smembers(f"sid:{sid}"):
+            await self.delete(id)
+        await self.db.delete(f"sid:{sid}")
+
+    def lock(self, id):
+        return self.db.lock(f"lock:{id}", timeout=30)   # ends by itself when a process dies
+```
+
+Prove it: `matura-conformance signin --app http://localhost:8000`
+([guide](../../docs/guide/conformance.md#the-sign-in-kit)).
+
 ## The user's organisations
 
 An app that draws its own switcher lists them from its backend with the user's access token (contract §2.4):
