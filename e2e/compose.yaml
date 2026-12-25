@@ -44,6 +44,7 @@ services:
       - -choose
       - -user=sara@saml-e2e.test:Sara Saml
       - -user=mallory@evil.test:Mallory
+      - -user=filip@saml-file.test:Filip File
     network_mode: "service:keycloak"
     depends_on:
       keycloak: { condition: service_started }
