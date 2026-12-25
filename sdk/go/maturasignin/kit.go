@@ -104,15 +104,14 @@ func FromEnv() (*Kit, error) {
 // Kit signs people in to one app. Make one with New or FromEnv, once: it holds the locks and results that keep a session
 // from being refreshed twice. It is safe for concurrent use.
 type Kit struct {
-	o             Options
-	origin        string // of the app, as given
-	browserOrigin string // of the app, as browsers send it
-	names         cookieNames
-	keys          []sealKey // of sessions; the first seals
-	pendingKeys   []sealKey
-	client        *http.Client
-	matura        *matura.Client // nil without MaturaURL
-	locks         locks          // for sessions in cookies; a Store has its own
+	o           Options
+	origin      string // of the app, as browsers send it
+	names       cookieNames
+	keys        []sealKey // of sessions; the first seals
+	pendingKeys []sealKey
+	client      *http.Client
+	matura      *matura.Client // nil without MaturaURL
+	locks       locks          // for sessions in cookies; a Store has its own
 
 	mu      sync.Mutex // guards the fields below
 	realm   *realm     // nil until discovery succeeded
@@ -185,7 +184,7 @@ func New(o Options) (*Kit, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	k := &Kit{o: o, origin: origin.String(), browserOrigin: canonical(origin.String()), names: cookieNamesFor(origin),
+	k := &Kit{o: o, origin: origin.String(), names: cookieNamesFor(origin),
 		recent: map[string]result{}}
 	if k.keys, k.pendingKeys, err = deriveKeys(o.SessionSecrets); err != nil {
 		return nil, fmt.Errorf("maturasignin: %w", err)

@@ -993,7 +993,7 @@ func TestDefaultPorts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !sameSite(k.browserOrigin, http.Header{"Origin": {sent}}) {
+		if !sameSite(k.origin, http.Header{"Origin": {sent}}) {
 			t.Errorf("%s does not accept %s", given, sent)
 		}
 	}

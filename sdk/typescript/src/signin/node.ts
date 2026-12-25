@@ -31,8 +31,9 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      /** The session of a route behind the sign-in kit's `requireUser`. */
-      matura?: Session;
+      /** The session of a route behind the sign-in kit's `requireUser`. (`Pick`: a class with private fields would make
+       * the package's ES module and CommonJS types two different declarations of this property.) */
+      matura?: Pick<Session, keyof Session>;
     }
   }
 }

@@ -223,7 +223,7 @@ func (v *visit) authenticate() (*record, *matura.Principal) {
 
 // crossSite refuses a request that another site's page may have made; true: it has answered.
 func (v *visit) crossSite() bool {
-	if sameSite(v.k.browserOrigin, v.r.Header) {
+	if sameSite(v.k.origin, v.r.Header) {
 		return false
 	}
 	v.refuse("cross_site", nil)

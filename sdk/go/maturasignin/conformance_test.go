@@ -23,7 +23,9 @@ func TestConformance(t *testing.T) {
 	if bin == "" {
 		bin = "../../../bin/matura-conformance"
 	}
-	if _, err := os.Stat(bin); err != nil {
+	if _, err := os.Stat(bin); err != nil && os.Getenv("MATURA_CONFORMANCE_BIN") != "" {
+		t.Fatal(err)
+	} else if err != nil {
 		t.Skip("matura-conformance is not built")
 	}
 	for _, c := range []struct {

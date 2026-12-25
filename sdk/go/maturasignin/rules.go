@@ -58,7 +58,8 @@ func isLocalhost(host string) bool {
 		net.ParseIP(host).Equal(net.IPv6loopback)
 }
 
-// parseOrigin reads the app's address: an origin and nothing more, https, or http on this computer.
+// parseOrigin reads the app's address: an origin and nothing more, https, or http on this computer. It returns it as
+// browsers send it in Origin: in small letters, without the scheme's own port.
 func parseOrigin(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" ||
@@ -68,16 +69,8 @@ func parseOrigin(raw string) (*url.URL, error) {
 	if u.Scheme != "https" && (u.Scheme != "http" || !isLocalhost(u.Hostname())) {
 		return nil, errors.New("it must be https, or http on localhost")
 	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
-}
-
-// canonical is an origin as browsers send it: in small letters, without the scheme's own port.
-func canonical(origin string) string {
-	origin = strings.ToLower(origin)
-	if scheme, _, _ := strings.Cut(origin, ":"); scheme == "https" {
-		return strings.TrimSuffix(origin, ":443")
-	}
-	return strings.TrimSuffix(origin, ":80")
+	own := map[string]string{"https": ":443", "http": ":80"}[u.Scheme]
+	return &url.URL{Scheme: u.Scheme, Host: strings.TrimSuffix(strings.ToLower(u.Host), own)}, nil
 }
 
 // sameSite says whether a request that changes something comes from the app's own pages.

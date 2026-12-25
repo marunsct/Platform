@@ -255,7 +255,7 @@ async function serve(kit: () => SignIn): Promise<{ server: Server; port: number 
   return { server, port: (server.address() as AddressInfo).port };
 }
 
-describe("matura-conformance signin", { skip: existsSync(checker) ? false : "no matura-conformance: set MATURA_CONFORMANCE, or go build -o bin/ ./cmd/matura-conformance" }, () => {
+describe("matura-conformance signin", { skip: existsSync(checker) || process.env["CI"] === "true" ? false : "no matura-conformance: set MATURA_CONFORMANCE, or go build -o bin/ ./cmd/matura-conformance" }, () => {
   for (const mode of ["cookie", "store"]) {
     it(`passes with a ${mode}`, async () => {
       let kit: SignIn | undefined;

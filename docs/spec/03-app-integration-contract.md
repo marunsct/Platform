@@ -711,7 +711,7 @@ that makes those calls too.
 | Stack | Provided |
 |---|---|
 | Python, TypeScript, Go | official SDKs. Ready integrations: FastAPI and Celery (Python); Express, Next.js and any handler of fetch's `Request` (TypeScript); `net/http` (Go). In another framework of these languages (Django, Flask, Fastify) call the verifier yourself |
-| Signing people in: the sign-in kit (§13) | **planned** in the three SDKs. Its behaviour, its test vectors (`docs/contract/signin-vectors.json`) and its checker (`matura-conformance signin`) are here, so any other language can have the same |
+| Signing people in: the sign-in kit (§13) | in the three SDKs: `matura.signin` (FastAPI), `@matura/sdk/signin` (Express, Next.js, fetch), `maturasignin` (net/http). Its behaviour, its test vectors (`docs/contract/signin-vectors.json`) and its checker (`matura-conformance signin`) are here, so any other language can have the same |
 | Java (Spring), .NET (ASP.NET Core) | **planned**: SDKs; until then the recipes above plus generated API clients |
 | Anything else (PHP, Ruby, Rust, Elixir, low-code) | recipes, OpenAPI-generated clients, contract SQL, test vectors; later the gateway (**planned**) |
 | Databases other than Postgres | contract tables for MySQL/MariaDB, SQL Server and SQLite (TS7e); no RLS there, so the app filters by `tenant_id` or uses schema or database mode |
@@ -876,7 +876,7 @@ In the manifest: `auth.redirect_uris` has `<app_url>/auth/callback`, `auth.post_
 | `GET /callback` | Finishes it: starts the session, 303 to `return_to` |
 | `POST /sign-out` | §13.6 |
 | `POST /switch` | Fields `organisation`, `return_to`, as `application/x-www-form-urlencoded` only. A value with `@`: 303 to `/sign-in` with it. Otherwise a refresh with `matura_tenant` (§13.4), then 303 to `return_to` |
-| `GET /me` | `{"user": {"id", "email", "name"}, "organisation": {"id", "slug"}, "organisation_roles": […], "roles": […], "permissions": […], "step_up": bool, "portal_url": …}`, never a token. `portal_url` is null when not known. A token with `perms_ref` gives `"permissions_ref": true` in place of `permissions`. With `permission=<name>`, up to 20 times, also `"allowed": {"<name>": bool}`; more: 400 `too_many_permissions` |
+| `GET /me` | `{"user": {"id", "email", "name"}, "organisation": {"id", "slug"}, "organisation_roles": […], "roles": […], "permissions": […], "step_up": bool, "portal_url": …}`, never a token. `name` is `""` when not known. `portal_url` is null when not known. A token with `perms_ref` gives `"permissions_ref": true` in place of `permissions`. With `permission=<name>`, up to 20 times, also `"allowed": {"<name>": bool}`; more: 400 `too_many_permissions` |
 | `GET /organisations` | `{"organisations": [{"id", "slug", "name", "selectable", "reason", "requires_mfa", "current"}]}` from `GET /v1/me/tenants`; 404 without `matura_url` |
 | `POST /backchannel-logout` | With a store: verifies `logout_token` (§2, `sid`; without one it is refused) and deletes the sessions of that `sid`: 200; a refused token 400 `invalid_token`; keys not available 503 `unavailable` with `Retry-After: 5`. Without a store: 404. The cross-site rule does not apply: Keycloak calls it |
 

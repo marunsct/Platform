@@ -493,7 +493,7 @@ class Web:
         if names and p.perms_ref:
             return await self._not_expanded()
         body: dict[str, Any] = {
-            "user": {"id": p.user_id, "email": p.email, "name": p.name},
+            "user": {"id": p.user_id, "email": p.email, "name": p.name or ""},
             "organisation": {"id": p.tenant_id, "slug": p.tenant_slug},
             "organisation_roles": p.tenant_roles, "roles": p.roles,
             **({"permissions_ref": True} if p.perms_ref else {"permissions": p.permissions}),

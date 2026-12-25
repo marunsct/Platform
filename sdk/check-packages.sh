@@ -40,6 +40,7 @@ for (const name of ["createPortal", "authorizationUrl", "exchangeCode", "refresh
 }
 await assert.rejects(portal.fetchApps({ matura: "http://matura.example.com", organisation: "demo" }, "token"));
 console.log("typescript: @matura/sdk/portal loads from the packed SDK");
+assert.equal(typeof (await import("@matura/sdk/signin")).createSignIn, "function");
 JS
     node main.js
 
@@ -56,7 +57,8 @@ const portal = require("@matura/sdk/portal");
   assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
   await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
   assert.equal(typeof portal.createPortal, "function");
-  console.log("typescript: require() of the packed SDK and its portal entry works");
+  assert.equal(typeof require("@matura/sdk/signin").createSignIn, "function");
+  console.log("typescript: require() of the packed SDK, its portal and its sign-in entry works");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
@@ -64,12 +66,13 @@ const portal = require("@matura/sdk/portal");
 JS
     node main.cjs
 
-    # both entries have types for ES modules, for CommonJS, and for projects on the older module resolution
+    # every entry has types for ES modules, for CommonJS, and for projects on the older module resolution
     npm install --no-audit --no-fund "@types/node@$(node -p "require('$sdk/typescript/package.json').devDependencies['@types/node']")"
     cat > use.ts <<'TS'
 import { Verifier } from "@matura/sdk";
 import { createPortal } from "@matura/sdk/portal";
-export const made: unknown[] = [Verifier, createPortal];
+import { createSignIn } from "@matura/sdk/signin";
+export const made: unknown[] = [Verifier, createPortal, createSignIn];
 TS
     cp use.ts use.mts
     cp use.ts use.cts

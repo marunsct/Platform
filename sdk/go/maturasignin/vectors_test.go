@@ -292,7 +292,9 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	for _, c := range v.CrossSite {
-		if sameSite(canonical(c.AppURL), header(c.Headers)) != c.Accepted {
+		if u, err := parseOrigin(c.AppURL); err != nil {
+			t.Fatal(err)
+		} else if sameSite(u.String(), header(c.Headers)) != c.Accepted {
 			t.Errorf("cross_site %v: want %v", c.Headers, c.Accepted)
 		}
 	}
