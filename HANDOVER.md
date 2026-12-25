@@ -8,7 +8,7 @@
 An open-source (Apache-2.0), self-hosted **enterprise-readiness layer**: any app adds one SDK and a few self-hosted
 services and gets what business buyers demand: Identity (SSO, SCIM, MFA, passkeys on Keycloak), Tenancy (tenants,
 workspaces, Postgres row-level security, per-tenant keys), Access (OpenFGA), customer Admin portal, tamper-evident
-Audit, Backup with restore tests, Privacy (export, delete, residency), Readiness (SOC 2 / ISO 27001 / ISO 42001 / GDPR /
+Audit, Backup with restore tests, Privacy (export, delete), Readiness (SOC 2 / ISO 27001 / ISO 42001 / GDPR /
 EU AI Act controls, readiness score, evidence), Entitlements, and Agent identity (MCP authorisation, on-behalf-of
 tokens). It never hosts the app. Full definition: [docs/plan/16-product-definition.md](docs/plan/16-product-definition.md).
 

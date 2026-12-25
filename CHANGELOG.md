@@ -1074,6 +1074,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   table and breaks nothing.
 - **Sign-in kits: a step-up route tells a program what its token lacks**, with the `WWW-Authenticate` challenge of RFC 9470
   beside the same 401 and body.
+- **Where an installation runs**: `MATURA_REGION` (chart: `maturad.region`; `matura-compose init --region`) names the place on
+  the trust page, in `/trust.json` and in the policy templates. One installation is one region; the setting is a label. What
+  works while maturad is away is in the [sizing guide](docs/guide/sizing.md#when-maturad-or-its-database-is-away).
 - **`matura audit verify` and `matura audit head`** check a copy of the audit log without asking the server: exports or what
   an audit sink stored, against heads or an older copy kept elsewhere
   ([operators' guide](docs/user-guide/operators.md#how-to-show-the-audit-log-was-not-rewritten)).

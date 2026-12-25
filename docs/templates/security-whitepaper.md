@@ -20,6 +20,9 @@ the Matura control plane (`maturad`) keeps organisations, members, roles, polici
 fine-grained permissions, where used, are kept in OpenFGA. People give their password to Keycloak or to their
 organisation's identity provider; applications receive signed tokens and signed webhooks.
 
+One installation is one region: Matura does not move or copy an organisation's records between regions. An application's
+own data is where that application's database is.
+
 ## 2. Identity and sign-in
 
 - People sign in with {{sign_in_method}}.

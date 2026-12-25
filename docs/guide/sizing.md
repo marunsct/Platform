@@ -119,6 +119,23 @@ the sync. maturad refuses apps' permission questions about the organisation from
 Backups grow with the same data. The only restore time measured so far is for an 11 MB database
 ([backups](backup.md#how-long-a-restore-takes)).
 
+## When maturad or its database is away
+
+Keycloak asks maturad before every token. While maturad or its database is away:
+
+- Nobody new can sign in, and the portal and Matura's API do not work.
+- People who are signed in keep their session. An access token lasts 5 minutes; after that, apps built with the sign-in
+  kits answer 503, and carry on by themselves when maturad is back. An app with another OpenID Connect library does what
+  that library does with a 503.
+- 30 minutes after its last token a session ends, and the person signs in again.
+- API keys are checked through maturad: within a minute, requests with one get 503 too.
+- Nobody gets more access than they had: without maturad's answer there is no token.
+- What was saved stays. Keycloak reports sign-ins later; those it could not report for 10 minutes, or when it restarts,
+  are missing from Matura's audit log, but not from Keycloak's own events.
+
+To shorten outages, give PostgreSQL a standby and run two maturad replicas (the chart's default). On one server a
+restart takes seconds; Keycloak uses the same PostgreSQL there, so when that is away the sign-in pages are too.
+
 ## How to size your installation
 
 1. Start with the defaults and two replicas.
