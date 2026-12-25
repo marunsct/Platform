@@ -126,7 +126,9 @@ public final class MaturaClient {
 
     public Answer tokenContext(Request req) throws IOException, InterruptedException {
         long now = clock.millis();
-        Cached hit = cache.get(req.key());
+        // what a person allowed an outside client ends at once: its answers are not kept
+        boolean kept = !OutsideClients.isOutsideId(req.clientId());
+        Cached hit = kept ? cache.get(req.key()) : null;
         if (hit != null && hit.expiresAt() > now) {
             return hit.answer();
         }
@@ -151,6 +153,9 @@ public final class MaturaClient {
             body.put("idp_alias", req.idpAlias());
         }
         Answer answer = post(endpoint, body);
+        if (!kept) {
+            return answer;
+        }
         cache.put(req.key(), new Cached(answer, now + ttl.toMillis()));
         sweep(now);
         return answer;
@@ -199,6 +204,26 @@ public final class MaturaClient {
         long chosenAt = a.claims().get("chosen_at") instanceof Number n ? n.longValue() : 0;
         return new Choices(mode, items, preselected == null ? null : preselected.toString(),
                 chosen == null ? null : chosen.toString(), chosenAt);
+    }
+
+    /** What to ask the person about an outside client ({@code /internal/v1/outside-client}), not cached. */
+    Answer outsideClient(String userId, String clientId, String resource) throws IOException, InterruptedException {
+        return post(URI.create(base + "/internal/v1/outside-client"), Map.of("user_id", userId, "client_id", clientId,
+                "resource", resource == null ? "" : resource));
+    }
+
+    /** Records what the person allows an outside client ({@code /internal/v1/outside-consent}). */
+    Answer outsideConsent(String userId, String clientId, String clientName, String resource, String tenant,
+                          List<String> permissions, int days) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("user_id", userId);
+        body.put("client_id", clientId);
+        body.put("client_name", clientName == null ? "" : clientName);
+        body.put("resource", resource == null ? "" : resource);
+        body.put("tenant_id", tenant);
+        body.put("permissions", permissions);
+        body.put("days", days);
+        return post(URI.create(base + "/internal/v1/outside-consent"), body);
     }
 
     /** {@link #tenantChoices(String, String, String, String)} without a sign-in session. */

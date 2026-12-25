@@ -27,6 +27,8 @@ import java.util.Map;
  * <p>An organisation the person launched the app in from Matura's portal is an answer given already: maturad returns
  * it as {@code chosen} for this sign-in session and client, and it is used without the page, unless the page was
  * answered later in the session. It is read here only, at an authorisation request, never when a token is refreshed.
+ *
+ * <p>A sign-in to an outside MCP client asks something else in this step, and fails closed: {@link MaturaOutsideClient}.
  */
 public class MaturaOrganisationChooser implements RequiredActionProvider {
 
@@ -112,6 +114,10 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
                 || auth.getAuthNote("END_AFTER_REQUIRED_ACTIONS") != null) {
             return;
         }
+        if (OutsideClients.is(auth.getClient())) {
+            MaturaOutsideClient.evaluate(context);
+            return;
+        }
         String asked = auth.getClientNote(MaturaTokenMapper.TENANT_NOTE);
         if (named(asked)) {
             auth.removeRequiredAction(ID);
@@ -135,6 +141,10 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
 
     @Override
     public void requiredActionChallenge(RequiredActionContext context) {
+        if (OutsideClients.is(context.getAuthenticationSession().getClient())) {
+            MaturaOutsideClient.challenge(context);
+            return;
+        }
         MaturaClient.Choices choices = choices(context);
         if (choices == null || choices.items().isEmpty()) {
             context.success();
@@ -145,6 +155,10 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
 
     @Override
     public void processAction(RequiredActionContext context) {
+        if (OutsideClients.is(context.getAuthenticationSession().getClient())) {
+            MaturaOutsideClient.process(context);
+            return;
+        }
         MaturaClient.Choices choices = choices(context);
         if (choices == null || choices.items().isEmpty()) {
             context.success();

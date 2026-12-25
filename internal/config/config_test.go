@@ -510,3 +510,20 @@ func TestAssistantSettings(t *testing.T) {
 		})
 	}
 }
+
+// TestMCPClientHosts: the hosts Keycloak fetches documents from are names, never addresses or everything.
+func TestMCPClientHosts(t *testing.T) {
+	got, err := clientHosts(" claude.ai, *.Example.com,,vscode.dev ")
+	if want := []string{"claude.ai", "*.example.com", "vscode.dev"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("hosts: %v %v, want %v", got, err, want)
+	}
+	if got, err := clientHosts(""); err != nil || got != nil {
+		t.Errorf("none: %v %v", got, err)
+	}
+	for _, wrong := range []string{"*", "*.", "localhost", "a.localhost", "127.0.0.1", "169.254.169.254", "[::1]", "https://claude.ai",
+		"claude.ai/x", "claude.ai:443", "a.*.com"} {
+		if got, err := clientHosts(wrong); err == nil {
+			t.Errorf("%q was taken: %v", wrong, got)
+		}
+	}
+}

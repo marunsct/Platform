@@ -39,6 +39,7 @@ form is あなた only where it is needed to tell whose. Long vowels are written
 | second factor | 2要素認証 | 二段階認証 |
 | passkey; API key | パスキー; APIキー | |
 | connect, disconnect (Google, GitHub) | 連携, 連携を解除 | 接続 |
+| connected program (an outside MCP client); allow | 連携中のプログラム; 許可 | |
 | revoke: an API key; an invitation or role | 失効させる; 取り消す | 削除 |
 | remove (a member from an organisation) | 外す | 削除 |
 | delete; deactivate | 削除; 無効にする | |

@@ -44,10 +44,13 @@ type Config struct {
 	// OperatorSecondFactor says whether operator access takes proof of a second factor: required or off
 	// (MATURA_OPERATOR_SECOND_FACTOR); empty: the installation's default (store.OperatorSecondFactorDefault).
 	OperatorSecondFactor string
-	Auth                 string // oidc or dev
-	KEK                  string // base64 key-encryption key for stored secrets
-	KEKProvider          string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
-	InternalToken        string // shared with Keycloak's Matura extension for /internal/v1
+	// MCPClientHosts are the hosts outside MCP clients may come from (MATURA_MCP_CLIENT_HOSTS; docs/guide/mcp-clients.md);
+	// none: no program nobody registered gets a token.
+	MCPClientHosts []string
+	Auth           string // oidc or dev
+	KEK            string // base64 key-encryption key for stored secrets
+	KEKProvider    string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
+	InternalToken  string // shared with Keycloak's Matura extension for /internal/v1
 	// InternalTokenPrevious are earlier internal tokens still accepted (MATURA_INTERNAL_TOKEN_PREVIOUS, comma
 	// separated), for changing the token without a sign-in outage.
 	InternalTokenPrevious []string
@@ -450,6 +453,9 @@ func FromEnv() (Config, error) {
 	if v := c.OperatorSecondFactor; v != "" && v != "required" && v != "off" {
 		return c, fmt.Errorf("MATURA_OPERATOR_SECOND_FACTOR must be required or off, got %q", v)
 	}
+	if c.MCPClientHosts, err = clientHosts(os.Getenv("MATURA_MCP_CLIENT_HOSTS")); err != nil {
+		return c, err
+	}
 	c.TenantSignup = strings.ToLower(getenv("MATURA_TENANT_SIGNUP", "open"))
 	if c.TenantSignup != "open" && c.TenantSignup != "operators" {
 		return c, fmt.Errorf("MATURA_TENANT_SIGNUP must be open or operators, got %q", c.TenantSignup)
@@ -814,4 +820,23 @@ func metricsAddr() string {
 		return v
 	}
 	return ":6006"
+}
+
+var clientHostRE = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$`)
+
+// clientHosts reads MATURA_MCP_CLIENT_HOSTS, names separated by commas. Keycloak fetches documents from these hosts, so an
+// address, a name without a dot and a pattern for everything are refused.
+func clientHosts(raw string) ([]string, error) {
+	var out []string
+	for _, h := range strings.Split(raw, ",") {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if !clientHostRE.MatchString(h) || strings.HasSuffix(h, ".localhost") {
+			return nil, fmt.Errorf("MATURA_MCP_CLIENT_HOSTS: %q is not a host name such as claude.ai or *.example.com", h)
+		}
+		out = append(out, h)
+	}
+	return out, nil
 }

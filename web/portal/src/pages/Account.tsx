@@ -20,6 +20,7 @@ const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) =
 const Approvals = lazy(() => import("./account/Approvals").then((m) => ({ default: m.Approvals })));
 
 const ApiKeys = lazy(() => import("./account/ApiKeys").then((m) => ({ default: m.ApiKeys })));
+const Clients = lazy(() => import("./account/Clients").then((m) => ({ default: m.Clients })));
 
 const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
 const keycloak = (issuer: string) => issuer.replace(/\/$/, "") + "/account";
@@ -275,6 +276,9 @@ export function AccountPage() {
         </Section>
         <Suspense fallback={null}>
           <ApiKeys />
+        </Suspense>
+        <Suspense fallback={null}>
+          <Clients />
         </Suspense>
         <Appearance />
         {me.data ? <MyData user={me.data.user} /> : null}

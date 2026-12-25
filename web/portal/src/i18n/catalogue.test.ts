@@ -19,7 +19,7 @@ const TRANSLATED = [
   ...["AssistantGate", "CommandPalette", "CreateTenant", "Launcher", "NotMember", "OrganisationSwitcher", "PendingDeletion", "Rail", "SecondFactor", "Shell"].map((f) => `app/${f}.tsx`),
   ...["SignInMethods", "startup", "states", "TopBar", "UserFrame", "UserShell", "WaitingApprovals"].map((f) => `app/${f}.tsx`),
   "operator/status.tsx",
-  ...["Account", "Home", "Join", "NotFound", "Organisations", "OrgPortal", "Overview", "account/ApiKeys", "account/Approvals"].map((f) => `pages/${f}.tsx`),
+  ...["Account", "Home", "Join", "NotFound", "Organisations", "OrgPortal", "Overview", "account/ApiKeys", "account/Approvals", "account/Clients"].map((f) => `pages/${f}.tsx`),
   ...sources.map((s) => s.name).filter((f) => /^ui\/.*x$/.test(f)),
 ];
 

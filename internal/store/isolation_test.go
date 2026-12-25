@@ -104,6 +104,9 @@ var tenantTables = []tenantTable{
 	{name: "api_key", column: "tenant_id", seed: `INSERT INTO api_key (id, tenant_id, holder_id, app_id, name, prefix, key_hash,
 		permissions, created_by, expires_at) VALUES (gen_random_uuid(), '{t}', '{u}', '{app}', 'K', 'mk_', decode(md5('k{t}'), 'hex'),
 		'{}', '{u}', now() + interval '1 day')`},
+	{name: "outside_consent", column: "tenant_id", seed: `INSERT INTO outside_consent (id, tenant_id, client_id, client_name,
+		user_id, app_id, permissions, expires_at) VALUES (gen_random_uuid(), '{t}', 'https://{t}.example/c.json', 'C', '{u}',
+		'{app}', '{}', now() + interval '1 day')`},
 	{name: "tenant_key", column: "tenant_id", seed: `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
 		VALUES ('{t}', 1, '\x01', 'installation', 'active')`},
 	{name: "tenant_key_provider", column: "tenant_id", seed: `INSERT INTO tenant_key_provider (tenant_id, provider, key_ref,

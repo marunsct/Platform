@@ -78,6 +78,8 @@ func (s *Server) internalHandlers() []route {
 	return []route{
 		{"POST /internal/v1/token-context", s.tokenContext},
 		{"POST /internal/v1/tenant-choices", s.tenantChoices},
+		{"POST /internal/v1/outside-client", s.outsideClient},   // outsideclients.go
+		{"POST /internal/v1/outside-consent", s.outsideConsent}, // outsideclients.go
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
 		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},

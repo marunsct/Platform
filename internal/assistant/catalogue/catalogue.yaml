@@ -55,6 +55,8 @@ operations:
   listMyConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   grantConsent: {class: never, note: "consenting to an agent acting for you is the person's own act on the consent screen"}
   withdrawMyConsent: {class: change, card: "Withdraw your consent for agent {id}", resolve: {id: agent}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  listMyClientConsents: {class: read, doc: "guide/mcp-clients.md#see-and-end-what-is-connected"}
+  withdrawMyClientConsent: {class: change, card: "Disconnect an outside program", doc: "guide/mcp-clients.md#see-and-end-what-is-connected"}
   listMyAPIKeys: {class: read, doc: "guide/api-keys.md#make-a-key"}
   createMyAPIKey: {class: handoff, page: /account, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "a credential of the person's own; shown once in the portal"}
   revokeMyAPIKey: {class: sensitive, confirm: confirm, card: "Revoke your API key {id}", doc: "guide/api-keys.md#make-a-key"}
@@ -177,6 +179,8 @@ operations:
   getAPIKeyOptions: {class: read, doc: "guide/api-keys.md#make-a-key"}
   createAgentAPIKey: {class: handoff, page: /t/$tid/agents, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "shown once in the portal"}
   revokeAPIKey: {class: sensitive, confirm: confirm, card: "Revoke the API key {id}", doc: "guide/api-keys.md#what-an-organisation-decides"}
+  listClientConsents: {class: read, doc: "guide/mcp-clients.md#see-and-end-what-is-connected"}
+  withdrawClientConsent: {class: change, card: "Disconnect a member's outside program", doc: "guide/mcp-clients.md#see-and-end-what-is-connected"}
   listAgentConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
   listAgentOversight: {class: read, doc: "guide/agents.md#what-an-agent-did"}
   withdrawAgentConsent: {class: change, card: "Withdraw {cid}'s consent for the agent {id}", resolve: {id: agent, cid: member}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
@@ -454,6 +458,8 @@ operations:
 
   # Keycloak's calls to maturad, and SCIM provisioning: never through the assistant
   getTenantChoices: {class: never}
+  getOutsideClientRequest: {class: never}
+  grantOutsideConsent: {class: never, note: "allowing a program is the person's own act, in its sign-in"}
   getTokenContext: {class: never}
   getMFAPolicy: {class: never}
   checkSignInPolicy: {class: never}

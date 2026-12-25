@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 
 /** Names of products and protocols, keys, and what the fake maturad's data holds. */
-const NAMES = /Powered by Matura|Matura|API|Google|GitHub|English|Ctrl|Esc|Ann|Acme|Notes|Devflow|viewer|invoice\.send|script|abcd|acme|[\w.+-]+@[\w.-]+/g;
+const NAMES = /Powered by Matura|https?:\/\/[\w./]+|notes\.test|Matura|API|Google|GitHub|English|Ctrl|Esc|Ann|Acme|Notes|Devflow|viewer|invoice\.send|script|abcd|acme|[\w.+-]+@[\w.-]+/g;
 
 /** What is on the page in Latin letters, and in what a screen reader or a pointer is told. */
 function english(): string[] {
@@ -39,6 +39,7 @@ const member = (over: Routes = {}): Routes => ({
   "GET /v1/portal/acme/apps": { body: { items: [{ app: "notes", name: "Notes", url: "https://notes.test/", roles: ["viewer"], state: "ready" }] } },
   "GET /v1/me/approvals": { body: { items: [request, { ...request, id: "a2" }] } },
   "GET /v1/me/api-keys": { body: { items: [{ id: "k1", name: "script", app: "notes", app_name: "Notes", tenant_id: "t1", tenant_name: "Acme", prefix: "abcd", permissions: ["invoice.send"], created_at: "2026-01-01T00:00:00Z", expires_at: "2027-01-01T00:00:00Z", last_used_at: null }] } },
+  "GET /v1/me/client-consents": { body: { items: [{ id: "c1", client_id: "https://notes.test/client.json", client_name: "Notes", client_host: "notes.test", tenant_name: "Acme", user_name: "Ann", app_name: "Devflow", permissions: ["invoice.send"], expires_at: "2027-01-01T00:00:00Z", last_used_at: null }] } },
   "GET /v1/me/mfa": { body: { configured: true, required: true, required_by: ["Acme"] } },
   "GET /v1/me/identities": {
     body: {

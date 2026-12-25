@@ -14,7 +14,11 @@ KINDS = ("human", "service", "agent")
 
 @dataclass(frozen=True)
 class Actor:
-    """The agent acting for the token's subject in a delegated token (the ``act`` claim, RFC 8693 §4.1)."""
+    """Who acts for the token's subject in a delegated token (the ``act`` claim, RFC 8693 §4.1).
+
+    ``kind`` is ``agent`` or ``service``, an organisation's own, or ``client``: an outside program the person connected
+    (``client_id`` is then the https address that describes it).
+    """
 
     sub: str
     kind: str = "agent"
@@ -24,7 +28,7 @@ class Actor:
     def from_claim(cls, act: Any) -> Actor | None:
         if not isinstance(act, dict) or not act.get("sub"):
             return None
-        kind = act.get("kind") if act.get("kind") in ("service", "agent") else "agent"
+        kind = act.get("kind") if act.get("kind") in ("service", "agent", "client") else "agent"
         return cls(sub=str(act["sub"]), kind=kind, client_id=act.get("client_id"))
 
 
@@ -52,7 +56,7 @@ class Principal:
     permissions are what the app's code declares (ADR 0008).
 
     ``kind`` is what ``user_id`` is: ``human``, ``service`` (a tenant service account) or ``agent`` (an AI agent).
-    ``actor`` is set on a delegated token: an agent acting for the person in ``user_id``; its ``permissions`` are
+    ``actor`` is set on a delegated token: an agent or outside program acting for the person in ``user_id``; its ``permissions`` are
     already only those both have. Record both in your audit log.
     ``api_key`` is set when the request came with an API key, not a token: ``user_id`` is then its holder.
     """

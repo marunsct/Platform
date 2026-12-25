@@ -96,9 +96,11 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
         String tenant = asked == null ? cs.getNote(TENANT_NOTE) : asked;
         // a workspace belongs to one organisation: with one named here, only the workspace remembered for it
         String workspace = asked == null ? cs.getNote(WORKSPACE_NOTE) : cs.getNote(WORKSPACE_OF_NOTE + asked);
+        boolean outside = OutsideClients.is(cs.getClient());
+        String audience = outside ? outsideResource(cs, session) : requestedAudience(session);
         MaturaClient.Request req = new MaturaClient.Request(user.getId(), user.getEmail(), user.isEmailVerified(), name,
                 user.getFirstAttribute("locale"), cs.getClient().getClientId(), tenant,
-                workspace, userSession.getStarted() * 1000L, lastUse, requestedAudience(session),
+                workspace, userSession.getStarted() * 1000L, lastUse, audience,
                 sessionLevel(userSession, cs), userSession.getNote(IDENTITY_PROVIDER_NOTE));
         MaturaClient.Answer answer;
         try {
@@ -113,6 +115,11 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
             if ("session_expired".equals(answer.refusal())) {
                 // the tenant's session limits are over: end the SSO session so the next sign-in asks again
                 session.sessions().removeUserSession(session.getContext().getRealm(), userSession);
+            }
+            if (outside) {
+                // what OAuth calls a grant that is no longer good: MCP clients then send the person to sign in again
+                throw new ErrorResponseException(OAuthErrorException.INVALID_GRANT, answer.refusal(),
+                        Response.Status.BAD_REQUEST);
             }
             throw new ErrorResponseException(OAuthErrorException.ACCESS_DENIED, answer.refusal(), Response.Status.FORBIDDEN);
         }
@@ -248,6 +255,26 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
             }
         }
         return null;
+    }
+
+    /**
+     * The resource an outside client's token is for: what the token request names, which must be what the sign-in named
+     * (RFC 8707), else what the sign-in named. Null when neither did.
+     */
+    private static String outsideResource(AuthenticatedClientSessionModel cs, KeycloakSession session) {
+        String signIn = cs.getNote(MaturaOutsideClient.RESOURCE_NOTE);
+        HttpRequest req = session.getContext().getHttpRequest();
+        MultivaluedMap<String, String> form = req != null && "POST".equals(req.getHttpMethod())
+                ? req.getDecodedFormParameters() : null;
+        String asked = form == null ? null : first(form, "resource");
+        if (asked == null || signIn == null) {
+            return asked == null ? signIn : asked;
+        }
+        if (!OutsideClients.sameResource(asked, signIn)) {
+            throw new ErrorResponseException("invalid_target", "the resource is not the one the sign-in named",
+                    Response.Status.BAD_REQUEST);
+        }
+        return asked;
     }
 
     private static long parseLong(String s) {

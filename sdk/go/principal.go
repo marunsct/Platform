@@ -39,11 +39,11 @@ type Claims struct {
 	Raw             map[string]any
 }
 
-// Actor is the agent acting for the token's subject in a delegated token (the act claim, RFC 8693 §4.1).
+// Actor is who acts for the token's subject in a delegated token (the act claim, RFC 8693 §4.1).
 type Actor struct {
-	Sub      string // the agent's user id
-	Kind     string // service or agent
-	ClientID string // the agent's client id
+	Sub      string // the agent's user id, or the id an outside program acts under
+	Kind     string // service or agent; client: an outside program the person connected
+	ClientID string // the client id: of an outside program the https address that describes it
 }
 
 func actorOf(v any) *Actor {
@@ -52,8 +52,8 @@ func actorOf(v any) *Actor {
 		return nil
 	}
 	a := &Actor{Sub: str(m["sub"]), Kind: "agent", ClientID: str(m["client_id"])}
-	if m["kind"] == "service" {
-		a.Kind = "service"
+	if m["kind"] == "service" || m["kind"] == "client" {
+		a.Kind = str(m["kind"])
 	}
 	return a
 }

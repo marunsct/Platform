@@ -18,6 +18,7 @@ const ChangeRoles = lazy(() => import("./agents/ChangeRoles").then((m) => ({ def
 
 const AgentKeys = lazy(() => import("./agents/ApiKeys").then((m) => ({ default: m.AgentKeys })));
 
+const Clients = lazy(() => import("./account/Clients").then((m) => ({ default: m.Clients })));
 const Activity = lazy(() => import("./agents/Activity").then((m) => ({ default: m.Activity })));
 
 /** The credentials, shown once: closing the dialog forgets them. */
@@ -281,6 +282,13 @@ function AgentsContent() {
           );
         }}
       </QueryView>
+      {canManage ? (
+        <Suspense fallback={null}>
+          <div className="mt-8">
+            <Clients tid={tid} />
+          </div>
+        </Suspense>
+      ) : null}
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
       {agents.data && search.agent ? (
         <Suspense fallback={null}>
