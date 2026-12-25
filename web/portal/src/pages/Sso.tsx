@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, CheckCircle2, Globe, KeyRound, Plus, RefreshCw } from "lucide-react";
@@ -15,6 +15,8 @@ import { cleared, prefill } from "../lib/prefill";
 import { TENANT_ROLES, type SSOConnection, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, RadioCards, Section, Select, Switch, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
+
+const Guide = lazy(() => import("./sso/Guide").then((m) => ({ default: m.Guide })));
 
 function DomainsSection() {
   const { ep } = useApp();
@@ -259,6 +261,8 @@ function ConnectionSection() {
   const { tid, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
+  // undefined until it is first opened: it is loaded then, and stays, so that closing it gives the focus back
+  const [guide, setGuide] = useState<boolean>();
   const [form, setForm] = useState<SSOInput | null>(null);
   // the connection as it was when its form was opened; null: a new one is connected
   const [editing, setEditing] = useState<SSOConnection | null>(null);
@@ -321,6 +325,11 @@ function ConnectionSection() {
     setForm(values);
   };
   const startConnecting = () => openForm(null, { ...blank });
+  const connectFromGuide = (protocol: SSOProtocol) => {
+    setGuide(false);
+    openForm(null, { ...blank, protocol });
+    if (protocol === "saml") setSource("file"); // the steps end with one
+  };
   const startEditing = (c: SSOConnection) => {
     openForm(c, {
       protocol: c.protocol,
@@ -379,7 +388,12 @@ function ConnectionSection() {
               <EmptyState
                 icon={<KeyRound />}
                 title="Not connected"
-                action={isOwner ? <Button variant="primary" icon={<Plus aria-hidden className="size-3.5" />} onClick={startConnecting}>Connect an identity provider</Button> : undefined}
+                action={
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {isOwner ? <Button variant="primary" icon={<Plus aria-hidden className="size-3.5" />} onClick={startConnecting}>Connect an identity provider</Button> : null}
+                    <Button onClick={() => setGuide(true)}>Set-up steps</Button>
+                  </div>
+                }
               >
                 Okta, Microsoft Entra ID, Google Workspace, JumpCloud or any OIDC or SAML provider.
               </EmptyState>
@@ -410,7 +424,11 @@ function ConnectionSection() {
                   ) : null}
                 </div>
                 <p className="text-body text-fg-muted">
-                  Give these to your identity provider's administrator.{" "}
+                  Give these to your identity provider's administrator, or send the{" "}
+                  <button type="button" className="rounded-sm text-accent-text underline" onClick={() => setGuide(true)}>
+                    Set-up steps
+                  </button>
+                  .{" "}
                   {c.jit_provisioning === "off" ? (
                     "Only people who are members already get in through it."
                   ) : (
@@ -460,6 +478,11 @@ function ConnectionSection() {
           }
         </QueryView>
       </Section>
+      {guide !== undefined && conn.data !== undefined ? (
+        <Suspense fallback={null}>
+          <Guide open={guide} connection={conn.data} onClose={() => setGuide(false)} onConnect={connectFromGuide} />
+        </Suspense>
+      ) : null}
       <FormDialog
         open={form !== null}
         onClose={() => setForm(null)}

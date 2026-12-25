@@ -1054,6 +1054,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Set-up steps for single sign-on.** **Single sign-on** shows what to do at the identity provider, with the
+  organisation's own values before anything is connected, and a message to copy for the IT administrator.
+  `GET /v1/tenants/{tid}/sso/setup` (preview) has the values ([guide](docs/guide/sso.md#what-your-it-administrator-needs)).
 - **SAML metadata from a file.** Where Keycloak cannot fetch the identity provider's metadata, an owner uploads the file under
   **Single sign-on**, or sends it as `metadata_xml` (`POST` and `PUT /v1/tenants/{tid}/sso`). The page shows the upload's date
   and when the signing certificate expires; `…/sso:refresh` answers 409 `metadata-uploaded` for such a connection

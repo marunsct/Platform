@@ -404,10 +404,11 @@ Okta or Microsoft Entra ID).
 1. Open **Single sign-on**. Click **Add domain**, type your email domain and click **Add**.
 2. Add the shown **TXT record** (name and value) to your domain's DNS. Ask whoever manages your domain.
 3. Click **Check now**. DNS changes can take a while. Try again later if needed.
-4. As an owner, click **Connect an identity provider**. Choose **OpenID Connect** or **SAML 2.0**, fill in the
+4. Click **Set-up steps** to see what to do at your identity provider. **Copy the message** gives you the steps to send
+   to your IT administrator. Then, as an owner, click **Connect an identity provider**. Choose **OpenID Connect** or **SAML 2.0**, fill in the
    fields your identity provider gave you, and click **Connect**.
-5. Copy the shown addresses (such as the **Redirect URI**) into your identity provider.
-6. Test by signing in through it.
+5. If your identity provider does not have them yet, copy the shown addresses (such as the **Redirect URI**) into it.
+6. Test by signing in through it: **Set-up steps** says how.
 7. Optional, owners only: turn **Create accounts at first sign-in** off if only people you invited, or your directory
    added, should get in.
 8. Optional, owners only: in **Settings**, tick **Require single sign-on**. Owners keep a password or passkey sign-in,

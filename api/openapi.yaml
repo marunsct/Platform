@@ -11082,6 +11082,58 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tenants/{tid}/sso/setup:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getSSOSetup
+      x-stability: preview
+      summary: What to enter at the identity provider
+      description: |
+        Owners and admins of a company tenant. The values an identity provider's administrator needs, also before
+        anything is connected: the connection made later has the same ones. None is a secret.
+      tags: [sso]
+      responses:
+        '200':
+          description: The values.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirect_uri, entity_id, idp_hint, scim_base_url, domains]
+                properties:
+                  redirect_uri:
+                    type: string
+                    description: OIDC redirect URI, or SAML assertion consumer service URL.
+                  entity_id:
+                    type: string
+                    description: SAML service provider entity id.
+                  sp_metadata_url:
+                    type: string
+                    description: SAML service provider metadata. Only once a SAML connection exists; before, nothing answers there.
+                  idp_hint:
+                    type: string
+                    description: The `kc_idp_hint` that leads to this identity provider once it is connected.
+                  scim_base_url:
+                    type: string
+                    description: The address for SCIM provisioning. Its token is made and sent separately.
+                  domains:
+                    type: array
+                    description: The tenant's verified domains. Only their addresses can sign in through the connection.
+                    items:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/sso:refresh:
     parameters:
       - $ref: '#/components/parameters/tid'

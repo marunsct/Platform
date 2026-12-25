@@ -58,7 +58,21 @@ You need an owner account and a verified domain. Admins can see the connection b
 verified domains, your owners included, without asking for a second factor they set up in Matura. Give access to its
 administration only to people you would trust as owners. If an earlier version let an admin create your connection,
 an owner should check that it points where you expect (`sso.created` in the audit log shows who made it). Create an application in your IdP first, using the
-values Matura shows after you connect (you can delete and re-create the connection while you set it up).
+values Matura shows under **Set-up steps** on the portal's **Single sign-on** page, or after you connect.
+
+### What your IT administrator needs
+
+**Set-up steps** lists what to do at the identity provider, by SAML or OpenID Connect, with your organisation's values,
+before anything is connected. **Copy the message** gives the same as text to send to the person who runs it. It holds no
+secret. They send back the SAML metadata file, or for OpenID Connect the issuer URL and client ID by mail and the client
+secret by a way you trust, not by mail. The steps are the same for every provider: names in its console may differ.
+
+`GET /v1/tenants/$TID/sso/setup` (owners and admins) has the values: `redirect_uri`, `entity_id`, `idp_hint`,
+`scim_base_url` and your verified `domains`. `sp_metadata_url` appears once a SAML connection exists; before that,
+enter the entity ID and the assertion consumer service URL (`redirect_uri`) by hand.
+
+To test the connection, open the portal in a private window, add `&kc_idp_hint=t-<slug>` (the `idp_hint`) to the end of
+the sign-in page's address, and press Enter.
 
 ### OIDC (Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak…)
 

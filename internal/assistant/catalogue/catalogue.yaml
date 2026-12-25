@@ -445,6 +445,7 @@ operations:
   verifyDomain: {class: change, card: "Check the DNS record of {domain} now", doc: "guide/sso.md#1-prove-you-own-your-email-domain"}
   deleteDomain: {class: sensitive, confirm: confirm, card: "Remove the email domain {domain}", doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
   getSSO: {class: read, doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
+  getSSOSetup: {class: read, doc: "guide/sso.md#2-connect-the-identity-provider"}
   createSSO: {class: handoff, page: /t/$tid/sso, doc: "guide/sso.md#2-connect-the-identity-provider", note: "needs the identity provider's client secret typed in"}
   deleteSSO: {class: sensitive, confirm: organisation, card: "Disconnect the identity provider", doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
   updateSSO: {class: sensitive, confirm: organisation, card: "Change who may sign in through single sign-on, or require it", doc: "guide/sso.md#6-require-single-sign-on"}

@@ -43,16 +43,22 @@ test("owner connects an identity provider; its people sign in and join", async (
   // the domain's date, not the section "Verified domains" (redesign §7.2) that ends with it
   await expect(page.getByText(/^Verified (?!domains).*\d{4}$/)).toBeVisible();
 
-  await page.getByRole("button", { name: "Connect an identity provider" }).click();
+  // the set-up steps have the values before anything is connected, and lead to the form
+  const hint = `t-sso-${run}`;
   const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Set-up steps" }).click();
+  await dialog.getByRole("tab", { name: "OpenID Connect" }).click();
+  const redirect = new RegExp(`https?://\\S+/broker/${hint}/endpoint`).exec(await dialog.getByLabel("Message for your IT administrator").inputValue())?.[0];
+  expect(redirect).toBeTruthy();
+  await dialog.getByRole("button", { name: "Enter the client's values" }).click();
   await dialog.getByLabel("Name shown on the sign-in page").fill("Mock IdP");
   await dialog.getByLabel("Issuer URL").fill(`${MOCKIDP}/.well-known/openid-configuration`);
   await dialog.getByLabel("Client ID").fill("matura");
   await dialog.getByLabel("Client secret").fill("matura-secret");
   await dialog.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByText("Identity provider connected")).toBeVisible({ timeout: 20_000 });
-  const hint = `t-sso-${run}`;
   await expect(page.getByText(hint, { exact: true })).toBeVisible();
+  await expect(page.getByText(redirect!, { exact: true })).toBeVisible();
 
   // the portal starts the sign-in; the app would add kc_idp_hint, here the test does
   const person = await fresh();
