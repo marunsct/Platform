@@ -688,7 +688,12 @@ func TestBearer(t *testing.T) {
 	b.do("POST", "/api/notes", nil, "Authorization", good).wantBody(t, inAcme) // no cookie, so no cross-site rule
 	b.do("GET", "/api/notes", nil, "Authorization", token(maturatest.TokenOptions{TenantID: acme})).want(t, 403, "forbidden")
 	b.do("GET", "/api/notes", nil, "Authorization", token(maturatest.TokenOptions{Perms: []string{"*"}})).want(t, 403, "no_organisation")
-	b.do("GET", "/api/secret", nil, append([]string{"Authorization", good}, page...)...).want(t, 401, "step_up_required")
+	weak := b.do("GET", "/api/secret", nil, append([]string{"Authorization", good}, page...)...)
+	weak.want(t, 401, "step_up_required")
+	if got := weak.Header.Get("WWW-Authenticate"); got !=
+		`Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"` {
+		t.Errorf("the challenge is %q", got)
+	}
 	b.do("GET", "/notes", nil, "Authorization", good).want(t, 401, "signed_out")
 	in := a.signedIn(plan{})
 	for _, h := range []string{"Bearer x", "bearer", "Bearer ", token(maturatest.TokenOptions{TenantID: acme, Audience: "billing"}),

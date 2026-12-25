@@ -5,6 +5,10 @@ Save its report, deal with what it leaves to you, then upgrade again without res
 {{- else -}}
 Matura is starting. The database was migrated by the Job that runs before each install and upgrade.
 {{- end }}
+{{- if and .Release.IsUpgrade (include "matura.realmUpdate" .) }}
+The realm "{{ include "matura.realmName" . }}" was brought up to date. What changed:
+  kubectl logs job/{{ include "matura.fullname" . | trunc 50 | trimSuffix "-" }}-realm-update
+{{- end }}
 
   maturad:  {{ .Values.publicURL }}
   portal:   {{ .Values.publicURL }}/portal/

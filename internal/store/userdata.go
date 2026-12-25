@@ -28,6 +28,8 @@ type UserData struct {
 	Identities []UserIdentity `json:"identities"`
 	// APIKeys describes their API keys that were not revoked, without the keys (apikeys.go).
 	APIKeys []APIKey `json:"api_keys"`
+	// Approvals are what apps asked the person to approve for an agent in the last 90 days (approvals.go).
+	Approvals []Approval `json:"approvals"`
 }
 
 // UserMembership is a membership with its tenant's name, in any state.
@@ -110,17 +112,22 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			apiKeyListed+` ORDER BY k.created_at, k.id`, userID)); err != nil {
 			return err
 		}
+		if out.Approvals, err = exportUserApprovals(ctx, tx, userID); err != nil {
+			return err
+		}
 		return audit(ctx, tx, uuid.Nil, "user.exported", "users/"+userID.String(), map[string]any{
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
 			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
 			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities),
-			"api_keys": len(out.APIKeys)})
+			"api_keys":  len(out.APIKeys),
+			"approvals": len(out.Approvals)})
 	})
 	if err == nil {
 		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
 	}
 	out.Assistant, out.Identities = nonNilSlice(out.Assistant), nonNilSlice(out.Identities)
 	out.APIKeys = nonNilSlice(out.APIKeys)
+	out.Approvals = nonNilSlice(out.Approvals)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)
 	return out, err

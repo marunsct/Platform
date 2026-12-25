@@ -5,8 +5,10 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -236,7 +238,7 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 // replaceSSO is PUT /v1/tenants/{tid}/sso: new identity-provider settings for the connection (owners; If-Match
 // optional). Keycloak's provider is updated in place, so account links stay, and so do sso_only and
 // jit_provisioning. An omitted client_secret keeps the stored one; an omitted display_name, default_tenant_role or
-// SAML attribute name keeps the current one.
+// SAML attribute name keeps the current one, and so do both kinds of metadata left out when a file was uploaded.
 func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -259,6 +261,13 @@ func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 	if !s.needKeycloak(w) {
 		return
 	}
+	// one change at a time: a change that keeps Keycloak's settings must not put old ones back over new ones
+	release, err := s.store.LockSSOSetup(r.Context(), tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	defer release()
 	cur, err := s.store.GetSSO(r.Context(), sc, tid)
 	if err != nil {
 		s.fail(w, r, err)
@@ -283,6 +292,19 @@ func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
 		keep(&in.EmailAttribute, cur.Config["email_attribute"])
 		keep(&in.FirstNameAttr, cur.Config["first_name_attribute"])
 		keep(&in.LastNameAttr, cur.Config["last_name_attribute"])
+		if in.MetadataURL == "" && in.MetadataXML == "" && cur.Config["metadata_source"] == metadataFromFile {
+			idp, err := s.kc.IdentityProvider(r.Context(), cur.Alias)
+			switch {
+			case errors.Is(err, keycloak.ErrNotFound):
+				s.fail(w, r, &store.InvalidError{Msg: "the identity provider's settings are gone from Keycloak: " +
+					"upload the metadata file again"})
+				return
+			case err != nil:
+				s.kcFail(w, r, err)
+				return
+			}
+			in.uploaded = &uploadedMetadata{settings: idp.Config, stored: cur.Config}
+		}
 	}
 	secret := in.ClientSecret
 	if in.Protocol == "oidc" && secret == "" {
@@ -324,9 +346,20 @@ func (s *Server) refreshSSO(w http.ResponseWriter, r *http.Request) {
 	if !s.needKeycloak(w) {
 		return
 	}
+	release, err := s.store.LockSSOSetup(r.Context(), tid) // as replaceSSO
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	defer release()
 	cur, err := s.store.GetSSO(r.Context(), sc, tid)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if cur.Config["metadata_source"] == metadataFromFile {
+		problem(w, http.StatusConflict, "metadata-uploaded", "this connection's metadata was uploaded as a file, so "+
+			"there is nothing to read again: upload the new file")
 		return
 	}
 	in := ssoIn{Protocol: cur.Protocol, DisplayName: cur.DisplayName}
@@ -379,8 +412,7 @@ func (s *Server) putIdentityProvider(w http.ResponseWriter, r *http.Request, tid
 		s.fail(w, r, err)
 		return store.SSOUpdate{}, false
 	case errors.Is(err, keycloak.ErrNotFound) || isBadRequest(err):
-		problem(w, http.StatusUnprocessableEntity, "invalid",
-			"Keycloak could not read the identity provider's discovery document or metadata at that URL")
+		problem(w, http.StatusUnprocessableEntity, "invalid", unreadableMetadata)
 		return store.SSOUpdate{}, false
 	case err != nil:
 		s.kcFail(w, r, err)
@@ -493,11 +525,44 @@ type ssoIn struct {
 	DiscoveryURL      string `json:"discovery_url"` // OIDC: issuer or its /.well-known/openid-configuration
 	ClientID          string `json:"client_id"`
 	ClientSecret      string `json:"client_secret"`
-	MetadataURL       string `json:"metadata_url"` // SAML
+	MetadataURL       string `json:"metadata_url"` // SAML: this or metadata_xml
+	MetadataXML       string `json:"metadata_xml"`
 	EmailAttribute    string `json:"email_attribute"`
 	FirstNameAttr     string `json:"first_name_attribute"`
 	LastNameAttr      string `json:"last_name_attribute"`
 	DefaultTenantRole string `json:"default_tenant_role"`
+
+	uploaded *uploadedMetadata // set by replaceSSO when the metadata uploaded earlier stays
+}
+
+// uploadedMetadata is what is left of a SAML metadata file, which is not kept: what Keycloak read from it, and the
+// connection's stored config.
+type uploadedMetadata struct{ settings, stored map[string]string }
+
+const (
+	// metadataFromFile is metadata_source in the config of a connection whose metadata was uploaded; one made from an
+	// address has none.
+	metadataFromFile   = "file"
+	maxMetadataFile    = 256 << 10
+	unreadableMetadata = "Keycloak could not read the identity provider's discovery document or metadata"
+)
+
+// checkMetadataFile refuses what is no SAML metadata before Keycloak sees it. It looks at the text only: Keycloak's
+// parser is the one that reads the XML. Bytes that are not UTF-8 have become U+FFFD when the request was decoded.
+func checkMetadataFile(file string) error {
+	refuse := func(msg string) error { return &store.InvalidError{Msg: "metadata_xml " + msg} }
+	upper := strings.ToUpper(file)
+	switch {
+	case len(file) > maxMetadataFile:
+		return refuse("is larger than 256 kB")
+	case strings.ContainsAny(file, "\x00\uFFFD"):
+		return refuse("is not UTF-8 text")
+	case strings.Contains(upper, "<!DOCTYPE") || strings.Contains(upper, "<!ENTITY"):
+		return refuse("must not contain a document type declaration")
+	case !strings.Contains(file, "EntityDescriptor"):
+		return refuse("is not SAML metadata: it has no EntityDescriptor")
+	}
+	return nil
 }
 
 func checkIdPURL(field, raw string) (string, error) {
@@ -508,37 +573,91 @@ func checkIdPURL(field, raw string) (string, error) {
 	return u.String(), nil
 }
 
-// idpServerURLs are the settings of an imported identity provider that Keycloak itself calls.
+// idpServerURLs are the settings of an imported identity provider that Keycloak itself calls. (With single logout between
+// servers, singleLogoutServiceUrl would be one more.)
 var idpServerURLs = []string{"tokenUrl", "jwksUrl", "userInfoUrl", "logoutUrl", "tokenIntrospectionUrl",
 	"artifactResolutionServiceUrl", "metadataDescriptorUrl"}
 
-// importIdP has Keycloak read a tenant's discovery document or metadata. Keycloak does the fetching, so maturad
-// checks first that the URL, and then that the endpoints found there, are targets a tenant may name (§9.5). A refusal
-// reads like a document Keycloak could not read.
-func (s *Server) importIdP(ctx context.Context, protocol, fromURL string) (map[string]string, error) {
-	check := func(u string) error {
-		err := s.outbound.CheckURL(ctx, u)
-		if err != nil {
-			s.log.WarnContext(ctx, "identity provider URL refused", "url", u, "err", err)
-			return keycloak.ErrNotFound
-		}
-		return nil
+// checkIdPTarget refuses an address a tenant may not have Keycloak call (§9.5). A refusal reads like a document
+// Keycloak could not read.
+func (s *Server) checkIdPTarget(ctx context.Context, u string) error {
+	if err := s.outbound.CheckURL(ctx, u); err != nil {
+		s.log.WarnContext(ctx, "identity provider URL refused", "url", u, "err", err)
+		return keycloak.ErrNotFound
 	}
-	if err := check(fromURL); err != nil {
+	return nil
+}
+
+// importIdP has Keycloak read a tenant's discovery document or metadata. Keycloak does the fetching, so maturad
+// checks first that the URL, and then that the endpoints found there, are targets a tenant may name.
+func (s *Server) importIdP(ctx context.Context, protocol, fromURL string) (map[string]string, error) {
+	if err := s.checkIdPTarget(ctx, fromURL); err != nil {
 		return nil, err
 	}
 	cfg, err := s.kc.ImportConfig(ctx, protocol, fromURL)
 	if err != nil {
 		return nil, err
 	}
+	return cfg, s.checkIdPEndpoints(ctx, cfg)
+}
+
+// importIdPFile is importIdP for an uploaded SAML metadata file.
+func (s *Server) importIdPFile(ctx context.Context, file string) (map[string]string, error) {
+	cfg, err := s.kc.ImportConfigFile(ctx, "saml", []byte(file))
+	var kerr *keycloak.Error
+	if errors.As(err, &kerr) && kerr.Status == http.StatusInternalServerError { // its parser gave up
+		s.log.WarnContext(ctx, "keycloak could not read an uploaded metadata file", "err", err)
+		return nil, keycloak.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cfg["singleSignOnServiceUrl"] == "" { // read, but it describes no identity provider
+		return nil, keycloak.ErrNotFound
+	}
+	return cfg, s.checkIdPEndpoints(ctx, cfg)
+}
+
+func (s *Server) checkIdPEndpoints(ctx context.Context, cfg map[string]string) error {
 	for _, k := range idpServerURLs {
 		if u := cfg[k]; u != "" {
-			if err := check(u); err != nil {
-				return nil, err
+			if err := s.checkIdPTarget(ctx, u); err != nil {
+				return err
 			}
 		}
 	}
-	return cfg, nil
+	return nil
+}
+
+// samlMetadata is the identity provider's settings from in's metadata, and what the connection stores about where
+// they came from.
+func (s *Server) samlMetadata(ctx context.Context, in ssoIn) (cfg, source map[string]string, err error) {
+	switch {
+	case in.uploaded != nil:
+		source = map[string]string{}
+		for _, k := range []string{"metadata_source", "metadata_sha256", "metadata_uploaded_at"} {
+			source[k] = in.uploaded.stored[k]
+		}
+		return in.uploaded.settings, source, nil
+	case in.MetadataURL != "" && in.MetadataXML != "":
+		return nil, nil, &store.InvalidError{Msg: "send metadata_url or metadata_xml, not both"}
+	case in.MetadataXML != "":
+		if err := checkMetadataFile(in.MetadataXML); err != nil {
+			return nil, nil, err
+		}
+		sum := sha256.Sum256([]byte(in.MetadataXML))
+		cfg, err = s.importIdPFile(ctx, in.MetadataXML)
+		return cfg, map[string]string{"metadata_source": metadataFromFile, "metadata_sha256": hex.EncodeToString(sum[:]),
+			"metadata_uploaded_at": time.Now().UTC().Format(time.RFC3339)}, err
+	case in.MetadataURL != "":
+		u, err := checkIdPURL("metadata_url", in.MetadataURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg, err = s.importIdP(ctx, "saml", u)
+		return cfg, map[string]string{"metadata_url": u}, err
+	}
+	return nil, nil, &store.InvalidError{Msg: "metadata_url or metadata_xml is required for SAML"}
 }
 
 // identityProvider builds the Keycloak identity provider and mappers for a tenant connection.
@@ -581,11 +700,7 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 		}
 		stored = map[string]string{"discovery_url": u, "client_id": in.ClientID, "issuer": cfg["issuer"]}
 	case "saml":
-		u, err := checkIdPURL("metadata_url", in.MetadataURL)
-		if err != nil {
-			return idp, nil, nil, err
-		}
-		cfg, err := s.importIdP(ctx, "saml", u)
+		cfg, source, err := s.samlMetadata(ctx, in)
 		if err != nil {
 			return idp, nil, nil, err
 		}
@@ -607,8 +722,9 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 			mapper("first name", "saml-user-attribute-idp-mapper", map[string]string{"attribute.name": first, "user.attribute": "firstName"}),
 			mapper("last name", "saml-user-attribute-idp-mapper", map[string]string{"attribute.name": last, "user.attribute": "lastName"}),
 		}
-		stored = map[string]string{"metadata_url": u, "idp_entity_id": cfg["idpEntityId"], "email_attribute": email,
-			"first_name_attribute": first, "last_name_attribute": last}
+		stored = source
+		stored["idp_entity_id"], stored["email_attribute"] = cfg["idpEntityId"], email
+		stored["first_name_attribute"], stored["last_name_attribute"] = first, last
 	default:
 		return idp, nil, nil, &store.InvalidError{Msg: "protocol must be oidc or saml"}
 	}
@@ -681,8 +797,7 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	case errors.Is(err, keycloak.ErrNotFound) || isBadRequest(err):
-		problem(w, http.StatusUnprocessableEntity, "invalid",
-			"Keycloak could not read the identity provider's discovery document or metadata at that URL")
+		problem(w, http.StatusUnprocessableEntity, "invalid", unreadableMetadata)
 		return
 	case err != nil:
 		s.kcFail(w, r, err)

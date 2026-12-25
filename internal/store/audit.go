@@ -179,6 +179,12 @@ func writeCanonical(b *bytes.Buffer, v any) error {
 		if err != nil {
 			return err
 		}
+		// 1e6, 1000000.0 and -0.0 are integers too: PostgreSQL's jsonb gives them back as 1000000 and 0, so hashed as
+		// floats they would not verify. What it gives back never has that form, so no stored event hashes otherwise.
+		if f == math.Trunc(f) && f >= -1<<63 && f < 1<<63 {
+			b.WriteString(strconv.FormatInt(int64(f), 10))
+			return nil
+		}
 		b.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
 	case []any:
 		b.WriteByte('[')

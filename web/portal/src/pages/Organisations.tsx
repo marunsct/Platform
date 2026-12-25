@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The person's organisations at full width (technical specification §5.3): what Home shows once per sign-in to people
 // who have several, and where links to "choose an organisation" lead.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate } from "@tanstack/react-router";
 import { ExternalLink, Plus, Server } from "lucide-react";
 import { useApp } from "../app/context";
@@ -15,6 +15,8 @@ import { lastTenant, rememberSession, rememberTenant } from "../app/theme";
 import { TenantStatus } from "../operator/status";
 import { Badge, Button, Input, Seal } from "../ui";
 import type { MyTenant } from "../lib/types";
+
+const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
 
 const row = "flex min-h-14 items-center gap-3 px-4 py-2 text-body hover:bg-bg-muted";
 
@@ -71,6 +73,9 @@ export function OrganisationsPage() {
           ) : undefined
         }
       />
+      <Suspense fallback={null}>
+        <WaitingApprovals />
+      </Suspense>
       <CreateTenant open={creating} onClose={() => setCreating(false)} />
       <QueryView query={tenants}>
         {(list) => {

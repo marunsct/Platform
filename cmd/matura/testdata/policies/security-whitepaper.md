@@ -81,7 +81,9 @@ Matura writes changes to members, roles, policies and keys, support access, expo
 permission (repeats by one caller are limited) to hash-chained audit logs: one for the installation and one per
 organisation. Sign-ins are added as Keycloak reports them. On 2026-10-17, 3 of
 3 logs had passed a check in the 24 hours before. A check finds events changed or removed in place; it
-does not protect against someone who controls the database and rebuilds a log in full.
+does not protect against someone who controls the database and rebuilds a log in full. Exports and streamed events
+carry the hashes, so that `matura audit verify` can compare them, without asking the server, with an older copy or with
+positions of the log noted elsewhere, which shows such a change.
 
 The audit log of an organisation is kept from 90 to 730 days, as each organisation sets, then purged; 1 organisation is under legal hold, and nothing is purged from its log meanwhile. The installation's own log is kept at least 400 days.
 Organisations can export their log and stream it to their own systems (1 of 2 do).

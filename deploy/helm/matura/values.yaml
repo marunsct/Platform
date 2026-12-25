@@ -228,9 +228,28 @@ keycloak:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
   importRealm: true                     # imported once, at the first start; later changes are made in Keycloak
+  # After every install and upgrade a Job runs keycloak/update_realm.py: it adds what this release's realm file has and
+  # the sign-in realm lacks, and leaves everything else (docs/guide/kubernetes.md, "Updating an existing realm"). A
+  # realm that importRealm does not make is updated after upgrades only. If the Job fails, helm reports a failed
+  # release while the new pods serve. false: run the script by hand.
+  realmUpdate:
+    enabled: true
+    adminSecret: ""                     # keys: username, password of an administrator in Keycloak's master realm who
+                                        # signs in with these alone (no second factor); default: keycloak.adminSecret
+    image:                              # Python 3; the script needs no packages
+      repository: python
+      tag: 3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+      pullPolicy: IfNotPresent
+    # The user the pod runs as, besides podSecurityContext: nobody. On OpenShift set both to null.
+    podSecurityContext: { runAsUser: 65534, runAsGroup: 65534 }
+    podLabels: {}
+    podAnnotations: {}
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { memory: 128Mi }
   # Social sign-in: maturad makes the provider in Keycloak (in a new or an existing realm) when its Secret is set.
   # Secret keys: clientId, clientSecret. Register <hostname>/realms/matura/broker/<google|github>/endpoint as the
-  # redirect URI with the provider. An existing realm needs keycloak/update_realm.py --apply once (docs/guide/upgrade.md).
+  # redirect URI with the provider. realmUpdate brings an existing realm up to date for it.
   socialProviders:
     google: { existingSecret: "", hostedDomain: "" }   # hostedDomain: only accounts of that Google Workspace
     github: { existingSecret: "" }

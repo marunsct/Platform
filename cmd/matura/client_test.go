@@ -15,7 +15,7 @@ import (
 )
 
 // commands are matura's commands, each with its subcommands' ways to be asked for help.
-var commands = []string{"app", "app apply", "app init", "app schema", "check", "data", "data lint", "data plan", "data count", "data check",
+var commands = []string{"app", "app apply", "app init", "app schema", "audit", "audit head", "audit verify", "check", "data", "data lint", "data plan", "data count", "data check",
 	"data isolation", "data grants", "data rls", "data export", "data delete", "data login", "data login set",
 	"data login test", "data login remove", "data approve", "data run", "data runs", "data report", "data agent", "doctor",
 	"import", "import auth0", "import clerk", "import keycloak", "login", "logout", "token", "token create", "token list",

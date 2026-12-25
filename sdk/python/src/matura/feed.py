@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -14,6 +15,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .approvals import approval_body, wait_and_use, wait_and_use_sync
 from .audit import AuditEvent, audit_request
 from .contract import PRUNE_BATCH, Contract, InvalidEvent, _maybe, listed_in
 from .entitlements import Quota, TenantEntitlements, Usage, usage_body, usage_results
@@ -283,6 +285,36 @@ class MaturaAPI:
         r = await self._request("POST", self._tenant_path(tenant) + "/audit", body=body, headers=headers)
         return int(_checked(r)["recorded"])
 
+    # --- a person's approval of what an agent wants to do (technical specification §20.6; see matura.approvals) ---
+
+    async def request_approval(self, tenant: str, *, id: Any, person: Any, agent: Any, permission: str, summary: str,
+                               expires_in: int | None = None) -> dict[str, Any]:
+        """Ask a person to approve what an agent wants to do. ``id`` is the app's own (letters, digits and ``._:-``),
+        ``summary`` one line of at most 200 characters, shown as the app's words. The person and the agent both hold
+        ``permission``. ``expires_in`` is 60 to 86,400 seconds (default 600) for the answer and its use together.
+        Returns ``state``, ``expires_at`` and ``url``, where the person answers; the same request again returns it as
+        it is now."""
+        body = approval_body(id, person, agent, permission, summary, expires_in)
+        return await self._send("POST", self._tenant_path(tenant) + "/approvals", body, safe=True)
+
+    async def get_approval(self, tenant: str, id: Any) -> dict[str, Any]:
+        """How a request stands: ``state`` is ``pending``, ``approved``, ``refused``, ``expired`` or ``used``."""
+        return await self._get(f"{self._tenant_path(tenant)}/approvals/{_seg(id)}")
+
+    async def use_approval(self, tenant: str, id: Any) -> dict[str, Any]:
+        """Use an approval, which works once: act only when this returns. Raises :class:`matura.MaturaAPIError` with
+        ``problem`` ``approval-not-usable`` when it is not approved, ran out or was used, or when the person or the
+        agent no longer holds the permission."""
+        return await self._send("POST", f"{self._tenant_path(tenant)}/approvals/{_seg(id)}:use")
+
+    async def approved(self, tenant: str, id: Any, *, timeout: float | None = None,
+                       decided: asyncio.Event | None = None) -> bool:
+        """Wait for the person's answer, asking every 2 seconds, and use the approval. True only when that succeeded:
+        go on then, once. False after a refusal, when the request ran out or was used, and after ``timeout`` seconds
+        (the request waits on then, and this may be called again). ``decided`` is an event the app sets when it got
+        ``matura.approval.decided`` for this request: the answer is then looked up at once."""
+        return await wait_and_use(self, tenant, id, timeout, decided)
+
     # --- data keys for field encryption (technical specification §9.2; matura.fields uses these) ---
 
     async def new_data_key(self, tenant: str) -> dict[str, Any]:
@@ -475,6 +507,24 @@ class SyncMaturaAPI:
         body, headers = audit_request(tenant, events)
         r = self._request("POST", self._tenant_path(tenant) + "/audit", body=body, headers=headers)
         return int(_checked(r)["recorded"])
+
+    def request_approval(self, tenant: str, *, id: Any, person: Any, agent: Any, permission: str, summary: str,
+                         expires_in: int | None = None) -> dict[str, Any]:
+        """:meth:`MaturaAPI.request_approval`."""
+        body = approval_body(id, person, agent, permission, summary, expires_in)
+        return self._send("POST", self._tenant_path(tenant) + "/approvals", body=body, safe=True)
+
+    def get_approval(self, tenant: str, id: Any) -> dict[str, Any]:
+        """:meth:`MaturaAPI.get_approval`."""
+        return self._send("GET", f"{self._tenant_path(tenant)}/approvals/{_seg(id)}")
+
+    def use_approval(self, tenant: str, id: Any) -> dict[str, Any]:
+        """:meth:`MaturaAPI.use_approval`."""
+        return self._send("POST", f"{self._tenant_path(tenant)}/approvals/{_seg(id)}:use")
+
+    def approved(self, tenant: str, id: Any, *, timeout: float | None = None) -> bool:
+        """:meth:`MaturaAPI.approved`; it blocks the thread."""
+        return wait_and_use_sync(self, tenant, id, timeout)
 
     def record_usage(self, tenant: str, events: list[Usage | Mapping[str, Any]]) -> dict[str, str]:
         body = {"events": [usage_body(e) for e in events]}

@@ -217,13 +217,18 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 // send is do that also returns the response headers (Location of a created resource).
 func (c *Client) send(ctx context.Context, method, path string, in, out any) (http.Header, error) {
-	var body []byte
-	if in != nil {
-		var err error
-		if body, err = json.Marshal(in); err != nil {
-			return nil, err
-		}
+	if in == nil {
+		return c.sendBody(ctx, method, path, "", nil, out)
 	}
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	return c.sendBody(ctx, method, path, "application/json", body, out)
+}
+
+// sendBody is send with a body that is ready, of the given content type (empty: no body).
+func (c *Client) sendBody(ctx context.Context, method, path, contentType string, body []byte, out any) (http.Header, error) {
 	op := method + " " + path
 	refused := "" // the token Keycloak answered 401 to
 	for attempt := 0; ; attempt++ {
@@ -240,8 +245,8 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/json")
-		if in != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
 		}
 		res, err := c.http.Do(req)
 		if err != nil {

@@ -91,6 +91,17 @@ In the IdP, create a SAML application from the returned `metadata_url` (or enter
 consumer service URL `redirect_uri` by hand), send NameID in email format, sign assertions, and release the email,
 first-name and last-name attributes under the names you gave (defaults `email`, `firstName`, `lastName`).
 
+**If the metadata is not reachable from Keycloak**, upload it as a file: in the portal choose **File** under
+"Identity provider metadata", or send the XML as `metadata_xml` instead of `metadata_url`:
+
+```sh
+jq -n --rawfile xml metadata.xml '{protocol: "saml", metadata_xml: $xml}' |
+  curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @-
+```
+
+The file is UTF-8, at most 256 kB, without a document type declaration. Matura keeps its hash and the time, not the file.
+The artifact resolution endpoint it names, which Keycloak may call, must be a public address, as above.
+
 `GET /v1/tenants/$TID/sso` shows the connection again; `DELETE` removes it (and the links between accounts and the IdP).
 
 ## 3. What happens at sign-in
@@ -204,7 +215,8 @@ Check that the required action "Recovery Authentication Codes" is enabled, and r
 new flows only when all are complete, and test a sign-in with an administrator session left open. The current flows
 also ask [operators for a second factor](kubernetes.md#a-second-factor-for-operators); a realm whose flows are current
 but older than that rule gets it from `keycloak/require_operator_second_factor.py`.
-`keycloak/update_realm.py --apply` ([what it does](kubernetes.md#updating-an-existing-realm)) also switches off the
+`keycloak/update_realm.py --apply`, which the chart runs after every upgrade
+([what it does](kubernetes.md#updating-an-existing-realm)), also switches off the
 password grant of the realm's client `admin-cli`, so that people sign in through the browser flows only.
 
 ## 7. Change the connection
@@ -226,6 +238,8 @@ Keycloak reads the discovery document or metadata again and its identity provide
 between accounts and your IdP stay, and so do `sso_only` and `jit_provisioning`. Leave out `client_secret` to keep the
 stored one; a `display_name`, `default_tenant_role` or SAML attribute name you leave out keeps its current value.
 `If-Match` is optional (412 when the connection changed meanwhile). It is recorded as `sso.updated`.
+For a connection made from a metadata file, send the new file as `metadata_xml` (portal: **Edit**, "Upload a new file");
+without one the metadata stays and only the other settings change.
 
 When only the IdP's own metadata changed, for example after it rolled its SAML signing certificate, owners and admins
 read it again without retyping anything:
@@ -237,7 +251,8 @@ curl -X POST "$MATURA/v1/tenants/$TID/sso:refresh" -H "Authorization: Bearer $TO
 That is recorded as `sso.refreshed`. For SAML, the connection shows `certificate_expires_at`: when the last of the
 IdP's signing certificates expires and sign-ins stop. Matura mails your owners 30 days before
 (`sso.certificate_expiring` in the audit log), and the installation's readiness report flags it. Publish the new
-certificate at the IdP before then, and refresh.
+certificate at the IdP before then, and refresh. Uploaded metadata cannot be read again (409 `metadata-uploaded`):
+upload the new file.
 
 ## 8. Not built yet
 

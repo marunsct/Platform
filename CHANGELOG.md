@@ -7,6 +7,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **The chart updates the realm itself.** After every install and upgrade a Job runs `keycloak/update_realm.py --apply`;
+  "run the realm update" below is for installations without the chart. **If you replaced Keycloak's first administrator**,
+  set `keycloak.realmUpdate.adminSecret`, or `keycloak.realmUpdate.enabled=false`, before you upgrade: otherwise the Job
+  fails and `helm` reports a failed release, though the new pods serve
+  ([guide](docs/guide/kubernetes.md#updating-an-existing-realm)).
 - **Run `keycloak/update_realm.py --apply` once** for `matura login`: it adds the client `matura-cli` to an existing realm.
   The id is now Matura's own: an app that uses it as its `client_id` must take another.
 - **The Compose stack's ports now also listen on IPv6.** Each of the four ports (6001 to 6004) is published on
@@ -306,6 +311,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Single sign-on:** of two changes of one connection at the same moment, the second answers 409.
 - **Apps that declared nothing about isolation:** their tile and `GET /v1/portal/{org}/apps` have no `isolation`; every
   declared level is shown as before. Admins still read *Not declared*, with whom to ask.
 - **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`
@@ -829,6 +835,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **An audit log with a number spelled `1000000.0` or `1e6` in its data verifies**: the labels of a database server could hold
+  one, and the check then reported the event as changed. Events recorded before keep their hash and are still reported.
 - **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
   maturad failed, and Matura's Keycloak image remembers host names for one second instead of 30, so that a new maturad
   container is found at once. Take the new Keycloak image for it.
@@ -1046,6 +1054,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **SAML metadata from a file.** Where Keycloak cannot fetch the identity provider's metadata, an owner uploads the file under
+  **Single sign-on**, or sends it as `metadata_xml` (`POST` and `PUT /v1/tenants/{tid}/sso`). The page shows the upload's date
+  and when the signing certificate expires; `…/sso:refresh` answers 409 `metadata-uploaded` for such a connection
+  ([guide](docs/guide/sso.md#saml-20-adfs-ping-onelogin-jumpcloud)).
 - **API keys for scripts.** A person makes a key for one app under **My account**, an owner or admin one for a service
   account under **Agents**: with permissions they choose, never more than its holder has at that moment, for 90 days or up
   to 365. An organisation may forbid keys or shorten their life. The three SDKs verify them (`ApiKeys`, `apiKeys`,
@@ -1057,6 +1069,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor
   ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)).
+- **An agent may prepare, and a person approves.** An app asks one person before an agent acts, they answer under **My
+  account**, and the app goes on once; the answer is in the organisation's audit log. SDKs: `request_approval` and
+  `approved` ([agents guide](docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions)). Migration 0118 adds a
+  table and breaks nothing.
+- **Sign-in kits: a step-up route tells a program what its token lacks**, with the `WWW-Authenticate` challenge of RFC 9470
+  beside the same 401 and body.
+- **`matura audit verify` and `matura audit head`** check a copy of the audit log without asking the server: exports or what
+  an audit sink stored, against heads or an older copy kept elsewhere
+  ([operators' guide](docs/user-guide/operators.md#how-to-show-the-audit-log-was-not-rewritten)).
 - **Usage of earlier months.** Settings → **Plan and usage** → **Earlier months** shows an organisation's admins what each
   app's meters counted by month; `GET /v1/tenants/{tid}/usage` answers it ([guide](docs/guide/billing.md#see-what-was-used)).
 - **Delegation from the manifest**: with `"auth": {"delegation": "organisation_agents"}` an organisation's AI agents that

@@ -266,3 +266,20 @@ func TestCertificateWarning(t *testing.T) {
 		t.Fatalf("%d mails after a new certificate", mails())
 	}
 }
+
+// TestCertificateWarningForUploadedMetadata: a connection made from a metadata file has nothing to read again, so its
+// owners are told to upload the new file.
+func TestCertificateWarningForUploadedMetadata(t *testing.T) {
+	e := newEnv(t)
+	acme := e.tenant("acme", "owner@acme.test")
+	e.exec(`INSERT INTO tenant_sso (tenant_id, alias, protocol, display_name, version, certificate_expires_at, config)
+		VALUES ($1, 't-acme', 'saml', 'A', 1, now() + interval '10 days', '{"metadata_source": "file"}')`, acme)
+	if _, _, err := (&lifecycle.Purger{Store: e.st, Resolver: &fakeDNS{}}).Round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT count(*) FROM email_outbox WHERE to_address = 'owner@acme.test'
+		AND body_text LIKE '%new metadata file%upload it in Matura under Single sign-on%'
+		AND body_text NOT LIKE '%:refresh%'`); n != 1 {
+		t.Fatalf("%d mails that say to upload the new file", n)
+	}
+}

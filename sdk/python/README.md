@@ -216,6 +216,9 @@ had no room. For an agent's action give `agent=p.actor.sub` too, or
 (synchronous code: `SyncMaturaAPI.record_audit`). Name people with `person`, never in the summary or data. More:
 [agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
 
+**A person approves what an agent wants to do**: `await api.request_approval(tenant, id=…, person=…, agent=…, permission=…, summary=…)`, then act only when
+`await api.approved(tenant, id)` is true (synchronous code: `SyncMaturaAPI`). More in the same section of the guide.
+
 ## Encrypted fields (crypto-shredding)
 
 ```python

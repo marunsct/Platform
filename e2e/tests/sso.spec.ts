@@ -3,7 +3,7 @@
 // publish, so the test marks it verified in the database.
 import { execFileSync } from "node:child_process";
 import { api } from "../support/api";
-import { MATURA, MOCKIDP, PSQL } from "../support/env";
+import { MATURA, MOCKIDP, PSQL, SAMLIDP } from "../support/env";
 import { expect, loaded, seed, test, visit } from "../support/portal";
 import { nextToken } from "../support/tokens";
 
@@ -75,4 +75,58 @@ test("owner connects an identity provider; its people sign in and join", async (
   await page.getByRole("button", { name: "Remove" }).click();
   await dialog.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("No domains yet")).toBeVisible();
+});
+
+const FILE_DOMAIN = "saml-file.test"; // Filip's, at the SAML mock (e2e/compose.yaml)
+
+test("owner connects SAML with the provider's metadata file; its people sign in", async ({ as, fresh, problems }) => {
+  test.skip(!PSQL, "MATURA_E2E_PSQL is not set");
+  const { run } = seed();
+  const page = await as("owner");
+  await page.goto("/portal/account");
+  await loaded(page, "My account");
+  const { token } = await nextToken(page);
+  await page.reload();
+  const owner = api((await token).access_token);
+  const tenant = await owner("POST", "/v1/tenants", { slug: `saml-${run}`, name: `SAML ${run}` });
+  sql(`DELETE FROM tenant_domain WHERE domain = '${FILE_DOMAIN}'`); // a kept stack: an earlier run's claim
+  sql(
+    `INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) VALUES ('${tenant.id}', '${FILE_DOMAIN}', 'c', now(), nextval('matura_version_seq'))`,
+  );
+  const metadata = await fetch(`${SAMLIDP}/saml/metadata`);
+  expect(metadata.ok).toBe(true);
+
+  problems.expectHttp(404, /\/sso$/); // not connected yet
+  await visit(page, `/t/${tenant.id}/sso`, "Single sign-on");
+  await page.getByRole("button", { name: "Connect an identity provider" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Protocol").selectOption("saml");
+  await dialog.getByLabel("Name shown on the sign-in page").fill("Mock SAML");
+  await dialog.getByRole("radio", { name: "File" }).check();
+  await dialog.getByLabel("Metadata file").setInputFiles({ name: "metadata.xml", mimeType: "text/xml", buffer: Buffer.from(await metadata.arrayBuffer()) });
+  await dialog.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByText("Identity provider connected")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/^Metadata: uploaded on /)).toBeVisible();
+  await expect(page.getByText(/signing certificate expires on /)).toBeVisible();
+
+  // another name, and the metadata Keycloak read stays: the sign-in below goes through it
+  await page.getByRole("button", { name: "Edit" }).click();
+  await dialog.getByLabel("Name shown on the sign-in page").fill("Mock SAML renamed");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Mock SAML renamed", { exact: true })).toBeVisible();
+
+  const person = await fresh();
+  await person.goto(`/portal/t/${tenant.id}`);
+  await expect(person.locator("#kc-login")).toBeVisible();
+  const url = new URL(person.url());
+  url.searchParams.set("kc_idp_hint", `t-saml-${run}`);
+  await person.goto(url.toString());
+  await person.getByRole("button", { name: /filip@saml-file\.test/ }).click(); // the mock's pick list
+  await loaded(person, tenant.name);
+  await expect(person.getByText("you: member")).toBeVisible();
+
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await dialog.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByRole("button", { name: "Connect an identity provider" })).toBeVisible();
+  sql(`DELETE FROM tenant_domain WHERE domain = '${FILE_DOMAIN}'`);
 });

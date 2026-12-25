@@ -229,6 +229,27 @@
         },
         "adminSecret": {"type": ["string", "null"]},
         "importRealm": {"type": ["boolean", "null"]},
+        "realmUpdate": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "adminSecret": {"type": ["string", "null"]},
+            "image": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "repository": {"type": ["string", "null"]},
+                "tag": {"type": ["string", "number", "null"]},
+                "pullPolicy": {"type": ["string", "null"], "enum": ["Always", "IfNotPresent", "Never", null]}
+              }
+            },
+            "podSecurityContext": {"type": ["object", "null"]},
+            "podLabels": {"type": ["object", "null"]},
+            "podAnnotations": {"type": ["object", "null"]},
+            "resources": {"type": ["object", "null"]}
+          }
+        },
         "socialProviders": {
           "type": ["object", "null"],
           "additionalProperties": false,

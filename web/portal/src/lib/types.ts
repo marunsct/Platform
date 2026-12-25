@@ -533,8 +533,11 @@ export interface SSOConnection {
   alias: string;
   protocol: SSOProtocol;
   display_name: string;
+  /** For SAML metadata uploaded as a file: metadata_source "file", metadata_sha256 and metadata_uploaded_at. */
   config: Record<string, string>;
   default_tenant_role: TenantRole;
+  /** SAML: when the identity provider's signing certificate stops being valid. */
+  certificate_expires_at?: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -556,6 +559,8 @@ export interface SSOInput {
   client_id?: string;
   client_secret?: string;
   metadata_url?: string;
+  /** The SAML metadata itself, in place of metadata_url. */
+  metadata_xml?: string;
   default_tenant_role?: TenantRole;
 }
 
@@ -836,4 +841,25 @@ export interface MyIdentities {
   organisation_sso: { organisation_id: string; organisation: string; linked: boolean }[];
   can_link: boolean;
   reason?: "sso-only";
+}
+
+/** What an app asks the person to approve for an agent, and what became of it. */
+export interface Approval {
+  id: string;
+  tenant_id: string;
+  tenant_name: string;
+  app: string;
+  app_name: string;
+  agent_id: string;
+  agent_name: string;
+  agent_kind: "service" | "agent";
+  permission: string;
+  /** The app's words. */
+  summary: string;
+  /** `expired` with `decided_at`: approved, and not used in time. */
+  state: "pending" | "approved" | "refused" | "expired" | "used";
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  used_at: string | null;
 }

@@ -4,8 +4,8 @@
     python3 -I deploy/test_realm_update.py <Keycloak URL> <old realm> <fresh realm> <keycloak/update_realm.py>
 
 KC_ADMIN_USER and KC_ADMIN_PASSWORD sign in to the master realm. It runs the script without --apply (exit 3, nothing
-changed), with it (each change printed), and twice more (exit 0, nothing to do); then it compares the flows the script
-made, and the one it changed, with the same flows of the fresh realm, execution by execution (order, kind,
+changed), stops its change of the operators' condition twice, in the middle, runs it with --apply (each change
+printed), and twice more (exit 0, nothing to do); then it compares the flows the script made, and the one it changed, with the same flows of the fresh realm, execution by execution (order, kind,
 requirement, settings), and the sign-in theme and the portal client's redirect URIs (the agent consent page among
 them) and home address with the fresh realm's. The old realm is first given the list of event types an earlier version's realm file kept
 (the realm file beside the script, without the linking events and CODE_TO_TOKEN_ERROR) and Keycloak's own event
@@ -104,6 +104,39 @@ check(all(f["alias"] != "matura social first login" for f in get(old, "/authenti
       and not get(old, "").get("loginTheme") and not set(ADDED) & set(events(old))
       and listeners(old) == ["jboss-logging"] and cli(old)["directAccessGrantsEnabled"]
       and not get(old, "/clients?clientId=matura-cli"), "and changes nothing")
+
+# a run that stopped after its first settings were made, and one that stopped before the last change: both are finished
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
+import update_realm  # noqa: E402
+
+
+class Stopped(Exception):
+    pass
+
+
+def stop(before):
+    """Replaces the operators' condition as the script does, up to the first change `before` says yes to."""
+    kc = update_realm.Keycloak(url, old, token())
+    call = kc.call
+
+    def until(method, path, body=None, missing_ok=False):
+        if method != "GET" and before(method, path, body):
+            raise Stopped
+        return call(method, path, body, missing_ok)
+    kc.call = until
+    try:
+        update_realm.swap_operator_condition(kc, update_realm.operator_condition(kc, "matura-operator")[1],
+                                             "matura-operator")
+    except Stopped:
+        return update_realm.operator_condition(kc, "matura-operator")[0]
+    return "it did not stop"
+
+
+state = stop(lambda method, path, body: method == "PUT" and (body or {}).get("requirement") == "REQUIRED")
+check(state == "stock", f"stopped before the new condition is on, the stock one still counts ({state})")
+state = stop(lambda method, path, body: method == "PUT" and (body or {}).get("alias") == update_realm.OPERATOR_CONFIG)
+check(state == "half", f"stopped before the last change, the work counts as not done ({state})")
 
 code, out = run("--apply")
 check(code == 0 and out.count("done:") == 9, f"--apply makes all nine changes (exit {code}): " + out.strip()[-400:])

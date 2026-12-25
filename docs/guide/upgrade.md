@@ -18,8 +18,9 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two replicas each: the two-step path refused none of 180 password grants; one plain `helm upgrade` 22 of 121, `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
+| The Job that updates the realm after an install and an upgrade | Run on a small cluster in every CI run |
 | Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
-| Migrations 0100 to 0117 | Applied to new databases by every test run. On a large database: **untested** and not timed |
+| Migrations 0100 to 0118 | Applied to new databases by every test run. On a large database: **untested** and not timed |
 | The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
 | The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
 | `deploy/test-backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16, and in CI |
@@ -101,6 +102,7 @@ helm lint deploy/helm/matura -f my-values.yaml      # refuses setting names the 
 helm upgrade <release> deploy/helm/matura -f my-values.yaml
 kubectl rollout status deploy/<release>-matura
 kubectl rollout status deploy/<release>-matura-keycloak
+kubectl logs job/<release>-matura-realm-update       # what the realm lacked and has now
 ```
 
 Pass your whole values file. `--reuse-values` leaves out values that a newer chart added, and rendering can fail.
@@ -113,8 +115,13 @@ If the migration Job fails: `kubectl logs job/<release>-matura-migrate --all-con
 whose name does not contain `matura`; otherwise leave `-matura` out (release `matura`: `deploy/matura`,
 `deploy/matura-keycloak`, `job/matura-migrate`).
 
-Upgrading does not change an existing Keycloak realm. To require a second factor of operators there, as a new
-realm does, follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
+**The realm.** After the new pods start, the chart runs `keycloak/update_realm.py --apply` in the Job
+`<release>-matura-realm-update`: wherever this page says to run that script, chart users have nothing to do but read its
+log. If the Job fails, `helm` reports a failed release while the new pods serve: most often because Keycloak's first
+administrator was replaced ([what to set](kubernetes.md#updating-an-existing-realm)).
+
+The Job does not start asking operators for a second factor. To require one in an existing realm, as a new realm does,
+follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
 before anything changes, and scripts that use an operator's password grant must send a one-time code from then on.
 
 **App clients.** From this release, applying a manifest creates the app's Keycloak client if there is none and keeps
@@ -155,7 +162,7 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | The SDKs answer 503, not 401, while no signing key can be loaded, and refuse webhook bodies over 1 MiB | An app that verifies tokens itself outside the SDK's middleware should answer 503 too |
 | The conformance kit is stricter | Run it before you update the kit in a pipeline that blocks releases ([what it checks](conformance.md#what-it-checks)) |
 | `matura import --timeout` limits each batch, its wait included (default 30 minutes), not the run | Limit the whole run from outside if a job relied on it. See [long imports](migrating.md#long-imports) |
-| An existing realm lacks the flows of Google and GitHub sign-in, Matura's operator condition, the sign-in theme and the agent consent page's redirect URI | Run `keycloak/update_realm.py --apply` once after the upgrade ([migrations 0059 and 0060](#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)) |
+| An existing realm lacks the flows of Google and GitHub sign-in, Matura's operator condition, the sign-in theme and the agent consent page's redirect URI | The chart runs `keycloak/update_realm.py --apply`; without it, run it once after the upgrade ([migrations 0059 and 0060](#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)) |
 | The chart's `keycloak.socialProviders.*` feed maturad, which makes the providers, instead of the realm import | Nothing beyond the realm update; providers made by the old import are adopted |
 | Only owners turn an organisation's second-factor rule off | Tell tenants' admins |
 | Migration 0061 builds three indexes on `audit_event`; nothing that is audited can change until it commits | On a large audit log, [create them beforehand](#before-the-upgrade-the-audit-indexes-of-0061) |
@@ -166,8 +173,8 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | maturad looks up verified domains' TXT records every 30 days | Let it reach DNS. A record that is gone does not unverify the domain |
 | Access to apps is only through roles: admins no longer hold apps' owner roles implicitly, and new members get no default roles. Nothing is revoked at the upgrade | Tell organisations' owners to [review](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092) what the earlier rules gave (they are mailed too); `matura check` reports organisations whose one-time change has not run |
 | Apps that assumed every member holds at least their default role | Make them handle a token with empty `roles` and `perms` ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)). Organisations can give everyone who joins a role collection instead |
-| An existing realm does not keep the events of connecting and disconnecting Google or GitHub, and `matura-console` has no home address | Run `keycloak/update_realm.py --apply` once after the upgrade ([below](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)) |
-| An existing realm has no client `matura-cli`, which `matura login` needs | Run `keycloak/update_realm.py --apply` once ([how](kubernetes.md#updating-an-existing-realm)). Give an app of yours with that client id another one |
+| An existing realm does not keep the events of connecting and disconnecting Google or GitHub, and `matura-console` has no home address | The chart runs `keycloak/update_realm.py --apply`; without it, run it once after the upgrade ([below](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)) |
+| An existing realm has no client `matura-cli`, which `matura login` needs | The chart runs `keycloak/update_realm.py --apply`; without it, run it once ([how](kubernetes.md#updating-an-existing-realm)). Give an app of yours with that client id another one |
 | `matura app apply` prints new secrets in a terminal only | Add `--secrets-file` to pipelines that register apps ([how](designing-apps-for-matura.md#registering-the-app)) |
 | maturad requires TLS for mail outside development (`MATURA_SMTP_SECURITY`, default `starttls`; chart `smtp.security`) | Check that your mail server offers STARTTLS, or set `tls` for port 465, before upgrading. `none` needs a server on a loopback address |
 | An account may own 10 organisations, and `MATURA_DEFAULT_PLAN` must name a plan that exists | Raise `MATURA_MAX_TENANTS_PER_USER`, or set `0`, if accounts of yours own more and must create others. Create the plan before setting the variable ([how](../user-guide/production.md#how-to-limit-organisations-people-create-themselves)) |
@@ -401,7 +408,7 @@ redesigned portal and the in-product assistant.
    sign in through an organisation's identity provider), sets the sign-in theme `matura` unless one was chosen by hand,
    and adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`, which fixes "Invalid parameter:
    redirect_uri" when signing in on the agent consent page. The Compose stack runs it at every `up` (service
-   `keycloak-realm-update`); production runs it by hand, once.
+   `keycloak-realm-update`); the chart after every upgrade.
 4. If you want Google or GitHub sign-in, set
    [the social settings](kubernetes.md#sign-in-with-google-or-github) and restart maturad; it makes the providers.
    With the chart, `keycloak.socialProviders.*` now feeds maturad instead of the realm import. A realm that has
@@ -586,7 +593,8 @@ every member could at least read must handle that ([design rules](designing-apps
 
    It now also adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and their `_ERROR` forms to the event types
    the realm keeps (when it keeps a list), and gives `matura-console` the account page `<publicURL>/portal/account` as
-   its home address unless one was set by hand. Compose runs it at every `up` (service `keycloak-realm-update`).
+   its home address unless one was set by hand. Compose runs it at every `up` (service `keycloak-realm-update`), the chart after
+   every upgrade.
 3. **Connecting Google or GitHub** needs nothing more: people use **My account** › **Sign-in methods**, through
    Keycloak's `idp_link` action and the providers you already configured. maturad's service account needs no new role.
 4. **Organisations' own portals** are allowed by default (`MATURA_EXTERNAL_PORTALS=on`; chart
@@ -1038,7 +1046,7 @@ whose `KC_HOSTNAME` starts with `http://`. The chart passes its `env` to Keycloa
 Upgrade maturad first, then the Keycloak image. In the other order nothing is lost: the new listener sends an older
 maturad one sign-in event at a time.
 
-Keycloak imports a realm once, so an existing realm changes in two steps of yours:
+Keycloak imports a realm once, so an existing realm changes in two steps (the chart takes the first):
 
 1. **`admin-cli`.** Run `keycloak/update_realm.py --apply` ([how](kubernetes.md#updating-an-existing-realm)); it switches
    off the password grant of that client in Matura's realm. A script of yours that signs in to this realm with
@@ -1175,6 +1183,11 @@ API keys are not verified (apps answer 503).
 
 **[API keys](api-keys.md) are allowed in every organisation after the upgrade**, for 365 days at most. An owner or admin
 who wants none turns them off under **Settings → Security policy**. Apps take keys only once they are set up for it.
+
+## Approvals: migration 0118
+
+One new table of maturad's own, `approval`, with its index. Nothing existing is changed or locked for long, an earlier
+build of 1.0 keeps working beside it, and rolling back needs no restore: what waits for an answer then runs out unanswered.
 
 ## From a pre-1.0 build to 1.0
 

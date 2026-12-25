@@ -18,7 +18,7 @@ never phones home: everything is open source and stays on your infrastructure.
 | Enterprise SSO per tenant (OIDC, SAML) with domain verification, and SCIM 2.0 | [SSO](docs/guide/sso.md), [SCIM](docs/guide/scim.md) |
 | Fine-grained permissions ("can edit this document") | OpenFGA, optional |
 | Customer portal, operator API, access reviews | [portal](docs/guide/portal.md) at `/portal/` |
-| Tamper-evident audit log, streaming to a SIEM | hash chain per tenant |
+| Audit log with a hash chain per organisation, streamed to a SIEM; checkable outside the server | [`matura audit verify`](docs/user-guide/operators.md#how-to-show-the-audit-log-was-not-rewritten) |
 | Per-tenant encryption keys, key-encryption key in a KMS (adapters not yet verified against live accounts) | [key rotation](docs/guide/key-rotation.md) |
 | Metering, quotas, entitlements, export to Stripe, Lago or OpenMeter | [billing](docs/guide/billing.md) |
 | Agent identity: delegated tokens, consent, oversight records | [agents](docs/guide/agents.md) |

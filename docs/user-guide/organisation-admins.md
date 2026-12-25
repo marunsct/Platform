@@ -486,6 +486,10 @@ Ito: Exported 3 notes.", was written by that app about what happened inside it. 
 4. To send events to your own log system: **Streaming destinations** → **Add destination**, type an HTTPS address and
    click **Add**. Copy the signing secret shown once.
 
+You can check an exported file yourself, without asking Matura's server: `matura audit verify audit.ndjson`. With an older
+export you kept (`--against older.ndjson`) it also shows that nothing in the older one was changed since
+([what this proves](operators.md#how-to-show-the-audit-log-was-not-rewritten)).
+
 ## How to download an app's data
 
 Your organisation's own export lists where each app keeps your data. For an app that has told Matura which tables hold

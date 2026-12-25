@@ -475,6 +475,9 @@ had no room. For an agent's action set `Agent` to `p.Actor.Sub` too, or to `p.Us
 writes at once. Name people with `For`, never in the summary or data. More:
 [agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
 
+**A person approves what an agent wants to do**: `client.RequestApproval(ctx, app, tenant, matura.ApprovalRequest{…})`, then act only when
+`client.Approved(ctx, app, tenant, id, nil)` returns true. More in the same section of the guide.
+
 ## Resource permissions (OpenFGA)
 
 With an authorization model in the manifest (contract §11); maturad answers 501 when it runs without OpenFGA.

@@ -239,15 +239,8 @@ func (s *Store) RecordAppEvents(ctx context.Context, app App, tenantID uuid.UUID
 		if err := tenantUsesApp(ctx, tx, tenantID, app.ID); err != nil {
 			return err
 		}
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id = $1`, tenantID).Scan(&status); err != nil {
-			return mapErr(err)
-		}
-		switch status {
-		case "suspended", "pending_deletion", "deleting":
-			return ErrTenantSuspended
-		case "deleted":
-			return ErrNotFound
+		if err := tenantOpenToApps(ctx, tx, tenantID); err != nil {
+			return err
 		}
 		// whom the events name, each looked up once, before the first event takes the chain's head
 		people, agents := map[uuid.UUID]appEventPerson{}, map[uuid.UUID]string{}
@@ -298,6 +291,21 @@ func (s *Store) RecordAppEvents(ctx context.Context, app App, tenantID uuid.UUID
 		}
 		return nil
 	})
+}
+
+// tenantOpenToApps refuses what an app sends about an organisation that is suspended or being deleted.
+func tenantOpenToApps(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id = $1`, tenantID).Scan(&status); err != nil {
+		return mapErr(err)
+	}
+	switch status {
+	case "suspended", "pending_deletion", "deleting":
+		return ErrTenantSuspended
+	case "deleted":
+		return ErrNotFound
+	}
+	return nil
 }
 
 // appEventPerson is when somebody was a member of the organisation with an active account. The zero value never was.

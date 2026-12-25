@@ -1,0 +1,119 @@
+{{- /*
+The realm update (docs/guide/kubernetes.md, "Updating an existing realm"). Keycloak imports the realm file only when
+there is no realm; after an install or upgrade this Job runs keycloak/update_realm.py, which adds what an existing one
+lacks and leaves the rest alone. It runs after the release's resources are in place, because the script needs this
+release's Keycloak image: the Service below finds only pods with that image, and the Job waits until one is ready, so
+the old pods of a rolling upgrade never answer half of its calls.
+
+A realm that the chart's import does not make may not exist yet at an install: it is updated after upgrades only.
+While a restore is compared (restore-job.yaml) nothing else changes the realm; the next upgrade updates it.
+*/}}
+{{- if include "matura.realmUpdate" . }}
+{{- $fullname := include "matura.fullname" . }}
+{{- $name := printf "%s-realm-update" ($fullname | trunc 50 | trimSuffix "-") }}
+{{- $service := printf "%s-keycloak-update" ($fullname | trunc 47 | trimSuffix "-") }}
+{{- $update := .Values.keycloak.realmUpdate }}
+{{- $admin := $update.adminSecret | default .Values.keycloak.adminSecret }}
+{{- $realm := include "matura.realmName" . }}
+{{- if eq $realm "master" }}
+{{- fail "keycloak.issuer names the realm master, Keycloak's administrator realm, which the realm update must not change: people sign in to a realm of their own" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "matura.labels" . | nindent 4 }}
+data:
+  {{- range list "update_realm.py" "require_operator_second_factor.py" }}
+  {{ . }}: |
+{{ $.Files.Get (printf "files/%s" .) | trimSuffix "\n" | indent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $service }}
+  labels: {{- include "matura.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
+    {{- include "matura.keycloakImageLabel" . | nindent 4 }}
+  ports:
+    - { name: http, port: 6002, targetPort: http }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    app.kubernetes.io/component: realm-update
+  annotations:
+    helm.sh/hook: {{ if and .Values.keycloak.importRealm (eq $realm "matura") }}post-install,post-upgrade{{ else }}post-upgrade{{ end }}
+    helm.sh/hook-weight: "5"
+    # its log lists what it changed, so it stays until the next one replaces it (or for the time below)
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 900            # Keycloak's own start may take ten minutes (its startupProbe)
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels: {{- include "matura.podLabels" (list . "realm-update" $update.podLabels) | nindent 8 }}
+      {{- with $update.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
+      securityContext: {{- toYaml (merge (deepCopy ($update.podSecurityContext | default dict)) .Values.podSecurityContext) | nindent 8 }}
+      initContainers:
+        - name: wait-for-keycloak
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- with .Values.keycloak.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - >-
+              until timeout 3 bash -c 'exec 3<>/dev/tcp/{{ $service }}/6002' 2>/dev/null;
+              do echo "waiting for a Keycloak of this release at {{ $service }}:6002"; sleep 2; done
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      containers:
+        - name: realm-update
+          image: {{ include "matura.image" (list . $update.image.repository $update.image.tag) | quote }}
+          {{- with $update.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          command: ["python3", "-I", "-B", "/scripts/update_realm.py"]
+          args:
+            - {{ printf "--url=http://%s:6002" $service | quote }}
+            - {{ printf "--realm=%s" $realm | quote }}
+            - "--realm-file=/realm/matura-realm.json"
+            - {{ printf "--role=%s" .Values.maturad.operatorRole | quote }}
+            - --apply
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - { name: KC_ADMIN_USER, valueFrom: { secretKeyRef: { name: {{ $admin | quote }}, key: username } } }
+            - { name: KC_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $admin | quote }}, key: password } } }
+          resources: {{- toYaml $update.resources | nindent 12 }}
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: realm, mountPath: /realm, readOnly: true }
+      volumes:
+        - name: scripts
+          configMap: { name: {{ $name }} }
+        - name: realm
+          configMap: { name: {{ $fullname }}-realm }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -36,7 +36,7 @@ func setupAgents(t *testing.T) (*httptest.Server, *keycloaktest.Server) {
 }
 
 // setupAgentsPool also returns the runtime role's pool, for tests that look at rows directly.
-func setupAgentsPool(t *testing.T) (*httptest.Server, *keycloaktest.Server, *pgxpool.Pool) {
+func setupAgentsPool(t *testing.T, opts ...func(*api.Server)) (*httptest.Server, *keycloaktest.Server, *pgxpool.Pool) {
 	pool := testdb.New(t)
 	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
@@ -56,6 +56,9 @@ func setupAgentsPool(t *testing.T) (*httptest.Server, *keycloaktest.Server, *pgx
 	server.EnableInternal(internalToken)
 	server.SetKeycloak(kc, "https://id.example.test/realms/matura")
 	server.SetProtectedResource("https://matura.example.test", "matura-api", "https://id.example.test/realms/matura")
+	for _, o := range opts {
+		o(server)
+	}
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	return srv, fake, pool

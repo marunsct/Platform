@@ -3,7 +3,7 @@
 {{- if or (not .Values.keycloak.database.existingSecret) (not .Values.keycloak.adminSecret) }}
 {{- fail "keycloak.enabled needs keycloak.database.existingSecret and keycloak.adminSecret" }}
 {{- end }}
-{{- if .Values.keycloak.importRealm }}
+{{- if or .Values.keycloak.importRealm (include "matura.realmUpdate" .) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -28,7 +28,9 @@ spec:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "matura.podLabels" (list . "keycloak" .Values.keycloak.podLabels) | nindent 8 }}
+      labels:
+        {{- include "matura.podLabels" (list . "keycloak" (omit (.Values.keycloak.podLabels | default dict) "matura.dev/keycloak-image")) | nindent 8 }}
+        {{- include "matura.keycloakImageLabel" . | nindent 8 }}
       annotations:
         {{- /* without maturad's earlier internal tokens: adding or removing them restarts maturad only */}}
         checksum/secrets: {{ omit (include "matura.secretData" . | fromYaml) "internalTokenPrevious" | toYaml | sha256sum | trunc 16 }}

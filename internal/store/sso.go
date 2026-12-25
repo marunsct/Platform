@@ -454,6 +454,8 @@ type SSOCertificateWarning struct {
 	TenantID  uuid.UUID
 	Slug      string
 	ExpiresAt time.Time
+	// FromFile: the metadata was uploaded, so it cannot be read again
+	FromFile bool
 }
 
 // WarnExpiringSSOCertificates mails the owners of each active tenant whose identity provider's signing certificate
@@ -462,7 +464,8 @@ type SSOCertificateWarning struct {
 func (s *Store) WarnExpiringSSOCertificates(ctx context.Context, within time.Duration) ([]SSOCertificateWarning, error) {
 	var due []SSOCertificateWarning
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT c.tenant_id, t.slug, c.certificate_expires_at FROM tenant_sso c
+		rows, err := tx.Query(ctx, `SELECT c.tenant_id, t.slug, c.certificate_expires_at,
+				coalesce(c.config->>'metadata_source' = 'file', false) FROM tenant_sso c
 			JOIN tenant t ON t.id = c.tenant_id AND t.status = 'active'
 			WHERE c.certificate_expires_at IS NOT NULL AND c.certificate_warned_at IS NULL AND c.remove_idp_at IS NULL
 				AND c.certificate_expires_at < now() + make_interval(secs => $1)
@@ -472,7 +475,7 @@ func (s *Store) WarnExpiringSSOCertificates(ctx context.Context, within time.Dur
 		}
 		due, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SSOCertificateWarning, error) {
 			var w SSOCertificateWarning
-			return w, r.Scan(&w.TenantID, &w.Slug, &w.ExpiresAt)
+			return w, r.Scan(&w.TenantID, &w.Slug, &w.ExpiresAt, &w.FromFile)
 		})
 		return err
 	})
@@ -492,13 +495,17 @@ func (s *Store) WarnExpiringSSOCertificates(ctx context.Context, within time.Dur
 			}
 			sent = true
 			day := w.ExpiresAt.UTC().Format("2 January 2006")
+			todo := "Ask your identity provider's administrator to publish the new certificate in its metadata, then " +
+				"have an owner or admin read the metadata again in Matura: POST /v1/tenants/" +
+				w.TenantID.String() + "/sso:refresh (the single sign-on guide, \"Change the connection\").\n"
+			if w.FromFile {
+				todo = "Ask your identity provider's administrator for its new metadata file, then have an owner " +
+					"upload it in Matura under Single sign-on (the single sign-on guide, \"Change the connection\").\n"
+			}
 			if err := emailOwners(ctx, tx, w.TenantID, Email{
 				Subject: "Single sign-on for " + w.Slug + " stops working on " + day,
 				Body: "The signing certificate of your organisation's identity provider (" + w.Slug + ") expires on " +
-					day + " (UTC). After that, nobody can sign in through single sign-on.\n\n" +
-					"Ask your identity provider's administrator to publish the new certificate in its metadata, then " +
-					"have an owner or admin read the metadata again in Matura: POST /v1/tenants/" +
-					w.TenantID.String() + "/sso:refresh (the single sign-on guide, \"Change the connection\").\n",
+					day + " (UTC). After that, nobody can sign in through single sign-on.\n\n" + todo,
 			}); err != nil {
 				return err
 			}

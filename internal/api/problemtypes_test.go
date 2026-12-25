@@ -80,6 +80,17 @@ func problemTypesInCode(t *testing.T) map[string]string {
 			}
 		}
 	})
+	read("../store", func(fset *token.FileSet, n ast.Node) { // approvals.go writes these through failApproval
+		if n, ok := n.(*ast.CompositeLit); ok {
+			if id, ok := n.Type.(*ast.Ident); ok && id.Name == "ApprovalError" {
+				for _, e := range n.Elts {
+					if kv, ok := e.(*ast.KeyValueExpr); ok && kv.Key.(*ast.Ident).Name == "Type" {
+						note(fset, kv.Value)
+					}
+				}
+			}
+		}
+	})
 	return found
 }
 

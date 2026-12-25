@@ -1,0 +1,1 @@
+../../../../keycloak/require_operator_second_factor.py

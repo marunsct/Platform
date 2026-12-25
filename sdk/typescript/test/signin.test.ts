@@ -480,6 +480,10 @@ describe("sign-in: routes of the app", () => {
     await error(refused, 401, "invalid_token");
     const none = open.realm.issuer.token({ perms: ["*"], now: open.realm.clock });
     assert.deepEqual(await error(await open.browser.send("/api", bearer(none)), 403, "no_organisation"), { error: "no_organisation" });
+    const strong = setup({}, { bearer: true, stepUp: true });
+    const weak = await strong.browser.send("/api", bearer(strong.realm.accessToken()));
+    assert.equal(weak.headers.get("www-authenticate"), 'Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"');
+    assert.deepEqual(await error(weak, 401, "step_up_required"), { error: "step_up_required" });
     const shut = setup();
     await error(await shut.browser.send("/api", { ...DATA, authorization: `Bearer ${shut.realm.accessToken()}` }), 401, "signed_out");
   });

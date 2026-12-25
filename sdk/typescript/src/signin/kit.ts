@@ -192,6 +192,10 @@ export class Core {
     const headers: Record<string, string> = { "matura-error": code };
     if (code === "unavailable") headers["retry-after"] = "5";
     if (code === "invalid_token") headers["www-authenticate"] = 'Bearer realm="matura", error="invalid_token"';
+    // RFC 9470: a program cannot be sent to sign in, but is told what its token lacks
+    if (code === "step_up_required" && ctx.bearer) {
+      headers["www-authenticate"] = 'Bearer realm="matura", error="insufficient_user_authentication", acr_values="2"';
+    }
     const signIn = !ctx.bearer && (code === "signed_out" || code === "step_up_required");
     if (ctx.page && signIn) {
       return redirect(this.signInUrl({ ...detail.signIn, ...(detail.returnTo ? { return_to: detail.returnTo } : {}) }));

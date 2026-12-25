@@ -298,7 +298,7 @@ operator roles for people later.
 | Role collections | `GET/POST /v1/tenants/{tid}/role-collections`, `GET/PATCH/DELETE …/{id}`, `GET/POST …/{id}/assignments`, `:bulk`, `DELETE …/assignments/{aid}` (§6.1) |
 | Sign-up links | `GET/POST /v1/tenants/{tid}/signup-links`, `DELETE …/{id}`, `POST /v1/signup:join`; unauthenticated: `GET /signup/preview?code=`; operators: `GET /admin/v1/tenants/{tid}/signup-links`, counts only (§23) |
 | Tenant portal | `GET/PUT /v1/tenants/{tid}/portal`, `POST …/portal:rotate-secret`, `DELETE …/portal/external`, `GET …/launcher`, `GET /v1/launch`; a connected portal: `GET /v1/portal/{org}[/apps]` ([Portal API](04-portal-api.md)) |
-| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight` (§20) |
+| Agents and consent | `GET/POST /v1/tenants/{tid}/agents`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/consents`, `GET/POST /v1/me/consents`, `DELETE …/{id}`; app: `POST /v1/apps/{app}/tenants/{tid}/oversight`, `POST …/approvals`, `GET …/approvals/{id}`, `POST …/{id}:use`; the person: `GET /v1/me/approvals`, `POST …/{id}:approve`, `:refuse` (§20) |
 | API keys | `GET/POST /v1/me/api-keys`, `DELETE …/{id}`; owners and admins: `GET /v1/tenants/{tid}/api-keys`, `DELETE …/{id}`, `POST /v1/tenants/{tid}/agents/{id}/api-keys`; both: `GET …/api-key-options`; app: `POST /v1/apps/{app}/api-keys:verify` ([guide](../guide/api-keys.md)) |
 | SCIM | `/scim/v2/tenants/{tid}/Users`, `/Groups`, `/Bulk`; owners and admins: `/v1/tenants/{tid}/scim/tokens`, `/scim/group-mappings` (§19) |
 | Access reviews | `GET/POST /v1/tenants/{tid}/access-reviews`, `GET …/{id}`, `GET …/{id}/items`, `PATCH …/items/{item}` (§18.4) |
@@ -2472,7 +2472,7 @@ api/openapi.yaml
   `prev_hash` (hex), `request_id`, `seq`, `target`, `tenant_id`, `time`, `user_agent`: keys sorted bytewise, no
   insignificant whitespace, HTML characters not escaped, missing strings and ids as `""`, `time` in UTC with six
   fractional digits (`2006-01-02T15:04:05.000000Z`), and numbers in `data` written as integers when they are
-  integers and in shortest round-trip float form otherwise. `store.AuditEvent.Canonical` is the reference and
+  integers that fit 64 bits, however they were spelled (`1e6`, `-0.0`), and in shortest round-trip float form otherwise. `store.AuditEvent.Canonical` is the reference and
   `TestAuditCanonical` pins it, so a verifier in any language can recompute exported hashes.
 - `audit_chain` keeps each chain's head (`seq`, `hash`). A writer locks the head row (`INSERT … ON CONFLICT DO
   UPDATE … RETURNING`), so a chain grows one event at a time; the lock is held until the change commits. This
@@ -2498,6 +2498,10 @@ api/openapi.yaml
   request instead, for about 20 s at most; `checked_at` is then null. A break found with `full=true` is stored too.
   When no check has reached the head or a break, the status is 202 with `complete` and `ok` false. A replica runs one
   `full=true` check and one export (§13.3) of a chain at a time, and at most four of each; more are 429.
+- **Outside the server.** `matura audit verify` makes the same checks on export files and stored sink batches and asks no
+  server. The chain has no key, so only something kept elsewhere shows a rebuilt chain: heads (`matura audit head`,
+  `--heads`) or an older copy (`--against`). A `redacted` event is checked by its links only, and a head proves the events
+  back to the nearest `redacted` one.
 - Not yet: signed hourly checkpoints anchored to WORM storage or a transparency log (doc 07 §3).
 
 ### 13.3 Reading, export and streaming
@@ -3016,7 +3020,8 @@ columns 0064).
   for), owners included, so an admin who could choose the provider could become an owner. The exceptions are the first
   sign-ins refused below; operator accounts have a second factor asked of them (§16.2). maturad has Keycloak import the
   OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
-  an allowed target, §9.5) and
+  an allowed target, §9.5, as must be the endpoints found there that Keycloak may call; or SAML metadata sent as
+  `metadata_xml`, at most 256 kB and without a document type declaration, of which only the hash is kept) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
   SAML, NameID email format) with email and name mappers, first-login flow `matura sso first login` and post-login
   flow `matura sso post login`. The OIDC client secret is sealed with the KEK and never returned. The response
@@ -3027,7 +3032,9 @@ columns 0064).
   `PutIdentityProvider` updates provider `t-<slug>` in place and replaces its mappers, so account links, `sso_only`
   and `jit` stay. An omitted `client_secret` keeps the stored one (unsealed and sent again); an omitted
   `display_name`, `default_tenant_role` or SAML attribute name keeps its value. Audited `sso.updated`. A save that
-  fails after Keycloak was updated is logged and answered as an error; sending it again repairs it.
+  fails after Keycloak was updated is logged and answered as an error; sending it again repairs it. One change runs at
+  a time (409 otherwise). A connection made from `metadata_xml` keeps Keycloak's settings when neither kind of metadata
+  is sent, and its `:refresh` answers 409 `metadata-uploaded`.
   `POST /v1/tenants/{tid}/sso:refresh` (owners and admins) imports the stored `discovery_url` or `metadata_url` again
   with every other setting as it is (`sso.refreshed`), for a certificate rollover.
 - **SAML certificate expiry:** at every import maturad parses Keycloak's `signingCertificate` (base64 DER, several
@@ -3477,6 +3484,17 @@ idempotent (`agent_oversight`, migration 0022). Each record is an audit event `a
 person as actor and `data.eu_ai_act` naming what it evidences: Art. 12 (logging), Art. 14(4)(d) for approvals,
 rejections and overrides, Art. 14(4)(e) for interventions and stops, and Art. 26(5) (monitoring). The kill switch
 (deactivation, §20.1) and consent (§20.5) are the other oversight measures.
+
+**Approvals** (`approval`, migration 0118): an app asks one person before an agent acts, with `POST
+/v1/apps/{app}/tenants/{tid}/approvals`; the person answers with `POST /v1/me/approvals/{id}:approve` or `:refuse`; the
+app goes on after `POST …/approvals/{id}:use`, which answers 200 once. The person (an active human member) and the agent
+(active, not expired) must both hold the permission organisation-wide when it is asked for, approved and used. Only the
+person named may answer, and not through an agent's or a delegated token; the organisation's IP allow-list applies. The
+answer, in one transaction, sets the state, writes an oversight record (`approval` or `rejection`, with `answered_in:
+"matura"`, under an id made then, so that no record of the app's own can take its place) and queues
+`matura.approval.decided` for that app. A request past `expires_at` is `expired` to every reader at once; the purger
+writes it hourly and deletes requests after 90 days. An erased person's requests are deleted with them; their answers
+stay in the audit log by id. Matura writes every sentence but the app's `summary`, which is shown behind "<App> says:".
 
 A tenant with agents keeps its audit log at least 183 days (Art. 26(6)): `PUT …/retention` below that answers 422,
 and the purge (`matura_audit_purge`) keeps 183 days whatever the setting. Readiness has three tenant controls,

@@ -58,6 +58,9 @@ operations:
   listMyAPIKeys: {class: read, doc: "guide/api-keys.md#make-a-key"}
   createMyAPIKey: {class: handoff, page: /account, once: true, safe: [id, tenant_id, tenant_name, holder_id, holder_kind, holder_name, holder_email, app, app_name, name, prefix, permissions, created_by, created_at, expires_at, last_used_at], doc: "guide/api-keys.md#make-a-key", note: "a credential of the person's own; shown once in the portal"}
   revokeMyAPIKey: {class: sensitive, confirm: confirm, card: "Revoke your API key {id}", doc: "guide/api-keys.md#make-a-key"}
+  listMyApprovals: {class: never, note: "what an app wrote to persuade a person is for that person to read, not for the assistant"}
+  approveRequest: {class: never, note: "approving what an agent wants to do is the person's own act, on their account page"}
+  refuseRequest: {class: never, note: "answering a request for approval is the person's own act, on their account page"}
   joinBySignupLink: {class: never, note: "the joining person's own act, with the link"}
   listMyTenants: {class: read, doc: "user-guide/members.md#how-to-choose-or-switch-organisation"}
   listMySessions: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
@@ -393,6 +396,9 @@ operations:
   verifyAPIKey: {class: never}
   recordOversight: {class: never}
   recordAppEvents: {class: never}
+  requestApproval: {class: never}
+  getApproval: {class: never}
+  useApproval: {class: never}
   getAppSnapshot: {class: never}
   listAppBindings: {class: never}
   getAppBinding: {class: never}

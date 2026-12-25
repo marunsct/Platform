@@ -12,6 +12,8 @@ import { queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView } from "../app/states";
 import { Badge, Button, CardSkeleton, Seal, Skeleton } from "../ui";
 
+const WaitingApprovals = lazy(() => import("../app/WaitingApprovals").then((m) => ({ default: m.WaitingApprovals })));
+
 // what the page can show a moment later is a chunk of its own: the copy button, and what administrators see
 const admin = () => import("./OverviewAdmin");
 const CopySlug = lazy(() => admin().then((m) => ({ default: m.CopySlug })));
@@ -110,6 +112,9 @@ export function OverviewPage() {
           />
         </div>
       </div>
+      <Suspense fallback={null}>
+        <WaitingApprovals />
+      </Suspense>
       <LauncherSection tid={tid} />
       {administers ? (
         <Suspense fallback={null}>

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,25 @@ const (
 	ClientID     = "matura-admin"
 	ClientSecret = "fake-secret"
 )
+
+// importFile answers import-config with a file. A file Keycloak cannot parse is an internal error there.
+func (f *Server) importFile(w http.ResponseWriter, r *http.Request) {
+	file, header, err := r.FormFile("file")
+	if err != nil || r.FormValue("providerId") == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "HTTP 400 Bad Request"})
+		return
+	}
+	defer file.Close()
+	content, _ := io.ReadAll(file)
+	f.ImportedFiles = append(f.ImportedFiles, ImportedFile{ProviderID: r.FormValue("providerId"), Name: header.Filename,
+		ContentType: header.Header.Get("Content-Type"), Content: string(content)})
+	cfg, ok := f.FileImports[string(content)]
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unknown_error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
 
 // Session is a fake SSO session.
 type Session struct {
@@ -43,26 +63,32 @@ type Credential struct {
 	CreatedDate int64  `json:"createdDate"`
 }
 
+// ImportedFile is a file import-config was sent.
+type ImportedFile struct{ ProviderID, Name, ContentType, Content string }
+
 // Server is a fake Keycloak. Its fields may be read under Lock/Unlock.
 type Server struct {
 	*httptest.Server
 	sync.Mutex
 
-	Sessions     map[string][]Session    // by user id
-	Credentials  map[string][]Credential // by user id
-	RealmRoles   map[string][]string     // realm role names by user id
-	Roles        []string                // the realm's roles that may be given to people (roleRep)
-	RefuseRoles  bool                    // answer 403 to role changes, as to a service account without manage-users
-	RolesDown    bool                    // answer 503 to role-mapping reads only
-	IdPs         map[string]map[string]any
-	Mappers      map[string][]map[string]any
-	Imports      map[string]map[string]string // import-config answers by fromUrl
-	TokenCalls   int
-	Logouts      []string                       // user ids signed out everywhere
-	Deleted      []string                       // user ids whose accounts were deleted
-	ActionEmails []string                       // "<user id>:<actions>" of execute-actions emails sent
-	Accounts     map[string]map[string]any      // user representations by id
-	Federated    map[string][]FederatedIdentity // links to identity providers by user id (federated.go)
+	Sessions    map[string][]Session    // by user id
+	Credentials map[string][]Credential // by user id
+	RealmRoles  map[string][]string     // realm role names by user id
+	Roles       []string                // the realm's roles that may be given to people (roleRep)
+	RefuseRoles bool                    // answer 403 to role changes, as to a service account without manage-users
+	RolesDown   bool                    // answer 503 to role-mapping reads only
+	IdPs        map[string]map[string]any
+	Mappers     map[string][]map[string]any
+	Imports     map[string]map[string]string // import-config answers by fromUrl
+	// FileImports are the answers to import-config with a file, by the file's content; ImportedFiles what it was sent
+	FileImports   map[string]map[string]string
+	ImportedFiles []ImportedFile
+	TokenCalls    int
+	Logouts       []string                       // user ids signed out everywhere
+	Deleted       []string                       // user ids whose accounts were deleted
+	ActionEmails  []string                       // "<user id>:<actions>" of execute-actions emails sent
+	Accounts      map[string]map[string]any      // user representations by id
+	Federated     map[string][]FederatedIdentity // links to identity providers by user id (federated.go)
 	// FederatedDown answers 503 to federated-identity calls only
 	FederatedDown bool
 	Down          bool                      // answer 503 to every admin call, as if Keycloak were failing
@@ -84,7 +110,8 @@ func New(t testing.TB) *Server {
 	f := &Server{Sessions: map[string][]Session{}, Credentials: map[string][]Credential{},
 		RealmRoles: map[string][]string{}, Roles: []string{"matura-operator", "offline_access"},
 		IdPs: map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
-		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
+		Imports: map[string]map[string]string{}, FileImports: map[string]map[string]string{},
+		Clients: map[string]map[string]any{}, Secrets: map[string]string{},
 		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
 		Federated: map[string][]FederatedIdentity{},
 		Flows:     []string{"matura browser", "matura reset credentials"}}
@@ -408,6 +435,10 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Credential not found"})
 	case "POST identity-provider/import-config":
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			f.importFile(w, r)
+			return
+		}
 		var in map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		cfg, ok := f.Imports[in["fromUrl"]]

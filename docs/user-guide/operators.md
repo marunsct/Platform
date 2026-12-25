@@ -27,6 +27,7 @@ organisation**, to remind you that changes affect the whole installation.
 - [How to set up the assistant](#how-to-set-up-the-assistant)
 - [How to bring the sign-in server up to date](#how-to-bring-the-sign-in-server-up-to-date)
 - [How to make a token for a script](#how-to-make-a-token-for-a-script)
+- [How to show the audit log was not rewritten](#how-to-show-the-audit-log-was-not-rewritten)
 - [How to check the installation is healthy](#how-to-check-the-installation-is-healthy)
 
 ## How to become an operator
@@ -592,8 +593,9 @@ KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm
 ```
 
 It says what is missing and changes nothing. Run it again with `--apply` to make the changes. It leaves users, sessions
-and anything changed by hand alone, and it is safe to run again. On a test machine you need nothing: every
-`docker compose … up` runs it (the service `keycloak-realm-update`). Details:
+and anything changed by hand alone, and it is safe to run again. With the Helm chart you need nothing: a Job runs it after
+every upgrade (`kubectl logs job/matura-realm-update`). Nor on a test machine: every `docker compose … up` runs it (the
+service `keycloak-realm-update`). Details:
 [Kubernetes guide](../guide/kubernetes.md#updating-an-existing-realm).
 
 ## How to make a token for a script
@@ -609,6 +611,38 @@ A script or CI job signs in with an **operator token** of its own.
 
 **You should see** it in the list, with its scopes, its end and when it was last used. To stop it at once, click
 **Revoke**. Make the next one before it expires.
+
+## How to show the audit log was not rewritten
+
+**Verify chain** finds an event that was changed or removed in place. It cannot find a log that someone with write access
+to the database rebuilt from some point on, because the hashes have no secret in them. A copy outside closes that. Keep
+either of two, on a computer the database's administrators cannot change:
+
+- **An audit sink** (a streaming destination), the stronger one: every event leaves within seconds, with its hash. Keep
+  what the receiver stores.
+- **Heads**: where each log stands, once an hour. On that computer, with an
+  [operator token](#how-to-make-a-token-for-a-script) with the scopes `audit:read` and `tenants:read` in the file
+  `/etc/matura-heads` (`MATURA_URL=…` and `MATURA_TOKEN=…`), run this from cron (a systemd timer runs the same `sh -c`):
+
+  ```sh
+  7 * * * *  . /etc/matura-heads; export MATURA_URL MATURA_TOKEN; matura audit head --all >> /var/lib/matura-heads.txt
+  ```
+
+  The token ends after 90 days at most: make the next one before.
+
+Then check any later export, on any computer. The command asks no server:
+
+```sh
+matura audit verify audit.ndjson --heads matura-heads.txt        # or: --against older-copy.ndjson
+```
+
+**You should see** each log with **holds**, how many heads agree and up to which event. Exit status 3 means a log does not
+hold, and the line below it says where. Events after the last head are proven by the next one.
+
+- An event that shows a pseudonym (the person's account was erased) cannot be recomputed from the export. The heads
+  after it say nothing about the events before it; the heads before it do. The command counts what is left unproven, and
+  an older copy leaves none of those it holds.
+- Neither helps against someone who controls maturad itself at the moment an event is written.
 
 ## How to check the installation is healthy
 

@@ -3,9 +3,12 @@
 package keycloak
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 )
 
@@ -41,13 +44,44 @@ func (c *Client) ImportConfig(ctx context.Context, providerID, fromURL string) (
 		map[string]string{"providerId": providerID, "fromUrl": fromURL}, &out); err != nil {
 		return nil, err
 	}
-	cfg := make(map[string]string, len(out))
-	for k, v := range out {
+	return importedConfig(out), nil
+}
+
+// ImportConfigFile is ImportConfig for a document Keycloak is handed instead of fetching.
+func (c *Client) ImportConfigFile(ctx context.Context, providerID string, file []byte) (map[string]string, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	err := form.WriteField("providerId", providerID)
+	if err != nil {
+		return nil, err
+	}
+	part, err := form.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="file"; filename="metadata.xml"`}, "Content-Type": {"application/xml"}})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = part.Write(file); err != nil {
+		return nil, err
+	}
+	if err = form.Close(); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if _, err = c.sendBody(ctx, http.MethodPost, "identity-provider/import-config", form.FormDataContentType(),
+		body.Bytes(), &out); err != nil {
+		return nil, err
+	}
+	return importedConfig(out), nil
+}
+
+func importedConfig(answer map[string]any) map[string]string {
+	cfg := make(map[string]string, len(answer))
+	for k, v := range answer {
 		if s, ok := v.(string); ok {
 			cfg[k] = s
 		}
 	}
-	return cfg, nil
+	return cfg
 }
 
 // CreateIdentityProvider adds an identity provider; ErrConflict when the alias is taken.
