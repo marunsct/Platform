@@ -247,6 +247,34 @@ func TestFilledPolicies(t *testing.T) {
 	}
 }
 
+// TestPoliciesUseTheRegion: MATURA_REGION fills hosting_region, --set wins, and without either it stays open.
+func TestPoliciesUseTheRegion(t *testing.T) {
+	hosting := func(region string, sets map[string]string) string {
+		rep, out := fixedReport(), t.TempDir()
+		rep.Summary.Region = region
+		if err := fillPolicies("../../docs/templates", out, rep, sets, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(out, "security-whitepaper.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, _ := strings.Cut(string(raw), "| Hosting | ")
+		line, _, _ := strings.Cut(after, " |")
+		return line
+	}
+	const region = "Tokyo (ap-northeast-1)"
+	if got := hosting(region, nil); got != "{{hosting_provider}}, region "+region {
+		t.Errorf("from the report: %s", got)
+	}
+	if got := hosting(region, map[string]string{"hosting_region": "Osaka"}); got != "{{hosting_provider}}, region Osaka" {
+		t.Errorf("--set: %s", got)
+	}
+	if got := hosting("", nil); got != "{{hosting_provider}}, region {{hosting_region}}" {
+		t.Errorf("without a region: %s", got)
+	}
+}
+
 // filledDocuments fills every template from a report and returns them as one text on one line per paragraph.
 func filledDocuments(t *testing.T, rep readiness.Report) string {
 	t.Helper()

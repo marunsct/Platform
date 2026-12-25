@@ -31,6 +31,7 @@ type Install struct {
 	PublicURL       string
 	TrustPage       bool
 	SecurityContact string
+	Region          string // where the installation runs, in the operator's words; empty: not said
 	// OperatorServiceAccounts: clients' service accounts holding the operator role may use it
 	OperatorServiceAccounts bool
 	OperatorSecondFactor    bool // maturad asks an operator for proof of a second factor
@@ -224,7 +225,8 @@ type Summary struct {
 	PublicURL            string `json:"public_url"`
 	Environment          string `json:"environment"`
 	Auth                 string `json:"auth"`
-	Tenants              int    `json:"tenants"` // active tenants
+	Region               string `json:"region,omitempty"` // where the installation runs (MATURA_REGION)
+	Tenants              int    `json:"tenants"`          // active tenants
 	TenantsMFA           int    `json:"tenants_mfa"`
 	TenantsSessionLimits int    `json:"tenants_session_limits"`
 	TenantsDomains       int    `json:"tenants_domain_restricted"`
@@ -305,7 +307,7 @@ func Score(passed float64, applicable int) float64 {
 
 func summarise(f Facts) Summary {
 	s := Summary{Product: f.Install.Product, PublicURL: f.Install.PublicURL, Environment: f.Install.Env,
-		Auth: f.Install.Auth, AuditChains: 1}
+		Auth: f.Install.Auth, Region: f.Install.Region, AuditChains: 1}
 	if f.Installation.OK {
 		s.AuditChainsOK++
 	}

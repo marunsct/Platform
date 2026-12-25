@@ -341,6 +341,7 @@ It is **off by default** (privacy: a public page tells anyone which controls are
 | `MATURA_TRUST_PAGE` | `on` serves `/trust` and `/trust.json`; `off` (default) answers 404 |
 | `MATURA_PRODUCT_NAME` | name on the page and in reports (default `Matura`) |
 | `MATURA_SECURITY_CONTACT` | optional address shown for security reports |
+| `MATURA_REGION` | optional: where the installation runs, in your words, such as `Tokyo (ap-northeast-1)`. The page then says that organisations' accounts, roles and audit logs are kept there: set it only if that holds for your databases, Keycloak's too |
 
 What it never shows: evidence text, tenant names or slugs, numbers of tenants, per-tenant results, settings values, non-public controls.
 The page has no scripts and a strict Content-Security-Policy ([technical specification
@@ -368,6 +369,7 @@ again after a change of settings.
 |---|---|
 | `product_name`, `public_url` | `MATURA_PRODUCT_NAME`, `MATURA_PUBLIC_URL` |
 | `generated_at`, `readiness_score` | the report |
+| `hosting_region` | `MATURA_REGION`, when set |
 | `sign_in_method` | `MATURA_AUTH` |
 | `mfa_requirement`, `tenants`, `tenants_mfa`, `tenants_session_limits`, `tenants_domain_restricted`, `tenants_ip_allowlist`, `tenants_audit_streaming` | active tenants' security policies and audit destinations |
 | `audit_chains`, `audit_chains_verified` | the audit chains of the installation and the active tenants, and those whose check passed in the last 24 hours |

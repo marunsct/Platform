@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/assistant"
 	"github.com/marunsct/Platform/internal/outbound"
@@ -71,6 +73,7 @@ type Config struct {
 	ProductName      string         // name shown on the trust page and in readiness reports
 	TrustPage        bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
 	SecurityContact  string         // optional address the trust page gives for security reports
+	Region           string         // where this installation runs, in the operator's words, for the trust page and policies
 	OpenFGAURL       string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
 	OpenFGAToken     string         // OpenFGA preshared key, if it requires one
 	OpenFGAStore     string         // name of the installation's OpenFGA store
@@ -350,6 +353,7 @@ func FromEnv() (Config, error) {
 		KeycloakSecret:     os.Getenv("MATURA_KEYCLOAK_CLIENT_SECRET"),
 		ProductName:        getenv("MATURA_PRODUCT_NAME", "Matura"),
 		SecurityContact:    os.Getenv("MATURA_SECURITY_CONTACT"),
+		Region:             strings.TrimSpace(os.Getenv("MATURA_REGION")),
 		OpenFGAURL:         os.Getenv("MATURA_OPENFGA_URL"),
 		OpenFGAToken:       os.Getenv("MATURA_OPENFGA_TOKEN"),
 		OpenFGAStore:       getenv("MATURA_OPENFGA_STORE", "matura"),
@@ -565,6 +569,9 @@ func FromEnv() (Config, error) {
 	return c, c.Validate()
 }
 
+// maxRegion is how many characters MATURA_REGION may have.
+const maxRegion = 64
+
 // Validate fails closed: a production server never starts with development authentication or without an issuer.
 func (c Config) Validate() error {
 	if c.DatabaseURL == "" {
@@ -606,6 +613,14 @@ func (c Config) Validate() error {
 			return fmt.Errorf("MATURA_SMTP_FROM must be an email address, or a name and an address such as "+
 				"Acme ID <no-reply@acme.com>, got %q", c.SMTPFrom)
 		}
+	}
+	if utf8.RuneCountInString(c.Region) > maxRegion {
+		return fmt.Errorf("MATURA_REGION may have at most %d characters", maxRegion)
+	}
+	if strings.ContainsFunc(c.Region, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" -_.,()/", r)
+	}) { // it is shown on a public page and in documents
+		return errors.New("MATURA_REGION may hold letters, digits, spaces and - _ . , ( ) / only")
 	}
 	if strings.ContainsFunc(c.SMTPHelo, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return fmt.Errorf("MATURA_SMTP_HELO must be a host name such as id.example.com, got %q", c.SMTPHelo)
