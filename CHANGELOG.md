@@ -823,6 +823,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **maturad picks up a new signing key of the realm at once**, for every request that arrives with it. Requests that
+  need a new key share one fetch, at most one a second; before, there was one in five minutes. The same holds when
+  maturad starts before Keycloak answers.
 - The first sign-in with a temporary password to an organisation whose plan is full is refused in words (`plan_limit`)
   instead of failing; the invitation waits until there is room.
 - **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick

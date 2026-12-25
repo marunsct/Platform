@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/MicahParks/keyfunc/v3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/access"
@@ -197,12 +196,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		// not ctx: requests are still verified, and new signing keys fetched, while a shutdown drains them
 		keysCtx, stopKeys := context.WithCancel(context.WithoutCancel(ctx))
 		defer stopKeys()
-		kf, err := keyfunc.NewDefaultCtx(keysCtx, []string{jwks})
-		if err != nil {
-			return err
-		}
-		auth = api.JWTAuthenticator{Keyfunc: kf.Keyfunc, Issuer: cfg.Issuer, Audience: cfg.Audience,
-			OperatorRole: cfg.OperatorRole, MaxLifetime: cfg.MaxTokenLifetime, Lifetimes: lifetimes}
+		auth = api.JWTAuthenticator{Keyfunc: api.NewSigningKeys(keysCtx, jwks, log).Keyfunc, Issuer: cfg.Issuer,
+			Audience: cfg.Audience, OperatorRole: cfg.OperatorRole, MaxLifetime: cfg.MaxTokenLifetime, Lifetimes: lifetimes}
 	}
 
 	st := store.New(pool)

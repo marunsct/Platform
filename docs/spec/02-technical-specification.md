@@ -199,7 +199,8 @@ Unset (Compose, development), `MATURA_HTTP_ADDR` serves it, and whatever publish
 `MATURA_INTERNAL_ADDR=:6007` behind a Service of its own, `<release>-matura-internal`, which the ingress does not
 route to and whose port the network policy opens to the Keycloak pods and `internalAPI.allowFrom` only.
 
-`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
+`maturad` verifies tokens with the realm's JWKS (cached for an hour; a token with an unknown `kid` waits for one more
+fetch that all such requests share, at most one a second) and accepts access tokens only,
 by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
 answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
