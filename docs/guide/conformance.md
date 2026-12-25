@@ -114,7 +114,7 @@ never tenant A or B and never an id you name), creates a record in it through ea
 not make. Run it against a development database all the same.
 
 - The kit plays Matura for `:deleted` too: start the app with the `MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID` and
-  `MATURA_CLIENT_SECRET` the kit prints, and it answers `POST /v1/apps/<app>/placements/<tid>:deleted`. It never
+  `MATURA_APP_SECRET` the kit prints, and it answers `POST /v1/apps/<app>/placements/<tid>:deleted`. It never
   talks to a real Matura. A `report` with a count other than zero fails the check; the kit has no database login, so
   the count Matura makes with a check login is not repeated here.
 - **Not checkable is not a pass.** A line is reported as `SKIP` with the reason when the manifest has no
@@ -171,7 +171,7 @@ docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:9-alpine valkey-server --re
 Use a throw-away server: the checker makes a user `conformance.<slug>` on it (and removes it), limited as Matura's
 shared user of your `valkey` services is, and your app writes there. The checker then also answers as Matura: start your
 app **and its worker** with the further variables it prints (`MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID`,
-`MATURA_CLIENT_SECRET`). It answers the bindings calls of the manifest's `valkey` services only (credentials, bindings,
+`MATURA_APP_SECRET`). It answers the bindings calls of the manifest's `valkey` services only (credentials, bindings,
 the snapshot's list of tenants), always in the `shared` mode, and gives its own address (`--valkey-listen`, default
 `127.0.0.1:8098`, plain TCP) as the instance, forwarding to the server and recording every command. It does not answer
 placement or Postgres calls: an app whose tasks open a database session through Matura has to use a database of its own

@@ -81,7 +81,7 @@ Settings come from the environment, or as options of `createSignIn({ issuer, cli
 ```sh
 MATURA_ISSUER=https://id.example.com/realms/matura
 MATURA_CLIENT_ID=notes
-MATURA_CLIENT_SECRET=…                          # empty for a public client
+MATURA_CLIENT_SECRET=…                          # the sign-in client's; empty for a public client
 MATURA_APP_URL=https://notes.example.com        # http only on localhost
 MATURA_SESSION_SECRET=$(openssl rand -base64 32) # keep it; "new,old" to replace it
 MATURA_URL=https://matura.example.com           # optional: the person's organisations, the portal's address
@@ -358,10 +358,13 @@ answers 204, 401 (bad signature) or 400 (not a Matura event); database errors ar
 ```ts
 import { MaturaAPI, Sync } from "@matura/sdk";
 
-const api = new MaturaAPI({ baseUrl: "https://id.example.com", clientId: "notes", clientSecret: process.env.MATURA_CLIENT_SECRET! });
+const api = new MaturaAPI({ baseUrl: "https://id.example.com", clientId: "notes", clientSecret: process.env.MATURA_APP_SECRET! });
 const sync = new Sync({ api, app: "notes", contract, transaction });
 await sync.catchUp(); // at start-up and hourly; takes a snapshot first, and again if the cursor expired (HTTP 410)
 ```
+
+`MATURA_APP_SECRET` is [the app's own secret](../../docs/user-guide/developers.md#how-to-get-your-apps-secret), for its
+calls to Matura; `MATURA_CLIENT_SECRET` is the sign-in client's, which `@matura/sdk/signin` reads.
 
 An event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts with it. An
 event that lacks a needed field is skipped. `catchUp` logs both; `catchUpReport` returns them (`applied`, `skipped`,

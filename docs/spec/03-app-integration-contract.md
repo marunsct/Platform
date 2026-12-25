@@ -564,7 +564,7 @@ from matura.fastapi import MaturaFastAPI, tenant_webhook_router
 from matura.migrate import Migrator, alembic_upgrade
 from matura.tenantsync import TenantSync
 
-tenants = TenantRouter(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET))   # one per process
+tenants = TenantRouter(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, MATURA_APP_SECRET))   # one per process
 matura = MaturaFastAPI(Verifier(MATURA_ISSUER, "devflow"), tenants=tenants)
 app = FastAPI()
 matura.install(app)                      # answers tenant-not-ready and tenant-suspended as problem+json
@@ -574,14 +574,14 @@ async def list_runs(p: Principal = matura.require_permission("run.read"),
                     db: AsyncSession = Depends(matura.tenant_session)):   # routed and scoped to p.tenant_id
     return (await db.execute(select(Run))).scalars().all()               # RLS limits rows in shared mode
 
-migrator = Migrator(SyncMaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET), alembic_upgrade("alembic.ini"))
+migrator = Migrator(SyncMaturaAPI(MATURA_URL, "devflow", CLIENT_ID, MATURA_APP_SECRET), alembic_upgrade("alembic.ini"))
 
 def committed(event):
     tenants.handle_event(event)          # a suspension or placement change takes effect at once
     migrator.handle_event(event)         # placement.provisioned: migrate the new tenant and report it ready
 
 # POST /matura/events: each event goes to its tenant's storage, in every mode (§7); catch_up at start-up and hourly
-sync = TenantSync(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET), Contract("postgresql"))
+sync = TenantSync(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, MATURA_APP_SECRET), Contract("postgresql"))
 app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync, after_response=committed))
 ```
 
@@ -845,7 +845,7 @@ holds a cookie it cannot read. Numbers, names and codes here are normative (`mat
 | `issuer` | `MATURA_ISSUER` | the realm's address, as in tokens; a trailing `/` is dropped |
 | `internal_issuer` | `MATURA_ISSUER_INTERNAL` | optional: where the backend reaches that realm |
 | `client_id` | `MATURA_CLIENT_ID`, else `MATURA_AUDIENCE` | the app's client |
-| `client_secret` | `MATURA_CLIENT_SECRET` | empty for a public client |
+| `client_secret` | `MATURA_CLIENT_SECRET` | the sign-in client's; empty for a public client. The app's own secret, for its calls to maturad, is another: name it `MATURA_APP_SECRET` |
 | `app_url` | `MATURA_APP_URL` | the app's own origin, as the browser sees it; `:443` on https and `:80` on http are dropped, as browsers do in `Origin` |
 | `session_secret` | `MATURA_SESSION_SECRET` | base64 or base64url of 32 bytes or more; several separated by commas: the first seals, all open |
 | `matura_url` | `MATURA_URL` | optional: where the backend reaches maturad, for the list of organisations |
@@ -896,8 +896,9 @@ redirects and pages; other requests get JSON: a refusal is `{"error": "<code>"}`
 where signing in helps; a finished `/switch` is 200 `{"organisation": {"id", "slug"}}`; a finished `/sign-out`, or `/switch`
 with `@`, is 200 `{"redirect": "<address to open>"}`. Redirects are 303, inside the app as a path.
 
-**Error page.** Codes, statuses and texts are in the vectors (`errors`). It is plain HTML with the text, the links "Choose
-another organisation" (`/sign-in?organisation=@choose`) and "Sign in again", and for `no_organisation` the portal. It shows
+**Error page.** Codes, statuses and texts are in the vectors (`errors`), and so is the whole page with its headers
+(`error_page`): a heading, the text, those of the links "Choose another organisation" (`/sign-in?organisation=@choose`),
+"Sign in again" and "Open the portal" that may help, and "Back to the app" (`/`). It has no script, loads nothing, shows
 nothing that came with the request, and may be framed by nobody. Every refusal, page or JSON, has the header
 `Matura-Error: <code>`. Answers under `prefix`, and every answer on which the kit sets a cookie, are `Cache-Control: no-store`.
 

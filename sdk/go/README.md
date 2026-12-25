@@ -122,7 +122,7 @@ func notes(w http.ResponseWriter, r *http.Request) {
 ```sh
 MATURA_ISSUER=http://localhost:6002/realms/matura
 MATURA_CLIENT_ID=notes
-MATURA_CLIENT_SECRET=…
+MATURA_CLIENT_SECRET=…                           # the sign-in client's; empty for a public client
 MATURA_APP_URL=http://localhost:8000             # the app's own origin, as the browser sees it
 MATURA_SESSION_SECRET=…                          # openssl rand -base64 32
 MATURA_URL=http://localhost:6001                 # for the list of organisations and the link to the portal
@@ -356,10 +356,13 @@ placement sets the tenant's `data_mode` under its own version (`placement_versio
 ## Apply the change feed
 
 ```go
-client := matura.NewClient("https://id.example.com", "notes", os.Getenv("MATURA_CLIENT_SECRET"))
+client := matura.NewClient("https://id.example.com", "notes", os.Getenv("MATURA_APP_SECRET"))
 sync := &maturapg.Sync{Client: client, App: "notes", Contract: contract, DB: ownerPool}
 n, err := sync.CatchUp(ctx, 0) // at start-up and hourly; snapshots first, and again if the cursor expired (HTTP 410)
 ```
+
+`MATURA_APP_SECRET` is [the app's own secret](../../docs/user-guide/developers.md#how-to-get-your-apps-secret), for its
+calls to Matura; `MATURA_CLIENT_SECRET` is the sign-in client's, which `maturasignin` reads.
 
 An event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts with it. An
 event that lacks a needed field is skipped. `CatchUp` logs both; `sync.CatchUpReport` returns them (`Applied`, `Skipped`,
