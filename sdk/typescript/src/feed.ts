@@ -3,6 +3,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 
+import { auditKey, type AuditEvent } from "./audit.js";
 import { InvalidEvent, PRUNE_BATCH, listedIn, type Contract, type Executor, type MaturaEvent } from "./contract.js";
 import { usageBody, type Quota, type TenantEntitlements, type Usage } from "./entitlements.js";
 import { DEFAULT_RETRIES, MaturaAPIError, retryAfterSeconds, withRetry, type Answer } from "./errors.js";
@@ -251,7 +252,7 @@ export class MaturaAPI {
     this.sleep = opts.sleep ?? ((ms) => delay(ms));
   }
 
-  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string; safe?: boolean } = {}): Promise<T> {
+  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string; safe?: boolean; key?: string } = {}): Promise<T> {
     // the URL parser resolves "." and ".." away, also when they are escaped, and another call would be made
     const dots = path.split("/").find((part) => part === "." || part === "..");
     if (dots) throw new RangeError(`"${dots}" is no tenant id, app or service`);
@@ -266,7 +267,7 @@ export class MaturaAPI {
     const f = this.fetchImpl ?? globalThis.fetch;
     const retry = { method, safe: opts.safe ?? false, retries: this.maxRetries, sleep: this.sleep };
     const r = await withRetry(retry, async (extra): Promise<Answer> => {
-      const init: RequestInit = { method, headers: { ...headers, ...extra }, signal: AbortSignal.timeout(this.timeoutMs) };
+      const init: RequestInit = { method, headers: { ...headers, ...extra, ...(opts.key ? { "idempotency-key": opts.key } : {}) }, signal: AbortSignal.timeout(this.timeoutMs) };
       if (body !== undefined) init.body = body;
       const response = await f(url, init);
       const text = await response.text();
@@ -504,6 +505,20 @@ export class MaturaAPI {
     const r = await this.request<Quota>("POST", this.tenantPath(app, tenantId) + "/quota:consume",
       { body: usageBody(usage), safe: true });
     return { ...r, duplicate: r.duplicate ?? false };
+  }
+
+  // --- the app's own actions in the audit log (technical specification §13.5; see auditQueue) ---
+
+  /**
+   * Write the app's own actions into the organisation's audit log: 1 to 50 events, all or none; each needs an `id`.
+   * Answers how many were recorded. The same events sent again within 24 hours are recorded once. `auditQueue` sends
+   * them beside the request.
+   */
+  async recordAudit(app: string, tenantId: string, events: AuditEvent[]): Promise<number> {
+    const body = { events };
+    const r = await this.request<{ recorded: number }>("POST", this.tenantPath(app, tenantId) + "/audit",
+      { body, key: auditKey(tenantId, body) });
+    return r.recorded;
   }
 
   // --- data keys for field encryption (technical specification §9.2; FieldCipher uses these) ---

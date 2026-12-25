@@ -197,6 +197,22 @@ tenant it does not hold waits for maturad; while maturad cannot be reached `get`
 (`last_error` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`max_tenants`).
 Call `forget(tenant_id)` on `matura.tenant.updated`. Synchronous code: `SyncEntitlementCache(SyncMaturaAPI(...))`.
 
+## The app's own actions in the audit log
+
+```python
+from matura import AuditEvent, AuditQueue
+
+audit = AuditQueue(api)                                            # one per process, made when the app starts
+audit.add(p.tenant_id, AuditEvent("note.exported", summary="Exported 3 notes", person=p.user_id))
+await audit.close()                                                # when the app stops
+```
+
+The queue sends batches beside your requests and tries again while maturad is away; `dropped` counts what was refused or
+had no room. For an agent's action give `agent=p.actor.sub` too, or
+`agent=p.user_id` alone when `p.kind` is not `human`. `await api.record_audit(tenant, events)` writes at once
+(synchronous code: `SyncMaturaAPI.record_audit`). Name people with `person`, never in the summary or data. More:
+[agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
+
 ## Encrypted fields (crypto-shredding)
 
 ```python

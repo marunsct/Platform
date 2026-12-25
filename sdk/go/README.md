@@ -459,6 +459,20 @@ Call `Forget` on `matura.tenant.updated`.
 `FieldCipher` keeps plaintext data keys in memory only: a tenant's key for new values for an hour (`MaxAge`), keys that
 opened values for 5 minutes, at most 10,000 (`MaxKeys`). Call `Forget(tenant)` on `matura.tenant.deleted`.
 
+## The app's own actions in the audit log
+
+```go
+audit := matura.NewAuditQueue(client, "notes") // one per process
+audit.Add(tenantID, matura.AuditEvent{Name: "note.exported", Summary: "Exported 3 notes", For: p.UserID})
+defer audit.Close(context.Background()) // when the app stops
+```
+
+The queue sends batches beside your requests and tries again while maturad is away; `Dropped` counts what was refused or
+had no room. For an agent's action set `Agent` to `p.Actor.Sub` too, or to `p.UserID` with no `For` when
+`p.Kind` is not `human`. `client.RecordAudit(ctx, "notes", tenantID, events)`
+writes at once. Name people with `For`, never in the summary or data. More:
+[agents guide §6](../../docs/guide/agents.md#6-human-oversight-and-your-apps-own-actions).
+
 ## Resource permissions (OpenFGA)
 
 With an authorization model in the manifest (contract §11); maturad answers 501 when it runs without OpenFGA.

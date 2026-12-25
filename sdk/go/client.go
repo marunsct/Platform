@@ -58,8 +58,9 @@ type call struct {
 	method, path string
 	query        url.Values
 	body         any
-	gone         bool // 410 is an expired cursor
-	safe         bool // a POST that may be repeated without an Idempotency-Key
+	gone         bool   // 410 is an expired cursor
+	safe         bool   // a POST that may be repeated without an Idempotency-Key
+	key          string // the Idempotency-Key of a POST, when it is not one made for each call
 }
 
 // send makes a call with the credentials authorize puts on the request, again when that is safe (apierror.go).
@@ -75,8 +76,8 @@ func (c *Client) send(ctx context.Context, authorize func(*http.Request), r call
 			return err
 		}
 	}
-	key := ""
-	if r.method == http.MethodPost && !r.safe {
+	key := r.key
+	if key == "" && r.method == http.MethodPost && !r.safe {
 		key = idempotencyKey()
 	}
 	retries, waited := c.retries(ctx), time.Duration(0)

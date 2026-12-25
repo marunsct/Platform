@@ -2,6 +2,7 @@
 """Matura SDK for Python (contract: docs/spec/03-app-integration-contract.md)."""
 
 from ._version import __version__ as __version__
+from .audit import AuditEvent, AuditQueue
 from .contract import CONTRACT_VERSION, Contract, InvalidEvent, ddl
 from .entitlements import (
     EntitlementCache,
@@ -24,7 +25,8 @@ from .signatures import BadSignature, sign, verify
 from .tokens import InvalidToken, KeysUnavailable, PermissionsUnavailable, Verifier, bearer
 
 __all__ = [
-    "CONTRACT_VERSION", "PROBLEM_TYPE_PREFIX", "REVOCATION_WINDOW", "Actor", "BadSignature", "Contract", "CursorExpired",
+    "CONTRACT_VERSION", "PROBLEM_TYPE_PREFIX", "REVOCATION_WINDOW", "Actor", "AuditEvent",
+    "AuditQueue", "BadSignature", "Contract", "CursorExpired",
     "EntitlementCache", "FeedReport", "FieldCipher", "FieldError", "InvalidEvent", "InvalidToken", "KeysUnavailable",
     "MaturaAPI", "MaturaAPIError", "MeterUsage", "NoTenant", "PermissionsUnavailable", "Principal", "Quota",
     "Revocations", "RolePermissions", "RoutingError", "RuntimeRoleError", "Sync", "SyncEntitlementCache",

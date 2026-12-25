@@ -12,8 +12,9 @@ const LONGEST = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 
 const words = (s: string) => s.replace(/[._-]+/g, " ").trim();
+const oneLine = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim();
 /** Text of an event or a name: short, on one line, and unable to reorder the text around it. */
-const plain = (s: string) => s.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]+/gu, " ").trim().slice(0, LONGEST);
+const plain = (s: string) => oneLine(s).slice(0, LONGEST);
 const text = (v: unknown) => (typeof v === "string" ? plain(v) : typeof v === "number" ? String(v) : "");
 const counted = (n: unknown) => (typeof n === "number" ? (n === 1 ? "1 person" : `${n} people`) : "");
 const short = (id: string) => (UUID.test(id) ? id.slice(0, 8) : plain(id));
@@ -107,15 +108,14 @@ function fill(template: string, value: (placeholder: string) => string): string 
   return whole ? out : undefined;
 }
 
-/** An event an app wrote: app.<slug>.<name>, with what the app says of it. */
+/** An event an app wrote: app.event.<slug>.<name>, with what the app says of it. It starts with the app: it is its word. */
 function appEvent(e: AuditEvent, names: AuditNames | undefined, r: ReturnType<typeof reader>): string | undefined {
-  const [, slug, name] = /^app\.([a-z0-9-]+)\.(.+)$/.exec(e.action) ?? [];
-  if (!slug || !name || !(e.actor.kind === "app" || names?.apps?.[slug])) return undefined;
+  const [, slug, name] = /^app\.event\.([a-z0-9-]+)\.(.+)$/.exec(e.action) ?? [];
+  if (!slug || !name) return undefined;
   const said = r.data.summary;
-  const what = typeof said === "string" && said.length <= LONGEST ? plain(said).replace(/\.$/, "") : "";
-  const f = text(r.data.for);
-  const person = f && (r.who(f) || short(f));
-  return `${plain(names?.apps?.[slug] ?? slug)}: ${what || words(name)}${person ? ` for ${person}` : ""}.`;
+  const what = typeof said === "string" && [...said].length <= LONGEST ? oneLine(said).replace(/\.$/, "") : "";
+  const who = e.actor.kind === "app" ? "" : `${r.value("actor")}: `;
+  return `${plain(names?.apps?.[slug] ?? slug)}: ${who}${what || words(name)}${r.data.outcome === "refused" ? " (refused)" : ""}.`;
 }
 
 export function sentence(e: AuditEvent, names?: AuditNames): string {
