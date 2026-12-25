@@ -1032,6 +1032,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **`maturad operator add <email>`** makes a person an operator, with a password for the first sign-in or, with `--mail`,
+  a link by email; `maturad operator remove <email>` takes the role away
+  ([guide](docs/user-guide/production.md#how-to-create-the-first-operator)).
 - **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
   guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
