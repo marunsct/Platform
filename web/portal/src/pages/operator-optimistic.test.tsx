@@ -181,11 +181,12 @@ describe("the loaders of a record's page", () => {
   };
   const quiet = async (calls: string[]) => {
     let seen = -1;
+    let same = 0;
     await waitFor(() => {
-      const was = seen;
+      same = calls.length === seen ? same + 1 : 0;
       seen = calls.length;
-      expect(seen).toBe(was);
-    }, { interval: 250, timeout: 5_000 }); // longer than a page part takes to load on a slow machine
+      expect(same).toBeGreaterThanOrEqual(3); // longer than a page part takes to load on a slow machine
+    }, { interval: 200, timeout: 8_000 });
   };
 
   it.each([

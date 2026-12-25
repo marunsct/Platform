@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -142,6 +143,17 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 		}
 		return out
 	}
+	// the extension keeps maturad's answer for five seconds: a change shows in the first token after that
+	refreshUntil := func(from map[string]any, names bool) (map[string]any, map[string]any) {
+		t.Helper()
+		for until := time.Now().Add(10 * time.Second); ; time.Sleep(time.Second) {
+			from = refresh(from)
+			c := jwtClaims(t, from["access_token"].(string))
+			if audHas(c["aud"], clientID) == names || time.Now().After(until) {
+				return from, c
+			}
+		}
+	}
 	exchange := func(secret string) (int, map[string]any) {
 		return postForm(t, tokenURL, url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"},
 			"client_id": {clientID}, "client_secret": {secret}, "subject_token": {user["access_token"].(string)},
@@ -164,8 +176,7 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	}
 	m["auth"] = auth
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/itcanvas", m)
-	user = refresh(user)
-	uc := jwtClaims(t, user["access_token"].(string))
+	user, uc := refreshUntil(user, true)
 	if uc["sub"] != anaID || uc["kind"] != "human" || !audHas(uc["aud"], clientID) || uc["aud_also"] != nil {
 		t.Fatalf("ana's token: %v", uc)
 	}
@@ -198,7 +209,7 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	if code, out := exchange(secret); code == 200 {
 		t.Fatalf("deactivated agent exchanged a token: %v", out)
 	}
-	if c := jwtClaims(t, refresh(user)["access_token"].(string)); audHas(c["aud"], clientID) {
+	if _, c := refreshUntil(user, false); audHas(c["aud"], clientID) {
 		t.Fatalf("ana's next token still names the deactivated agent: %v", c)
 	}
 	olga.must(http.StatusNoContent, "DELETE", tb+"/agents/"+agentID, nil)
