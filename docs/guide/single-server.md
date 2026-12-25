@@ -118,4 +118,5 @@ until you copy them away. Nobody has measured how many people it serves. Keycloa
 months, which is an upgrade of Matura. One machine is one place: this is not a set-up for several regions. What watches it is
 `matura-compose status` and whatever you add.
 
-The containers' memory limits are 2.5 GB together. They are a first estimate, not a measurement.
+The containers' memory limits are 2.5 GB together. Measured in CI with one person signed in, all of them use about 0.8 GB,
+Keycloak 0.6 GB of it; memory grows with sessions and data.
