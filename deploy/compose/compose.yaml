@@ -136,7 +136,7 @@ services:
     #     "admin_user":"default","admin_password":"matura-valkey-development-0001","sslmode":"disable"}
     # Apps reach it, and the Postgres above, by these service names: run them on this Compose network.
     profiles: [valkey]
-    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    image: valkey/valkey:9-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
     environment:
       VALKEY_ADMIN_PASSWORD: matura-valkey-development-0001  # development only
     # Matura needs an ACL file, where the users it creates are kept, and a default user that needs a password
