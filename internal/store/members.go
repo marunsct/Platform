@@ -401,7 +401,7 @@ const changeOwners = "make, change or remove an owner"
 var errAgentMember = &InvalidError{Msg: "this is a service account or agent; change it under /v1/tenants/{tid}/agents"}
 
 // errLastOwner explains UM-4: a tenant always keeps at least one active owner.
-var errLastOwner = &InvalidError{Msg: "a tenant needs at least one active owner; make someone else owner first"}
+var errLastOwner = &InvalidError{Msg: "an organisation needs at least one active owner; make someone else owner first"}
 
 func checkNotLastOwner(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, cur Membership) error {
 	if cur.TenantRole != "owner" || cur.Status != "active" {

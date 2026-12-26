@@ -60,7 +60,7 @@ func TestDeactivatedMembers(t *testing.T) {
 
 	// the last active owner stays
 	out := owner.must(http.StatusUnprocessableEntity, "PATCH", members+owner.user.String(), map[string]any{"status": "deactivated"})
-	if d, _ := out["detail"].(string); d != "a tenant needs at least one active owner; make someone else owner first" {
+	if d, _ := out["detail"].(string); d != "an organisation needs at least one active owner; make someone else owner first" {
 		t.Fatalf("last owner: %v", out)
 	}
 	owner.must(http.StatusOK, "PATCH", members+second.user.String(), map[string]any{"status": "active"})

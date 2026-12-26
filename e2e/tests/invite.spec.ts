@@ -51,7 +51,7 @@ test("owner invites a person, who creates an account from the email and joins", 
   await page.reload();
   await loaded(page, "Invitations");
   await expect(row).toContainText("accepted");
-  await expect(row).toContainText("agentcanvas: builder");
+  await expect(row).toContainText("AgentCanvas: builder");
 });
 
 test("owner revokes an invitation after confirming", async ({ as }) => {

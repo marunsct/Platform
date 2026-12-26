@@ -6,6 +6,7 @@ import { useApp } from "../../app/context";
 import { QueryView } from "../../app/states";
 import type { MeterUse, UsageHistory as History } from "../../lib/types";
 import { Button, Table, Td, Th, THead } from "../../ui";
+import { locale } from "../../i18n";
 
 const FEW = 6;
 const ALL = 12;
@@ -17,7 +18,7 @@ function lastMonths(n: number): Date[] {
 }
 
 const yearAndMonth = (d: Date) => d.toISOString().slice(0, 7);
-const heading = (d: Date) => d.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
+const heading = (d: Date) => d.toLocaleDateString(locale, { month: "short", year: "numeric", timeZone: "UTC" });
 
 /** The meters of each app, both by name. */
 function byApp({ months, apps }: History) {

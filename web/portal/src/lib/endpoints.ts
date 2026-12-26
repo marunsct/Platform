@@ -170,6 +170,8 @@ export function endpoints(api: ApiClient) {
     createWorkspace: (tid: string, name: string) => api.post<Workspace>(`${t(tid)}/workspaces`, { name }),
     renameWorkspace: (tid: string, wid: string, name: string) =>
       api.patch<Workspace>(`${t(tid)}/workspaces/${wid}`, { name }),
+    setWorkspaceStatus: (tid: string, wid: string, status: "active" | "archived") =>
+      api.patch<Workspace>(`${t(tid)}/workspaces/${wid}`, { status }),
 
     roles: (app: string) => items(api.get<Items<Role>>(`/v1/apps/${encodeURIComponent(app)}/roles`)),
 
