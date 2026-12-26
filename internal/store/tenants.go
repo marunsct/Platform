@@ -109,7 +109,7 @@ const maxNameLength = 120
 
 // checkName checks the name of an organisation or a workspace.
 func checkName(name string) error {
-	if name == "" {
+	if strings.TrimSpace(name) == "" {
 		return invalid("name is required")
 	}
 	if utf8.RuneCountInString(name) > maxNameLength || strings.ContainsFunc(name, unicode.IsControl) {

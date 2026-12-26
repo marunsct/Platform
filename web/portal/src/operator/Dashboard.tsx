@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Building2, Users } from "lucide-react";
+import { useAppName } from "../app/appName";
 import { PageHeader, QueryView, formatDate } from "../app/states";
 import { Button, Card, DataTable, EmptyState, InlineAlert, Section, StatusBadge } from "../ui";
 import { operatorKeys, useOperatorApi, type TenantSummary } from "./api";
@@ -85,6 +86,7 @@ function ByStatus({ counts, render }: { counts: Record<string, number>; render: 
 export function DashboardPage() {
   const api = useOperatorApi();
   const navigate = useNavigate();
+  const appName = useAppName();
   const stats = useQuery({ queryKey: operatorKeys.stats, queryFn: api.stats });
   const [registering, setRegistering] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -168,7 +170,7 @@ export function DashboardPage() {
                     priority: 1,
                     cell: (a) => (
                       <Link to="/operator/apps/$slug" params={{ slug: a.app }} className="font-medium text-accent-text hover:underline">
-                        {a.app}
+                        {appName(a.app)}
                       </Link>
                     ),
                   },

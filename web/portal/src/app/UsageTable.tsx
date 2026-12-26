@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // What an organisation uses of what it may use, for its Settings and for its record in the operator area.
+import { useAppName } from "./appName";
 import type { Entitlements } from "../lib/types";
 import { Badge, Table, Td, Th, THead, Tr } from "../ui";
 
-function rows(e: Entitlements) {
+function rows(e: Entitlements, appName: (slug: string) => string) {
   const { limits, usage } = e;
   const count = (label: string, used: number, max: number | undefined) => ({
     label,
@@ -11,12 +12,12 @@ function rows(e: Entitlements) {
     limit: max === undefined || max < 0 ? "no limit" : String(max),
     full: max !== undefined && max >= 0 && used >= max,
   });
-  const apps = limits.apps === undefined || limits.apps.includes("*") ? "any app" : limits.apps.join(", ") || "none";
+  const apps = limits.apps === undefined || limits.apps.includes("*") ? "any app" : limits.apps.map(appName).join(", ") || "none";
   return [
     count("Members", usage.members, limits.max_members),
     count("Workspaces", usage.workspaces, limits.max_workspaces),
     count("Agents", usage.agents, limits.max_agents),
-    { label: "Apps enabled", used: usage.apps.join(", ") || "none", limit: apps, full: false },
+    { label: "Apps enabled", used: usage.apps.map(appName).join(", ") || "none", limit: apps, full: false },
     ...usage.meters.map((m) => ({
       label: `${m.meter} per ${m.period}`,
       used: String(m.used),
@@ -38,6 +39,7 @@ export function usageMeters({ limits, usage }: Entitlements): { label: string; u
 }
 
 export function UsageTable({ entitlements }: { entitlements: Entitlements }) {
+  const appName = useAppName();
   return (
     <Table>
       <THead>
@@ -48,7 +50,7 @@ export function UsageTable({ entitlements }: { entitlements: Entitlements }) {
         </tr>
       </THead>
       <tbody>
-        {rows(entitlements).map((r) => (
+        {rows(entitlements, appName).map((r) => (
           <Tr key={r.label}>
             <Td className="text-fg">{r.label}</Td>
             <Td className="tabular-nums">

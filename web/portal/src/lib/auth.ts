@@ -191,6 +191,10 @@ export class OidcAuth implements Auth {
       ? Promise.resolve(kept)
       : this.env
           .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
+          .catch(() => {
+            // the browser says no more than "Failed to fetch"
+            throw new Error(t("The sign-in service at {address} could not be reached. It may be down, or this browser may be blocking it.", { address: new URL(this.cfg.issuer).host }));
+          })
           .then(async (res) => {
             if (!res.ok) throw new Error(t("identity provider discovery failed ({status})", { status: res.status }));
             const { authorization_endpoint, token_endpoint, end_session_endpoint } = (await res.json()) as Endpoints;

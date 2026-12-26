@@ -194,7 +194,7 @@ func deleteRole(ctx context.Context, tx pgx.Tx, app App, r Role, v int64, defaul
 		return err
 	}
 	if held > 0 {
-		return invalid("role %q is held by %d grants; revoke them before deleting the role", r.Name, held)
+		return invalid("role %q is still held (%s); revoke it there before deleting the role", r.Name, counted(held, "grant"))
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM role_grant WHERE app_id = $1 AND role = $2`, app.ID, r.Name); err != nil {
 		return err
