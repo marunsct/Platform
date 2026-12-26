@@ -108,7 +108,7 @@ func decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+		problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+jsonProblem(err))
 		return false
 	}
 	return true

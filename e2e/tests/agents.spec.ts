@@ -71,6 +71,7 @@ for (const role of ["owner", "admin"] as Role[]) {
     await expect(row).not.toContainText(/[a-z0-9-]+: [a-z]/); // "app: role"
 
     await row.getByRole("button", { name: "Deactivate" }).click();
+    await page.getByRole("dialog", { name: /^Deactivate / }).getByRole("button", { name: "Deactivate" }).click();
     await expect(row.getByText("deactivated")).toBeVisible();
     await row.getByRole("button", { name: "Reactivate" }).click();
     await expect(row.getByText("active", { exact: true })).toBeVisible();

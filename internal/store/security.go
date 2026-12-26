@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -196,6 +197,14 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		if cur.OutsideClients == "off" && p.OutsideClients == "on" {
 			if err := requireOwner(ctx, tx, sc, tenantID, "let outside programs in"); err != nil {
 				return err
+			}
+		}
+		if same := p; cur.Version > 0 { // saved as it was: nothing for the audit log
+			same.TenantID, same.Version, same.UpdatedAt = cur.TenantID, cur.Version, cur.UpdatedAt
+			same.KeepAPIKeyMaxDays = cur.KeepAPIKeyMaxDays
+			if reflect.DeepEqual(same, cur) {
+				out = cur
+				return nil
 			}
 		}
 		v, err := nextVersion(ctx, tx)

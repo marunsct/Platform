@@ -20,6 +20,7 @@ import (
 // openAPIAliases maps operations the document lists as their own paths to the router pattern that serves them:
 // colon actions inside a path segment are dispatched by one handler on the wildcard.
 var openAPIAliases = map[string]string{
+	"GET /": "GET /{$}",
 	"POST /v1/apps/{app}/placements/{tid}:ready":                              "POST /v1/apps/{app}/placements/{tid}",
 	"POST /v1/apps/{app}/placements/{tid}:deleted":                            "POST /v1/apps/{app}/placements/{tid}",
 	"POST /v1/apps/{app}/bindings/{service}:ready":                            "POST /v1/apps/{app}/bindings/{service}",

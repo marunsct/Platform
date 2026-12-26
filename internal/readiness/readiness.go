@@ -64,6 +64,7 @@ type Chain struct {
 	OK     bool
 	Events int64
 	Reason string // first break, when not OK
+	New    bool   // of a tenant so new that its first check is still to come
 }
 
 // Tenant is one tenant's posture.
@@ -316,7 +317,9 @@ func summarise(f Facts) Summary {
 			continue
 		}
 		s.Tenants++
-		s.AuditChains++
+		if !t.Audit.New {
+			s.AuditChains++
+		}
 		if t.Audit.OK {
 			s.AuditChainsOK++
 		}

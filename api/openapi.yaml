@@ -114,6 +114,16 @@ tags:
 
 paths:
   # --- health and public pages ------------------------------------------------------------------------------------
+  /:
+    get:
+      operationId: frontDoor
+      x-stability: stable
+      summary: Leads a browser to the portal
+      tags: [health]
+      security: []
+      responses:
+        '302':
+          description: To `/portal/`.
   /healthz/live:
     get:
       operationId: live
