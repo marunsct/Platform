@@ -22,6 +22,7 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
   switch (page) {
     case "dashboard":
       stats();
+      apps();
       for (const status of ["suspended", "pending_deletion"]) read(operatorKeys.attention(status), () => get(`/admin/v1/tenants?${query({ status })}`));
       break;
     case "tenants": {

@@ -16,7 +16,7 @@ test("operator: Installation in the switcher, with the installation's counts", a
   await expect(page).toHaveURL(/\/portal\/operator\/?$/);
   await expect(page.getByRole("region", { name: "Organisations" })).toContainText("active");
   await expect(page.getByRole("region", { name: "Users" })).toContainText("active");
-  await expect(page.getByRole("row", { name: /agentcanvas/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /AgentCanvas/ })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Members" })).toHaveCount(0);
 });
 

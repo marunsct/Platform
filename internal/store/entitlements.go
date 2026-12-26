@@ -210,7 +210,7 @@ func checkMemberLimit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error 
 	}
 	if atLimit(l.MaxMembers, used) {
 		return &LimitError{Limit: "max_members", Max: l.MaxMembers, Used: used,
-			Msg: fmt.Sprintf("the plan allows %d members and the organisation has %d; remove someone or upgrade", *l.MaxMembers, used)}
+			Msg: fmt.Sprintf("the plan allows %s and the organisation has %d; remove someone or upgrade", counted(*l.MaxMembers, "member"), used)}
 	}
 	return nil
 }
@@ -230,7 +230,7 @@ func checkWorkspaceLimit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) err
 	}
 	if atLimit(l.MaxWorkspaces, used) {
 		return &LimitError{Limit: "max_workspaces", Max: l.MaxWorkspaces, Used: used,
-			Msg: fmt.Sprintf("the plan allows %d workspaces and the organisation has %d", *l.MaxWorkspaces, used)}
+			Msg: fmt.Sprintf("the plan allows %s and the organisation has %d", counted(*l.MaxWorkspaces, "workspace"), used)}
 	}
 	return nil
 }
@@ -355,4 +355,12 @@ func (s *Store) SetTenantPlan(ctx context.Context, sc Scope, tenantID uuid.UUID,
 		return auditOperator(ctx, tx, sc, tenantID, "tenant.plan.changed", data)
 	})
 	return out, err
+}
+
+// counted is "1 member" or "5 members".
+func counted(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
 }
