@@ -72,12 +72,12 @@ func createGrantNoted(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			return err
 		}
 		if !enabled {
-			return invalid("enable %s for this tenant before granting its roles", app.Slug)
+			return invalid("enable %s for this organisation before granting its roles", app.Slug)
 		}
 		// locked, so that a removal under way ends first and no grant outlives it
 		m, err := getMember(ctx, tx, tenantID, in.UserID, true)
 		if err != nil || m.Status != "active" {
-			return invalid("the user is not an active member of this tenant")
+			return invalid("the user is not an active member of this organisation")
 		}
 		var known bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_role WHERE app_id = $1 AND name = $2)`,
@@ -94,7 +94,7 @@ func createGrantNoted(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 				return err
 			}
 			if !ok {
-				return invalid("workspace does not exist in this tenant")
+				return invalid("workspace does not exist in this organisation")
 			}
 		}
 		out, err = insertGrant(ctx, tx, tenantID, app.ID, in, note)

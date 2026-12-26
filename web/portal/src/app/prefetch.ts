@@ -55,16 +55,16 @@ const TENANT_PAGES: Record<TenantPage, { member?: Reads; plain?: Reads; intent?:
     // the organisation's record says whether it moved to access only through roles
     manager: ({ ep }, t) => [queries.signupLinks(ep, t), queries.tenant(ep, t)],
   },
-  invitations: { admin: ({ ep }, t) => [queries.invitations(ep, t)], manager: ({ ep }, t) => [queries.signupLinks(ep, t)] },
+  invitations: { admin: ({ ep }, t) => [queries.invitations(ep, t), queries.apps(ep)], manager: ({ ep }, t) => [queries.signupLinks(ep, t)] },
   apps: {
     member: ({ ep }, t) => [queries.apps(ep), queries.tenantApps(ep, t), queries.workspaces(ep, t)],
     manager: ({ ep }, t) => [queries.bindings(ep, t)],
   },
   workspaces: { member: ({ ep }, t) => [queries.workspaces(ep, t)] },
   roles: { member: ({ ep }, t) => [queries.apps(ep), queries.tenantApps(ep, t)] },
-  agents: { admin: ({ ep }, t) => [queries.agents(ep, t)] },
+  agents: { admin: ({ ep }, t) => [queries.agents(ep, t), queries.apps(ep)] },
   audit: {},
-  scim: { admin: ({ ep }, t) => [queries.groupMappings(ep, t), queries.tenantApps(ep, t)], owner: ({ ep }, t) => [queries.scimTokens(ep, t)] },
+  scim: { admin: ({ ep }, t) => [queries.groupMappings(ep, t), queries.tenantApps(ep, t), queries.apps(ep)], owner: ({ ep }, t) => [queries.scimTokens(ep, t)] },
   sso: { admin: (c, t) => [queries.domains(c.ep, t), connection(c, t)] },
   settings: {
     admin: (c, t) => [
@@ -72,6 +72,7 @@ const TENANT_PAGES: Record<TenantPage, { member?: Reads; plain?: Reads; intent?:
       { queryKey: ["tenant", t, "portal"], queryFn: () => c.ep.portalSettings(t) },
       queries.supportAccess(c.ep, t),
       queries.entitlements(c.ep, t),
+      queries.apps(c.ep), // the names of the apps it uses
       queries.securityPolicy(c.ep, t),
       connection(c, t),
     ],

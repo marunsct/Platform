@@ -83,10 +83,13 @@ export function Dialog({ open, onClose, title, description, children, footer, on
     // backdropClose and once are read when open changes, and callers may change them with it
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-  // a dialog may be taken off the page while it is open
+  // a dialog may be taken off the page while it is open; only close() gives the focus back to what opened it
   useLayoutEffect(() => {
-    const s = slot.current!;
-    return () => modalClosed(s);
+    const [d, s] = [ref.current!, slot.current!];
+    return () => {
+      modalClosed(s);
+      if (d.open) d.close();
+    };
   }, []);
 
   const body = bare ? (

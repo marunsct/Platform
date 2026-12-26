@@ -68,11 +68,11 @@ function LaunchAgain({ items, org }: { items: LauncherItem[]; org: string }) {
 }
 
 /** An app's mark: its data: image when it has one, else the first letter of its name in the app's identity colour. */
-export function AppIcon({ item, size = "md" }: { item: Pick<LauncherItem, "icon" | "name">; size?: "sm" | "md" }) {
+export function AppIcon({ item, size = "md" }: { item: Pick<LauncherItem, "app" | "icon" | "name">; size?: "sm" | "row" | "md" }) {
   if (item.icon && /^data:image\/(png|svg\+xml|webp);base64,/i.test(item.icon)) {
-    return <img src={item.icon} alt="" className={`${size === "sm" ? "size-5" : "size-10"} shrink-0 rounded-sm object-contain`} />;
+    return <img src={item.icon} alt="" className={`${{ sm: "size-5", row: "size-7", md: "size-10" }[size]} shrink-0 rounded-sm object-contain`} />;
   }
-  return <Seal name={item.name} size={size === "sm" ? "sm" : "lg"} />;
+  return <Seal name={item.name} id={item.app} size={({ sm: "sm", row: "md", md: "lg" } as const)[size]} />;
 }
 
 const grid = "grid gap-3 sm:grid-cols-2 lg:grid-cols-3";
@@ -172,7 +172,18 @@ function LauncherEmpty({ tid, manager, org }: { tid: string; manager: boolean; o
   const enabled = apps.data?.some((a) => a.status === "enabled");
   if (apps.isPending) return <LauncherSkeleton />;
   return enabled ? (
-    <Card className="p-4 text-body text-fg-muted">{t("You have no role in any app here. Ask an admin of {organisation}.", { organisation: org })}</Card>
+    <Card className="p-4 text-body text-fg-muted">
+      {manager ? (
+        <>
+          {t("You have no role in any app here yet.")}{" "}
+          <Link to="/t/$tid/apps" params={{ tid }} className="text-accent-text underline">
+            {t("Manage app access")}
+          </Link>
+        </>
+      ) : (
+        t("You have no role in any app here. Ask an admin of {organisation}.", { organisation: org })
+      )}
+    </Card>
   ) : (
     <EmptyState
       icon={<AppWindow />}

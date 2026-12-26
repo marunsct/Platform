@@ -368,7 +368,10 @@ portal**.
 A **workspace** is a part of your organisation, such as a team. It matters only in apps that support it.
 
 1. Open **Workspaces** and click **New workspace**.
-2. Type a name and click **Create**.
+2. Type a name and click **Create**. No two workspaces may have the same name.
+
+When you no longer need one, open the **…** menu of its row and choose **Archive**. Nobody can work in it or be given a
+role in it, and nothing is deleted. **Restore** brings it back. The default workspace cannot be archived.
 
 ## How to set security rules
 

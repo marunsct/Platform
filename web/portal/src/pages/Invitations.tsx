@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useAppName } from "../app/appName";
 import { useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
@@ -63,6 +64,7 @@ export function InvitationsPage() {
 }
 
 function InvitationsContent() {
+  const appName = useAppName();
   const { ep } = useApp();
   const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
@@ -137,7 +139,7 @@ function InvitationsContent() {
           ))}
           {inv.app_roles?.map((r) => (
             <Badge key={r.app + r.role}>
-              {r.app}: {r.role}
+              {appName(r.app)}: {r.role}
             </Badge>
           ))}
         </div>

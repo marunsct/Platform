@@ -103,7 +103,7 @@ function Preview({ name, id, logo, accent, welcome }: { name: string; id: string
       <AccentLine accent={accent} />
       <div aria-hidden className="bg-bg p-3">
         <p className="text-body font-medium text-fg">Your apps</p>
-        {welcome ? <p className="truncate text-small text-fg-muted">{welcome}</p> : null}
+        {welcome ? <p className="wrap-anywhere text-small text-fg-muted">{welcome}</p> : null}
         <div className="mt-2 grid grid-cols-2 gap-2">
           {["First app", "Second app"].map((app) => (
             <div key={app} className="rounded-md border border-border bg-bg-elevated p-3 text-small text-fg-muted">

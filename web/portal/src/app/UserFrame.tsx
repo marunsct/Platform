@@ -39,7 +39,12 @@ function OrganisationMenu({ list, current }: { list: MyTenant[]; current?: strin
           {list.map((org) => {
             const own = externalPortal(org);
             const here = org.id === current;
-            const label = <span className="min-w-0 flex-1 truncate">{org.name}</span>;
+            const label = (
+              <span className="min-w-0 flex-1 truncate">
+                {org.name}
+                {list.some((o) => o.id !== org.id && o.name === org.name) ? <span className="ml-1.5 font-mono text-small text-fg-muted">{org.slug}</span> : null}
+              </span>
+            );
             return own ? (
               <a key={org.id} role="menuitem" tabIndex={-1} href={own} rel="noopener noreferrer" onClick={close} aria-current={here ? "true" : undefined} className={cx(entry, here && "font-medium !text-fg")}>
                 {label}

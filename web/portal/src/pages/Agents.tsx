@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, KeyRound, Plus, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useAppName } from "../app/appName";
 import { accessChanged, useEnabledApps } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
@@ -124,6 +125,7 @@ export function AgentsPage() {
 }
 
 function AgentsContent() {
+  const appName = useAppName();
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -242,7 +244,7 @@ function AgentsContent() {
                         <div className="flex flex-wrap gap-1 max-sm:justify-end">
                           {held.map((g) => (
                             <Badge key={g.id}>
-                              {g.app}: {g.role}
+                              {appName(g.app)}: {g.role}
                             </Badge>
                           ))}
                         </div>

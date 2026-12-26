@@ -151,7 +151,7 @@ export function InviteDialog({
         open={open}
         onClose={onClose}
         title="Invite someone"
-        description="They get an email with a link to join. They sign in, or create an account, with this address."
+        description="They get a link to join, by email where this installation sends mail. They sign in, or create an account, with this address."
         submitLabel={list.length > 1 ? `Send ${list.length} invitations` : "Send invitation"}
         loading={invite.isPending}
         error={error || undefined}
