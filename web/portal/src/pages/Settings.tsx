@@ -14,6 +14,7 @@ import { AssistantSettings, useAssistantSettings } from "./settings/Assistant";
 import { PortalSettings, usePortalSettings } from "./settings/Portal";
 import type { SupportAccess, SupportDecision, SupportPolicy, Tenant } from "../lib/types";
 import { Button, DataTable, EmptyState, Field, FormDialog, Input, Meter, RadioCards, Section, StatusBadge, useToast } from "../ui";
+import { locale } from "../i18n";
 
 const UsageHistory = lazy(() => import("./settings/UsageHistory").then((m) => ({ default: m.UsageHistory })));
 
@@ -23,7 +24,7 @@ const POLICIES: Record<SupportPolicy, { label: string; text: string }> = {
   off: { label: "Off", text: "Operators cannot ask for access. Choosing this ends access that is running and requests that are waiting." },
 };
 
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const when = (iso: string) => new Date(iso).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 
 function Policy({ tenant, owner }: { tenant: Tenant; owner: boolean }) {
   const { ep } = useApp();

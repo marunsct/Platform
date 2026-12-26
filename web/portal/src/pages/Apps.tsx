@@ -2,10 +2,10 @@
 import { lazy, Suspense, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AppWindow, ChevronRight, Plus } from "lucide-react";
+import { AppWindow, ChevronRight, Plus, Search } from "lucide-react";
 import { useApp } from "../app/context";
 import { AdminPage } from "../app/AdminPage";
-import { launchHref, useLauncher } from "../app/Launcher";
+import { AppIcon, launchHref, useLauncher } from "../app/Launcher";
 import { grantPages, idGroups, memberName, useMembersById, useMemberSearch } from "../app/people";
 import { accessChanged, people } from "../app/collections";
 import { optimisticList, optimisticPages } from "../app/optimistic";
@@ -14,7 +14,7 @@ import { Card, ErrorState, LoadingRows, PageHeader, QueryView, errorText } from 
 import { bindingKeys, bindingPlace, checkSentence, waitingWho, type Binding } from "../lib/bindings";
 import { AppData } from "./AppData";
 import type { App, DefaultRoleChoice, Grant, TenantApp, Workspace } from "../lib/types";
-import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, InfiniteList, Seal, Select, StatusBadge, useToast } from "../ui";
+import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, InfiniteList, Input, Select, StatusBadge, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 /** An enabled app with at most this many grants starts open. */
@@ -191,7 +191,10 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
   // read only while they are shown, and the people they name with them
   const grants = useInfiniteQuery({ ...grantPages(ep, tid, { app: app.slug }), enabled: shown });
   const held = (grants.data?.pages ?? []).map((p) => p.items.filter((g) => g.app === app.slug && g.status === "active"));
-  const byId = useMembersById(tid, held.flatMap((gs) => idGroups(gs.map((g) => g.subject_id)))).byId;
+  const holders = useMembersById(tid, held.flatMap((gs) => idGroups(gs.map((g) => g.subject_id))));
+  const byId = holders.byId;
+  // the members' list leaves out agents and service accounts, which hold roles too
+  const agents = useQuery({ ...queries.agents(ep, tid), enabled: canManage && !holders.pending && held.flat().some((g) => !byId.has(g.subject_id)) });
   // counted here once all are read, so that a change shows at once
   const granted = grants.data && !grants.hasNextPage ? held.flat().length : (ta?.roles_granted ?? 0);
   const grantsChanged = () => {
@@ -288,7 +291,7 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
   const wsName = new Map(workspaces.map((w) => [w.id, w.name]));
   const who = (g: Grant) => {
     const m = byId.get(g.subject_id);
-    return m ? memberName(m) : g.subject_id.slice(0, 8);
+    return m ? memberName(m) : (agents.data?.find((a) => a.id === g.subject_id)?.name ?? g.subject_id.slice(0, 8));
   };
   const bodyId = `app-${app.slug}`;
 
@@ -308,7 +311,7 @@ function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
               <ChevronRight aria-hidden className={cx("size-4 transition-transform", shown && "rotate-90")} />
             </button>
           ) : null}
-          <Seal name={app.name} id={app.id} size="lg" />
+          <AppIcon item={{ app: app.slug, name: app.name, icon: app.manifest?.launch?.icon }} size="md" />
           <div className="min-w-0 flex-1 basis-40">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-heading break-words text-fg">{app.name}</h2>
@@ -439,10 +442,14 @@ export function AppsPage() {
   );
 }
 
+/** A search field appears above the list when there are more apps than this. */
+const SEARCH_FROM = 8;
+
 function AppList() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const [search, setSearch] = usePageSearch<{ open?: string }>();
+  const [find, setFind] = useState("");
   const bindings = useQuery({ ...queries.bindings(ep, tid), enabled: canManage });
   const apps = useQuery(queries.apps(ep));
   const tenantApps = useQuery(queries.tenantApps(ep, tid));
@@ -472,9 +479,13 @@ function AppList() {
                 const now = all.map((a) => a.slug).filter((s) => (s === slug ? open : enabled.has(s) && isOpen(s)));
                 setSearch({ open: now.join(",") || NONE });
               };
+              const needle = find.trim().toLowerCase();
+              const found = all.filter((a) => !needle || a.name.toLowerCase().includes(needle) || a.slug.includes(needle));
               return (
                 <div className="flex flex-col gap-3">
-                  {[...all]
+                  {all.length > SEARCH_FROM ? <Input type="search" aria-label="Search apps" placeholder="Search by name" value={find} onChange={(e) => setFind(e.target.value)} className="sm:max-w-xs" /> : null}
+                  {found.length === 0 ? <EmptyState icon={<Search />} title="No app matches">Try another name.</EmptyState> : null}
+                  {found
                     .sort((a, b) => Number(enabled.has(b.slug)) - Number(enabled.has(a.slug)) || a.name.localeCompare(b.name))
                     .map((a) => (
                       <AppCard

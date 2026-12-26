@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
+import { useAppName } from "../app/appName";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { JoinPolicy } from "../app/JoinPolicy";
@@ -60,6 +61,7 @@ export function MembersPage() {
   const open = listed.find((m) => m.user_id === search.member) ?? (named.length ? byId.get(named[0]!) : undefined) ?? null;
   // the app roles of the people shown, a page at a time
   const grants = useGrantsOf(tid, [...pages.map((p) => p.items.map((m) => m.user_id)), named].filter((ids) => ids.length));
+  const appName = useAppName();
   const tenantApps = useQuery(queries.tenantApps(ep, tid));
   const apps = useQuery(queries.apps(ep));
   const tenant = useQuery({ ...queries.tenant(ep, tid), enabled: canManage });
@@ -68,7 +70,7 @@ export function MembersPage() {
   const linkLabel = (id: string | null | undefined) => links.data?.items.find((l) => l.id === id)?.label;
   useCommand({ id: "member.invite", label: "Invite people", run: () => setInviting(true), when: canManage });
 
-  const rolesOf = (uid: string) => (grants.get(uid) ?? []).map((g) => `${g.app}: ${g.role}`);
+  const rolesOf = (uid: string) => (grants.get(uid) ?? []).map((g) => `${appName(g.app)}: ${g.role}`);
 
   /** How many apps a person can open: those they hold a role in, and for an owner those with an owner role. */
   const appCount = useMemo(() => {

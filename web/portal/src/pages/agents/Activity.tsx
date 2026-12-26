@@ -4,6 +4,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Download } from "lucide-react";
+import { useAppName } from "../../app/appName";
 import { mergeNames, sentence } from "../../app/auditSentences";
 import { useApp } from "../../app/context";
 import { idGroups, memberName, useMembersById } from "../../app/people";
@@ -226,7 +227,8 @@ function Decisions({ tid, id }: { tid: string; id: string }) {
 function Head({ tid, agent }: { tid: string; agent: Agent }) {
   const people = useMembersById(tid, idGroups([agent.owner_id]));
   const owner = agent.owner_id ? people.byId.get(agent.owner_id) : undefined;
-  const roles = (agent.grants ?? []).filter((g) => g.status === "active").map((g) => `${g.app}: ${g.role}`);
+  const appName = useAppName();
+  const roles = (agent.grants ?? []).filter((g) => g.status === "active").map((g) => `${appName(g.app)}: ${g.role}`);
   const facts: [string, ReactNode][] = [
     ["Owner", owner ? memberName(owner) : agent.owner_id ? agent.owner_id.slice(0, 8) : "Nobody"],
     ["Last token", agent.last_token_at ? <time dateTime={agent.last_token_at}>{relative(agent.last_token_at)}</time> : "None recorded yet"],

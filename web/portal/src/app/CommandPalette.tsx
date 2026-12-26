@@ -5,14 +5,15 @@
 import { useState } from "react";
 import { useNavigate, useMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Building2, ExternalLink, Keyboard, LayoutList, Server, Sparkles, UserPlus, UserRound, Zap } from "lucide-react";
+import { ArrowRight, Bot, Building2, ExternalLink, FolderKanban, Keyboard, Layers, LayoutList, Server, Sparkles, UserPlus, UserRound, Zap } from "lucide-react";
 import { useAssistantOpener } from "./assistant";
+import { useCollections } from "./collections";
 import { usePageCommands } from "./commands";
 import { useApp } from "./context";
 import { launchHref, useLauncher } from "./Launcher";
 import { OPERATOR_NAV, TENANT_NAV, tenantNav } from "./nav";
 import { pageIn } from "./organisations";
-import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
+import { keys, queries, useCurrentTenant, useMe, useTenants } from "./queries";
 import { useInOperatorArea, useNavTenant } from "./Rail";
 import { isMac, useSingleKeys } from "./shortcuts";
 import { rememberTenant } from "./theme";
@@ -55,6 +56,9 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
     queryFn: () => ep.members(tid, { q: search, limit: "8" }).then((r) => r.items),
     enabled: open && here && wanted,
   });
+  const workspaces = useQuery({ ...queries.workspaces(ep, tid), enabled: open && here && wanted });
+  const collections = useCollections(tid, open && here && wanted && may.canManage);
+  const agents = useQuery({ ...queries.agents(ep, tid), enabled: open && here && wanted && may.canManage });
   const admin = open && installation && wanted;
   const foundTenants = useQuery({
     queryKey: ["operator", "palette", "tenants", search],
@@ -101,6 +105,16 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
     }
   }
   if (here && wanted) {
+    const hit = (name: string) => name.toLowerCase().includes(search.toLowerCase());
+    for (const w of (workspaces.data ?? []).filter((w) => hit(w.name)).slice(0, 5)) {
+      commands.push({ id: `workspace-${w.id}`, group: t("Workspaces"), label: w.name, matched: true, icon: <FolderKanban aria-hidden />, run: to("/t/$tid/workspaces", { tid }, { search: { q: w.name } }) });
+    }
+    for (const c of (collections.data ?? []).filter((c) => hit(c.name)).slice(0, 5)) {
+      commands.push({ id: `collection-${c.id}`, group: t("Role collections"), label: c.name, matched: true, icon: <Layers aria-hidden />, run: to("/t/$tid/collections/$id", { tid, id: c.id }) });
+    }
+    for (const a of (agents.data ?? []).filter((a) => hit(a.name)).slice(0, 5)) {
+      commands.push({ id: `agent-${a.id}`, group: t("Agents"), label: a.name, matched: true, icon: <Bot aria-hidden />, run: to("/t/$tid/agents", { tid }, { search: { q: a.name } }) });
+    }
     for (const m of members.data ?? []) {
       const name = m.display_name || m.email || m.user_id.slice(0, 8);
       commands.push({

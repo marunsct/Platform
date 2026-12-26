@@ -27,8 +27,12 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
       void navigate({ to: "/operator/tenants/$tenantId", params: { tenantId: t.id } });
     },
   });
+  // an address is not called wrong while it is still being typed
+  const [left, setLeft] = useState(false);
   const badSlug = slug !== "" && !validSlug(slug);
-  const ready = !!form.name.trim() && validSlug(slug) && /^[^\s@]+@[^\s@]+$/.test(form.email.trim());
+  const email = form.email.trim();
+  const goodEmail = /^[^\s@]+@[^\s@]+$/.test(email);
+  const ready = !!form.name.trim() && validSlug(slug) && goodEmail;
   const set = (change: Partial<typeof empty>) => {
     create.reset(); // what the server refused is being changed
     setForm((f) => ({ ...f, ...change }));
@@ -42,7 +46,7 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
       open={open}
       onClose={close}
       title="New organisation"
-      description="The owner gets an email invitation and has the organisation once they accept it. You do not become a member."
+      description="The owner gets an invitation and has the organisation once they accept it. You do not become a member."
       size="lg"
       submitLabel="Create organisation"
       loading={create.isPending}
@@ -83,8 +87,8 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
               )}
             </Field>
           </div>
-          <Field label="Owner's email" error={errors.email}>
-            {(id) => <Input id={id} type="email" autoComplete="off" value={form.email} onChange={(e) => set({ email: e.target.value })} />}
+          <Field label="Owner's email" error={errors.email ?? (left && email && !goodEmail ? "Enter an email address, such as ana@example.com." : undefined)}>
+            {(id) => <Input id={id} type="email" autoComplete="off" onBlur={() => setLeft(true)} value={form.email} onChange={(e) => set({ email: e.target.value })} />}
           </Field>
         </>
       )}

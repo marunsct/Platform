@@ -207,8 +207,8 @@ describe("changing an agent's roles", () => {
     await closed();
     expect(done).toEqual(["grant canvas:keeper", "revoke canvas:runner", "grant notes:reader"]);
     expect(await screen.findByText("Roles of Report bot changed")).toBeTruthy();
-    expect(await screen.findByText("canvas: keeper")).toBeTruthy();
-    expect(screen.queryByText("canvas: runner")).toBeNull();
+    expect(await screen.findByText("Canvas: keeper")).toBeTruthy();
+    expect(screen.queryByText("Canvas: runner")).toBeNull();
   });
 
   it("takes a role away with No role", async () => {

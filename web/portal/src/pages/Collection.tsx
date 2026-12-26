@@ -8,13 +8,14 @@ import { AppWindow, ChevronRight, Ellipsis, Link2, Mail, Pencil, Plus, Users } f
 import { AdminPage } from "../app/AdminPage";
 import { accessChanged, APPLYING_MS, ChipPicker, collectionKeys, fullAccess, itemKey, itemWords, people, sendItem, useEnabledApps, type EnabledApp } from "../app/collections";
 import { useApp } from "../app/context";
+import { AppIcon } from "../app/Launcher";
 import { memberName, useMemberSearch } from "../app/people";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { LoadingRows, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import { ApiError } from "../lib/api";
 import { everyPage } from "../lib/endpoints";
 import type { Invitation, RoleCollection, RoleCollectionAssignment, RoleCollectionItem, RoleCollectionPatch, Workspace } from "../lib/types";
-import { Badge, Button, Card, Checkbox, Combobox, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, IconButton, InlineAlert, Input, Menu, MenuItem, Seal, StatusBadge, Switch, Tabs, Tooltip, useToast, type Column } from "../ui";
+import { Badge, Button, Card, Checkbox, Combobox, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, IconButton, InlineAlert, Input, Menu, MenuItem, StatusBadge, Switch, Tabs, Tooltip, useToast, type Column } from "../ui";
 import { NameFields } from "./Collections";
 import { usePageSearch } from "./usePageSearch";
 import { VIRTUAL_ABOVE, VirtualTable } from "./VirtualTable";
@@ -70,7 +71,7 @@ function AppRoleCard({ app, items, workspaces, disabled, onChange }: { app: Enab
   return (
     <Card role="group" aria-label={app.name} className="p-4">
       <div className="mb-3 flex items-center gap-2.5">
-        <Seal name={app.name} id={app.id} />
+        <AppIcon item={{ app: app.slug, name: app.name, icon: app.manifest?.launch?.icon }} size="row" />
         <h2 className="text-heading break-words text-fg">{app.name}</h2>
       </div>
       {app.roles.length === 0 ? <p className="text-small text-fg-muted">This app has no roles.</p> : null}

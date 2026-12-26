@@ -264,6 +264,21 @@ func revokeOnChange(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, typ stri
 	return err
 }
 
+// taken says in words what a unique constraint a person can run into stands for.
+var taken = map[string]string{
+	"role_grant_unique_active": "this role was already granted there",
+	"tenant_domain_pkey":       "this domain was already added",
+	"app_role_pkey":            "the app already has a role with this name",
+}
+
+// alreadyThere explains a refused duplicate: in words when the constraint is one of taken, else with its name.
+func alreadyThere(constraint string) string {
+	if words, ok := taken[constraint]; ok {
+		return words
+	}
+	return strings.TrimSuffix(constraint, "_key")
+}
+
 // mapErr turns driver errors into the package's errors.
 func mapErr(err error) error {
 	if err == nil {
@@ -276,7 +291,7 @@ func mapErr(err error) error {
 	if errors.As(err, &pg) {
 		switch pg.Code {
 		case "23505":
-			return fmt.Errorf("%w: %s", ErrConflict, strings.TrimSuffix(pg.ConstraintName, "_key"))
+			return conflictf("%s", alreadyThere(pg.ConstraintName))
 		case "23503":
 			return invalid("refers to something that does not exist (%s)", pg.ConstraintName)
 		case "23514":

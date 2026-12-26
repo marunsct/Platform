@@ -1155,7 +1155,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"usually because the sign-in account was deleted and made again. Ask the operator of this installation to "+
 			"delete the old account (Installation, then Users), then try again.")
 	case errors.Is(err, store.ErrConflict):
-		problem(w, http.StatusConflict, "conflict", err.Error())
+		// the code says that it is a conflict; the detail is for people
+		problem(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), store.ErrConflict.Error()+": "))
 	case errors.Is(err, store.ErrVersion):
 		problem(w, http.StatusPreconditionFailed, "version-mismatch", "changed since you read it; reload and retry")
 	case errors.As(err, &oo):

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { KeyRound, Plus, RefreshCw } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useAppName } from "../app/appName";
 import { CodeValue } from "../app/CodeValue";
 import { accessChanged, useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
@@ -32,6 +33,7 @@ export function ScimPage() {
 }
 
 function ScimContent() {
+  const appName = useAppName();
   const { ep } = useApp();
   const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
@@ -192,11 +194,11 @@ function ScimContent() {
                 label="Group to role mappings"
                 rows={list}
                 rowKey={(m) => m.id}
-                rowName={(m) => (m.collection_id ? `${m.group}, collection ${collectionName(m)}` : `${m.group}, ${m.role} in ${m.app}`)}
+                rowName={(m) => (m.collection_id ? `${m.group}, collection ${collectionName(m)}` : `${m.group}, ${m.role} in ${appName(m.app ?? "")}`)}
                 empty={<EmptyState icon={<RefreshCw />} title="No mappings" ask="empty">Map an identity-provider group to an app role so its members get access automatically.</EmptyState>}
                 columns={[
                   { id: "group", header: "Group", priority: 1, cell: (m) => <span className="font-medium break-words text-fg">{m.group}</span> },
-                  { id: "app", header: "App", cell: (m) => (m.collection_id ? "—" : m.app) },
+                  { id: "app", header: "App", cell: (m) => (m.collection_id ? "—" : appName(m.app ?? "")) },
                   { id: "role", header: "Role", cell: (m) => (m.collection_id ? `Collection: ${collectionName(m)}` : m.role) },
                 ]}
                 actions={canManage ? (m) => [{ label: "Remove", danger: true, onSelect: () => setRemoving(m) }] : undefined}
@@ -268,7 +270,7 @@ function ScimContent() {
                 <Combobox
                   id={id}
                   placeholder="Choose…"
-                  options={(apps.data ?? []).map((a) => ({ value: a.app, label: a.app }))}
+                  options={(apps.data ?? []).map((a) => ({ value: a.app, label: appName(a.app) }))}
                   value={mapping?.app ?? ""}
                   onChange={(app) => setMapping((m) => m && { ...m, app, role: app === m.app ? m.role : "" })}
                 />
@@ -300,7 +302,7 @@ function ScimContent() {
             ? ""
             : removing.collection_id
               ? `People who hold the roles of the collection ${collectionName(removing)} only because they are in the group ${removing.group} lose them. Roles granted by hand stay.`
-              : `People who hold ${removing.role} in ${removing.app} only because they are in the group ${removing.group} lose it. Roles granted by hand stay.`
+              : `People who hold ${removing.role} in ${appName(removing.app ?? "")} only because they are in the group ${removing.group} lose it. Roles granted by hand stay.`
         }
         confirmLabel="Remove mapping"
       />

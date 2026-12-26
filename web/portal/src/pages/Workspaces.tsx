@@ -8,12 +8,12 @@ import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import type { Workspace } from "../lib/types";
-import { Badge, Button, DataTable, EmptyState, Field, FilterBar, FormDialog, Input, StatusBadge, useToast } from "../ui";
+import { Badge, Button, ConfirmDialog, DataTable, EmptyState, Field, FilterBar, FormDialog, Input, StatusBadge, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 const PENDING = "pending-";
 
-function NameDialog({ open, title, initial, submitLabel, onClose, onSave }: { open: boolean; title: string; initial: string; submitLabel: string; onClose: () => void; onSave: (name: string) => void }) {
+function NameDialog({ open, title, initial, taken, submitLabel, onClose, onSave }: { open: boolean; title: string; initial: string; /** The names of the others. */ taken: string[]; submitLabel: string; onClose: () => void; onSave: (name: string) => void }) {
   const [name, setName] = useState(initial);
   // each opening starts from what it is about
   const [was, setWas] = useState(open);
@@ -21,9 +21,11 @@ function NameDialog({ open, title, initial, submitLabel, onClose, onSave }: { op
     setWas(open);
     if (open) setName(initial);
   }
+  // two of the same name could not be told apart where a role is given in one of them
+  const double = taken.some((n) => n.trim().toLowerCase() === name.trim().toLowerCase());
   return (
-    <FormDialog open={open} onClose={onClose} title={title} submitLabel={submitLabel} disabled={!name.trim()} onSubmit={() => onSave(name.trim())}>
-      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} placeholder="e.g. Marketing" />}</Field>
+    <FormDialog open={open} onClose={onClose} title={title} submitLabel={submitLabel} disabled={!name.trim() || double} onSubmit={() => onSave(name.trim())}>
+      <Field label="Name" error={double ? "Another workspace has this name." : undefined}>{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} placeholder="e.g. Marketing" />}</Field>
     </FormDialog>
   );
 }
@@ -36,6 +38,7 @@ export function WorkspacesPage() {
   const [search, setSearch] = usePageSearch<{ q?: string }>();
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<Workspace | null>(null);
+  const [archiving, setArchiving] = useState<Workspace | null>(null);
   const workspaces = useQuery(queries.workspaces(ep, tid));
   useCommand({ id: "workspace.new", label: "New workspace", run: () => setCreating(true), when: canManage });
   const settled = () => void qc.invalidateQueries({ queryKey: keys.workspaces(tid) });
@@ -71,6 +74,23 @@ export function WorkspacesPage() {
     onError: (e, { w }, rollback) => {
       rollback?.();
       toast.error(`Couldn't rename ${w.name}`, errorText(e));
+    },
+    onSettled: settled,
+  });
+
+  const setStatus = useMutation({
+    mutationFn: ({ w, status }: { w: Workspace; status: "active" | "archived" }) => ep.setWorkspaceStatus(tid, w.id, status),
+    onMutate: ({ w, status }) => {
+      setArchiving(null);
+      return optimisticList<Workspace>(qc, keys.workspaces(tid), { update: (x) => (x.id === w.id ? { ...x, status } : x) });
+    },
+    onSuccess: (w) => {
+      qc.setQueryData<Workspace[]>(keys.workspaces(tid), (ws) => ws?.map((x) => (x.id === w.id ? w : x)));
+      toast.success(`${w.name} ${w.status === "archived" ? "archived" : "restored"}`);
+    },
+    onError: (e, { w, status }, rollback) => {
+      rollback?.();
+      toast.error(`Couldn't ${status === "archived" ? "archive" : "restore"} ${w.name}`, errorText(e));
     },
     onSettled: settled,
   });
@@ -114,7 +134,7 @@ export function WorkspacesPage() {
                     priority: 1,
                     cell: (w) => (
                       <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium break-words text-fg">{w.name}</span>
+                        <span className="font-medium wrap-anywhere text-fg">{w.name}</span>
                         {w.is_default ? <Badge>default</Badge> : null}
                         {w.id.startsWith(PENDING) ? <Badge>saving</Badge> : null}
                       </span>
@@ -123,20 +143,41 @@ export function WorkspacesPage() {
                   { id: "status", header: "Status", cell: (w) => <StatusBadge kind="user" status={w.status} /> },
                   { id: "updated", header: "Updated", className: "text-fg-muted", cell: (w) => formatDate(w.updated_at) },
                 ]}
-                actions={canManage ? (w) => [{ label: "Rename", disabled: w.id.startsWith(PENDING), onSelect: () => setRenaming(w) }] : undefined}
+                actions={
+                  canManage
+                    ? (w) => [
+                        { label: "Rename", disabled: w.id.startsWith(PENDING), onSelect: () => setRenaming(w) },
+                        // the default one takes whatever names no workspace, and stays
+                        ...(w.is_default
+                          ? []
+                          : w.status === "archived"
+                            ? [{ label: "Restore", onSelect: () => setStatus.mutate({ w, status: "active" }) }]
+                            : [{ label: "Archive", disabled: w.id.startsWith(PENDING), onSelect: () => setArchiving(w) }]),
+                      ]
+                    : undefined
+                }
               />
             </>
           );
         }}
       </QueryView>
-      <NameDialog open={creating} title="New workspace" initial="" submitLabel="Create" onClose={() => setCreating(false)} onSave={(n) => create.mutate(n)} />
+      <NameDialog open={creating} title="New workspace" initial="" taken={workspaces.data?.map((w) => w.name) ?? []} submitLabel="Create" onClose={() => setCreating(false)} onSave={(n) => create.mutate(n)} />
       <NameDialog
         open={renaming !== null}
         title="Rename workspace"
         initial={renaming?.name ?? ""}
+        taken={workspaces.data?.filter((w) => w.id !== renaming?.id).map((w) => w.name) ?? []}
         submitLabel="Save"
         onClose={() => setRenaming(null)}
         onSave={(n) => renaming && rename.mutate({ w: renaming, name: n })}
+      />
+      <ConfirmDialog
+        open={archiving !== null}
+        onClose={() => setArchiving(null)}
+        onConfirm={() => archiving && setStatus.mutate({ w: archiving, status: "archived" })}
+        title={`Archive ${archiving?.name ?? ""}?`}
+        description="Nobody can work in it or be given a role in it until you restore it. Nothing is deleted."
+        confirmLabel="Archive"
       />
     </>
   );

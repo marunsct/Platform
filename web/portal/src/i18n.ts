@@ -7,7 +7,7 @@ let texts: Record<string, string> | undefined;
 /** The page's language, as chosen when it started. */
 export let language = "en";
 
-/** For dates and numbers; undefined follows the browser, as an installation with one language does. */
+/** For dates and numbers: the way the browser asks for the page's language, so that both read as one. */
 export let locale: string | undefined;
 
 /** What stands between two sentences that are texts of their own. */
@@ -28,7 +28,10 @@ export function t(text: string, values?: Record<string, string | number>): strin
  * when they cannot be had, the page is in English.
  */
 export async function loadLanguage(offered: string[] | undefined, stored: string | null, wanted: readonly string[]): Promise<void> {
-  if (!offered) return;
+  if (!offered) {
+    locale = wanted.find((w) => w.split("-")[0] === "en") ?? "en";
+    return;
+  }
   const short = (tag: string | null) => tag?.split("-")[0] ?? "";
   const found = [stored, ...wanted].map(short).find((l) => offered.includes(l)) ?? offered[0]!;
   if (found === "ja") {

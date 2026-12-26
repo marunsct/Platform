@@ -1,0 +1,1 @@
+import{st as e}from"./vendor-Dt3UO27Q.js";import{cn as t,en as n,zt as r}from"./index-vNn8rO6j.js";function i(i){let{ep:a}=t();return e({queryKey:r.sso(i),queryFn:async()=>{try{return await a.sso(i)}catch(e){if(e instanceof n&&e.notFound)return null;throw e}}})}export{i as t};
