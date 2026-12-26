@@ -307,7 +307,7 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			return err
 		}
 		if !policy.AllowsEmail(in.Email) {
-			return invalid("this tenant only invites addresses in %s", strings.Join(policy.AllowedEmailDomains, ", "))
+			return invalid("this organisation only invites addresses in %s", strings.Join(policy.AllowedEmailDomains, ", "))
 		}
 		if err := checkInvitedRoles(ctx, tx, tenantID, in.AppRoles); err != nil {
 			return err
@@ -403,7 +403,7 @@ func checkInvitedRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles
 				return err
 			}
 			if !ok {
-				return invalid("workspace %s is not in this tenant", r.WorkspaceID)
+				return invalid("workspace %s is not in this organisation", r.WorkspaceID)
 			}
 		}
 	}
