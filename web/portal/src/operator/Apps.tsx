@@ -123,7 +123,7 @@ function Record({ app }: { app: App }) {
       value: app.manifest.launch?.url ? <span className="font-mono text-small break-all">{app.manifest.launch.url}</span> : "none: members cannot open it from the portal",
     },
     { label: "Description", value: app.manifest.launch?.description || "none" },
-    { label: "Icon", value: <AppIcon item={{ name: app.name, icon: app.manifest.launch?.icon }} /> },
+    { label: "Icon", value: <AppIcon item={{ app: app.slug, name: app.name, icon: app.manifest.launch?.icon }} /> },
   ];
   return (
     <Card>
@@ -290,7 +290,7 @@ function Roles({ app }: { app: App }) {
             <Button size="sm" variant="ghost" onClick={() => setEditing({ role: r, perms })}>
               Edit
             </Button>
-            <Button size="sm" variant="danger-ghost" onClick={() => setDeleting(r)} disabled={r.is_default} title={r.is_default ? "The default role cannot be deleted" : undefined}>
+            <Button size="sm" variant="danger-ghost" aria-label={`Delete ${r.name}`} onClick={() => setDeleting(r)} disabled={r.is_default} title={r.is_default ? "The default role cannot be deleted" : undefined}>
               Delete
             </Button>
           </div>

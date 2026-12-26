@@ -837,6 +837,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: agents' names instead of ids among an app's roles; apps by name and logo, not by address name, on every page
+  (directory sync, members, agents, invitations, usage, dashboard), in one colour everywhere; dates in the page's
+  language; long names and welcome lines wrap; the focus returns to the button that opened a dialog; the reason when the
+  sign-in service cannot be reached.
+- API: the detail of a 409 `conflict` no longer starts with `conflict: ` or names a database constraint where a person
+  can cause it. Compare the problem type, not the detail. A name of only spaces is refused (422).
+
 - **An audit log with a number spelled `1000000.0` or `1e6` in its data verifies**: the labels of a database server could hold
   one, and the check then reported the event as changed. Events recorded before keep their hash and are still reported.
 - **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
@@ -1056,6 +1063,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- Portal: archive and restore workspaces, a search above long app lists, and role collections, workspaces and agents in
+  the search box (Ctrl K).
+
 - **Japanese (preview).** `MATURA_LANGUAGES=en,ja` (chart: `maturad.languages`; one server: `init --languages en,ja`) shows the
   sign-in pages, the invitation page, the portal's frame and people's own pages in Japanese to browsers that ask for it; a
   person chooses on **My account**. The admin's pages and mails are still English. The realm needs the languages too: the
@@ -1079,7 +1089,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `NewAPIKeys`), and routes of the sign-in kits that take bearer tokens take keys too once `MATURA_URL` and
   `MATURA_APP_SECRET` are set ([guide](docs/guide/api-keys.md)).
 - **Matura on one small server.** `scripts/matura-compose` runs a production Compose file with TLS and passwords of its own:
-  `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)).
+  `init`, `up`, `status`, `backup`, `restore`, `upgrade` and `rollback` ([guide](docs/guide/single-server.md)). `adopt` moves a
+  development stack with its data there, and back ([guide](docs/guide/single-server.md#move-a-development-stack-here)).
+- **`maturad keys rewrap` and `maturad keys status`** rotate the key-encryption key without an operator token
+  ([guide](docs/guide/key-rotation.md#local-key-encryption-key)).
 - **Apps write their own actions into the organisation's audit log**: `POST /v1/apps/{app}/tenants/{tid}/audit`, and in the
   SDKs `AuditQueue` (Python, Go) and `auditQueue` (TypeScript), which send events beside the request. They are recorded as
   `app.event.<app>.<name>`, with the agent or person the app names as actor

@@ -79,7 +79,7 @@ func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)
 
 // command runs the subcommand in args: none serves, `migrate` migrates the database and exits (`migrate --check` only
 // says what it would apply), `reconcile` compares the database with Keycloak and the data servers (reconcile.go), `operator`
-// gives or takes away the operator role (operator.go), and `version` says which build this is and needs no configuration.
+// gives or takes away the operator role (operator.go), `keys` re-seals the stored secrets (keys.go), and `version` says which build this is and needs no configuration.
 func command(ctx context.Context, log *slog.Logger, args []string) error {
 	switch {
 	case len(args) == 0:
@@ -115,9 +115,14 @@ func command(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 		return operatorCommand(ctx, os.Stdout, os.Stderr, args[1:])
+	case len(args) >= 1 && args[0] == "keys":
+		if err := setLogLevel(); err != nil {
+			return err
+		}
+		return keysCommand(ctx, os.Stdout, os.Stderr, args[1:])
 	}
 	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate [--check], maturad reconcile "+
-		"[--after-restore] [--repair] [--json], maturad operator add|remove <email> or maturad version", args)
+		"[--after-restore] [--repair] [--json], maturad operator add|remove <email>, maturad keys rewrap|status or maturad version", args)
 }
 
 // run serves until ctx ends.
