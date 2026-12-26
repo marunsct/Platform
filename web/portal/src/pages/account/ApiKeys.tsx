@@ -202,7 +202,7 @@ export function NewKeyDialog({ holder, onClose, onMade }: { holder?: Holder; onC
             >
               {mine.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name}
+                  {mine.some((o) => o.id !== t.id && o.name === t.name) ? `${t.name} (${t.slug})` : t.name}
                 </option>
               ))}
             </Select>

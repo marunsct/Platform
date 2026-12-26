@@ -2,6 +2,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { Combobox } from "./Combobox";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Input } from "./Input";
@@ -207,4 +208,27 @@ describe("ConfirmDialog", () => {
     fireEvent.submit(field.closest("form")!);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
+});
+
+it("gives the focus back when it is taken off the page while open", () => {
+  function Page() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Open it</button>
+        {open ? (
+          <Dialog open onClose={() => setOpen(false)} title="Short-lived">
+            text
+          </Dialog>
+        ) : null}
+      </>
+    );
+  }
+  const closed = vi.spyOn(HTMLDialogElement.prototype, "close");
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Open it" }));
+  closed.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(closed).toHaveBeenCalled(); // the browser returns the focus then
+  closed.mockRestore();
 });

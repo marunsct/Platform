@@ -12,6 +12,7 @@ import { Badge, Button, cx, Details, EmptyState, FilterBar, InfiniteList, Table,
 import { INSTALLATION_GROUPS, mergeNames, reported, sentence, TENANT_GROUPS, type ActionGroup } from "./auditSentences";
 import { auditQuery } from "./queries";
 import { ErrorState, Forbidden, LoadingRows, errorText } from "./states";
+import { locale } from "../i18n";
 
 const FILTERS = ["actor", "action", "from", "to", "via"] as const;
 type FilterName = (typeof FILTERS)[number];
@@ -102,10 +103,10 @@ function EventRow({ event: e, names, open, toggle, measure, index }: RowProps) {
   return (
     <tr ref={measure} data-index={index} role="row" onClick={toggle} className="cursor-pointer border-b border-border last:border-b-0 hover:bg-bg-subtle">
       <Td role="cell" data-label="When" className="whitespace-nowrap text-fg-muted">
-        {new Date(e.time).toLocaleString()}
+        {new Date(e.time).toLocaleString(locale)}
       </Td>
       <Td role="cell" data-label="Actor">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-all">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 break-all sm:min-w-40">
           {by ? (
             <span className="wrap-anywhere">
               {by.actor}
@@ -251,7 +252,7 @@ export function AuditLog({ filter, queryKey, load, installation }: AuditLogProps
           items={(data) => data.pages.flatMap((p) => p.items)}
           skeleton={<LoadingRows />}
           renderError={(error, retry) => <ErrorState error={error} onRetry={retry} />}
-          empty={<EmptyState icon={<ScrollText />} title="No events match" />}
+          empty={<EmptyState icon={<ScrollText />} title="No events match">{filter.fromDay && filter.toDay && filter.fromDay > filter.toDay ? "The day under From is after the day under To." : undefined}</EmptyState>}
         >
           {(events) => (
             <>

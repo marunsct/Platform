@@ -9,10 +9,11 @@ import { AdminPage } from "../app/AdminPage";
 import { collectionKeys, useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
+import { AppIcon } from "../app/Launcher";
 import { queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText } from "../app/states";
 import type { App, RoleCollection } from "../lib/types";
-import { Badge, Button, DataTable, EmptyState, Field, FilterBar, FormDialog, Input, Seal, StatusBadge } from "../ui";
+import { Badge, Button, DataTable, EmptyState, Field, FilterBar, FormDialog, Input, StatusBadge } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 const MARKS = 4;
@@ -21,11 +22,11 @@ const MARKS = 4;
 function AppMarks({ collection, apps }: { collection: RoleCollection; apps: App[] }) {
   const slugs = [...new Set(collection.items.map((i) => i.app))];
   if (!slugs.length) return <span className="text-fg-subtle">—</span>;
-  const named = slugs.map((s) => apps.find((a) => a.slug === s) ?? { id: s, name: s });
+  const named = slugs.map((s) => apps.find((a) => a.slug === s) ?? { id: s, slug: s, name: s, manifest: undefined });
   return (
     <span className="inline-flex items-center gap-1" title={named.map((a) => a.name).join(", ")}>
       {named.slice(0, MARKS).map((a) => (
-        <Seal key={a.id} name={a.name} id={a.id} size="sm" />
+        <AppIcon key={a.id} item={{ app: a.slug, name: a.name, icon: a.manifest?.launch?.icon }} size="sm" />
       ))}
       {named.length > MARKS ? <span className="text-small text-fg-muted">+{named.length - MARKS}</span> : null}
       <span className="sr-only">{named.map((a) => a.name).join(", ")}</span>
