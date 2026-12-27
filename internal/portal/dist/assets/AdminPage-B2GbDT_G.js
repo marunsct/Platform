@@ -1,0 +1,1 @@
+import{J as e,R as t,Wt as n,z as r}from"./index-DH3dWTkz.js";import{jt as i}from"./vendor-CWR4-zBJ.js";var a=i();function o({title:i,what:o,children:s}){let{loading:c,canView:l}=n();return c||!l?a.jsxs(a.Fragment,{children:[a.jsx(e,{title:i}),c?a.jsx(t,{}):a.jsx(r,{what:o})]}):a.jsx(a.Fragment,{children:s})}export{o as t};

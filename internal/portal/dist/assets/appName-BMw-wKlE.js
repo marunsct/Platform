@@ -1,0 +1,1 @@
+import{st as e}from"./vendor-CWR4-zBJ.js";import{Ht as t,cn as n}from"./index-DH3dWTkz.js";function r(){let{ep:r}=n(),{data:i}=e(t.apps(r));return e=>i?.find(t=>t.slug===e)?.name??e}export{r as t};
