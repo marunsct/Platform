@@ -6,6 +6,7 @@ package api
 import (
 	"container/list"
 	"context"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -264,6 +266,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.handle(mux, "GET /healthz/live", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	s.handle(mux, "GET /healthz/ready", s.ready)
+	// whoever types the bare address wants to sign in
+	s.handle(mux, "GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/portal/", http.StatusFound) })
 	s.handle(mux, "GET /invitations/accept", s.acceptPageHandler)
 	s.handle(mux, "GET /agents/consent", s.consentPageHandler)
 	s.handle(mux, "GET /invitations/preview", s.limitPublic(s.previewInvitation))
@@ -590,6 +594,10 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) served(mux *http.ServeMux) http.Handler {
 	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.countUntrustedForwarded(r)
+		if strings.IndexByte(r.URL.Path, 0) >= 0 { // no name or id holds one, and Postgres takes none
+			problem(w, http.StatusBadRequest, "bad-request", "the address holds a null character")
+			return
+		}
 		// the deadline covers everything the request waits for, authentication included: nothing then keeps a
 		// database connection for longer, however long a lock is held
 		if limit := s.requestLimit(r); limit > 0 {
@@ -1208,8 +1216,37 @@ func bodyRefused(w http.ResponseWriter, err error) {
 			fmt.Sprintf("the request body is over %d MiB, the most this endpoint takes", large.Limit>>20))
 		return
 	}
-	problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+	problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+jsonProblem(err))
 }
+
+// jsonProblem says what is wrong with a JSON body without the names of Go's types.
+func jsonProblem(err error) string {
+	var wrong *json.UnmarshalTypeError
+	if !errors.As(err, &wrong) {
+		return strings.TrimPrefix(err.Error(), "json: ")
+	}
+	want := "another kind of value"
+	switch t := wrong.Type; {
+	case t == nil:
+	case t.Kind() == reflect.String, t.Implements(textType), reflect.PointerTo(t).Implements(textType):
+		want = "a string"
+	case t.Kind() == reflect.Bool:
+		want = "true or false"
+	case t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64:
+		want = "a number"
+	case t.Kind() == reflect.Slice, t.Kind() == reflect.Array:
+		want = "a list"
+	case t.Kind() == reflect.Struct, t.Kind() == reflect.Map:
+		want = "an object"
+	}
+	what := "the body"
+	if wrong.Field != "" {
+		what = strconv.Quote(wrong.Field)
+	}
+	return what + " must be " + want + ", not " + wrong.Value
+}
+
+var textType = reflect.TypeFor[encoding.TextUnmarshaler]()
 
 // decode reads the request body, one JSON value and nothing after it, into v. It answers the request itself when that
 // fails.

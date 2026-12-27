@@ -82,7 +82,7 @@ func (s *Server) signInEvents(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(into); err != nil {
-		problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+err.Error())
+		problem(w, http.StatusBadRequest, "bad-request", "invalid JSON body: "+jsonProblem(err))
 		return
 	}
 	if len(reports) == 0 || len(reports) > maxSignInEvents {
