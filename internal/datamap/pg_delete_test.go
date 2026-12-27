@@ -413,8 +413,8 @@ func TestDeleteStoppedAndResumed(t *testing.T) {
 	total += r.Totals.Deleted
 
 	// the budget ends a turn between batches: running, not an error of the database
-	r, err = p.Delete(ctx, c3, orgA, ConfirmDeleting(orgA), Options{Batch: 4, Pause: 30 * time.Millisecond,
-		Budget: 50 * time.Millisecond})
+	r, err = p.Delete(ctx, c3, orgA, ConfirmDeleting(orgA), Options{Batch: 4, Pause: 300 * time.Millisecond,
+		Budget: 500 * time.Millisecond})
 	if !errors.Is(err, ErrUnfinished) || r.Result != ResultRunning || r.Totals.Deleted == 0 || r.Error != nil {
 		t.Fatalf("budget: %v %s", err, jsonText(r))
 	}

@@ -13,6 +13,7 @@ import { IconButton } from "../ui/IconButton";
 import { Input } from "../ui/Input";
 import { Menu, MenuItem } from "../ui/Menu";
 import { Skeleton } from "../ui/Spinner";
+import { locale } from "../i18n";
 
 const GROUPS = ["Today", "Earlier this week", "Older"] as const;
 
@@ -158,9 +159,9 @@ export function History({
                       >
                         <span className="flex items-baseline gap-2">
                           <span className="min-w-0 flex-1 truncate text-body">{name(c)}</span>
-                          <span className="shrink-0 text-caption text-fg-muted">{new Date(c.updated_at).toLocaleString(undefined, WHEN[group])}</span>
+                          <span className="shrink-0 text-caption text-fg-muted">{new Date(c.updated_at).toLocaleString(locale, WHEN[group])}</span>
                         </span>
-                        <span className="block text-caption text-fg-muted">kept until {new Date(c.expires_at).toLocaleDateString(undefined, day)}</span>
+                        <span className="block text-caption text-fg-muted">kept until {new Date(c.expires_at).toLocaleDateString(locale, day)}</span>
                       </button>
                       <IconButton
                         size="sm"

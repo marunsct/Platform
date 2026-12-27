@@ -114,6 +114,8 @@ func (s *Server) tenantFacts(ctx context.Context) (readiness.Facts, error) {
 			SSOCertificateExpiresAt: p.SSOCertificateExpiresAt, DomainsFailingCheck: p.DomainsFailingCheck}
 		if t.Status == "active" {
 			t.Audit = chain(chains[t.ID], f.Now)
+			c := chains[t.ID]
+			t.Audit.New = c.CheckedAt == nil && c.FirstBreak == nil && f.Now.Sub(p.Tenant.CreatedAt) < auditCheckAge
 		}
 		f.Tenants = append(f.Tenants, t)
 	}

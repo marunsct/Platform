@@ -32,6 +32,7 @@ max_items: 50
 
 operations:
   # health, public pages and the portal itself: not API calls the assistant makes
+  frontDoor: {class: never}
   live: {class: never}
   ready: {class: never}
   trustPage: {class: never}

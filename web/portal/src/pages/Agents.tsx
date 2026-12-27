@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, KeyRound, Plus, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useAppName } from "../app/appName";
 import { accessChanged, useEnabledApps } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
@@ -124,6 +125,7 @@ export function AgentsPage() {
 }
 
 function AgentsContent() {
+  const appName = useAppName();
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -133,6 +135,7 @@ function AgentsContent() {
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [rotating, setRotating] = useState<Agent | null>(null);
+  const [stopping, setStopping] = useState<Agent | null>(null);
   const [changing, setChanging] = useState<string | null>(null);
   const agents = useQuery(queries.agents(ep, tid));
   const [keysOf, setKeysOf] = useState<string | null>(null);
@@ -242,7 +245,7 @@ function AgentsContent() {
                         <div className="flex flex-wrap gap-1 max-sm:justify-end">
                           {held.map((g) => (
                             <Badge key={g.id}>
-                              {g.app}: {g.role}
+                              {appName(g.app)}: {g.role}
                             </Badge>
                           ))}
                         </div>
@@ -266,7 +269,7 @@ function AgentsContent() {
                     { label: "Change roles", onSelect: () => setChanging(a.id) },
                     ...(a.kind === "service" ? [{ label: "API keys", onSelect: () => setKeysOf(a.id) }] : []),
                     { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
-                    { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: toggling, onSelect: () => toggle.mutate(a) },
+                    { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: toggling, onSelect: () => (a.status === "active" ? setStopping(a) : toggle.mutate(a)) },
                     {
                       label: "Delete",
                       danger: true,
@@ -306,6 +309,17 @@ function AgentsContent() {
         </Suspense>
       ) : null}
       <SecretDialog tid={tid} agent={secret} onClose={() => setSecret(null)} />
+      <ConfirmDialog
+        open={stopping !== null}
+        onClose={() => setStopping(null)}
+        onConfirm={() => {
+          if (stopping) toggle.mutate(stopping);
+          setStopping(null);
+        }}
+        title={`Deactivate ${stopping?.name ?? ""}?`}
+        description="Its tokens and keys are refused straight away, so whatever runs with them stops. You can reactivate it."
+        confirmLabel="Deactivate"
+      />
       <ConfirmDialog
         open={rotating !== null}
         onClose={() => setRotating(null)}

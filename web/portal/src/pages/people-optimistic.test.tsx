@@ -146,9 +146,12 @@ describe("a refused change is taken back", () => {
     expect(screen.queryByRole("row", { name: /Sales/ })).toBeNull();
   });
 
-  it("deactivating an agent", async () => {
-    renderPortal("/t/t1/agents", { ...signedIn("owner"), "GET /v1/tenants/t1/agents": items(agent), "PATCH /v1/tenants/t1/agents/r1": refused });
+  it("deactivating an agent, after asking", async () => {
+    const { calls } = renderPortal("/t/t1/agents", { ...signedIn("owner"), "GET /v1/tenants/t1/agents": items(agent), "PATCH /v1/tenants/t1/agents/r1": refused });
     press(await row(/Robot/), "Deactivate");
+    const asked = await screen.findByRole("dialog", { name: "Deactivate Robot?" });
+    expect(calls.some((c) => c.startsWith("PATCH "))).toBe(false);
+    press(asked, "Deactivate");
     await told("Couldn't change status");
     press(await row(/Robot/), "Deactivate");
   });

@@ -579,7 +579,7 @@ check(done(r) and account(fresh) and account(fresh)["emailVerified"] and links(f
       f"a first social sign-in makes a confirmed account: {page_kind(r)} {text(r)[:200] if not done(r) else ''}")
 unsure = social_address("unsure")
 s, r = first_login(as_github, unsure)
-check(not done(r) and account(unsure) and not account(unsure)["emailVerified"] and "verify" in text(r).lower(),
+check(not done(r) and account(unsure) and not account(unsure)["emailVerified"] and "open the link" in text(r).lower(),
       f"an address the provider is not trusted for is confirmed by mail before the sign-in ends: {text(r)[:200]}")
 r = follow(s, s.get(mail_link(unsure), allow_redirects=False))
 check(done(r) and account(unsure)["emailVerified"], f"and the mailed link finishes it: {page_kind(r)} {text(r)[:200]}")

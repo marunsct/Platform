@@ -280,7 +280,7 @@ func TestOpenAPIStatuses(t *testing.T) {
 
 	doc := loadOpenAPI(t)
 	// pages and probes, which answer no problem but those they list
-	noDefault := []string{"GET /healthz/live", "GET /healthz/ready", "GET /.well-known/oauth-protected-resource",
+	noDefault := []string{"GET /", "GET /healthz/live", "GET /healthz/ready", "GET /.well-known/oauth-protected-resource",
 		"GET /invitations/accept", "GET /agents/consent", "GET /portal/", "GET /portal/config.json", "GET /o/{slug}"}
 	declared := map[string]map[string]bool{} // by route
 	for path, item := range doc["paths"].(map[string]any) {

@@ -25,6 +25,7 @@ import (
 // queryCounter counts the queries that hold a piece of text.
 type queryCounter struct {
 	text string
+	urls testdb.URLs
 	n    atomic.Int64
 }
 
@@ -52,6 +53,7 @@ func counted(t *testing.T, text string, opts ...func(*api.Server)) (*httptest.Se
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	counter.urls = urls
 	local, err := secrets.NewLocal("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +79,18 @@ func TestReadinessWalksNoAuditChain(t *testing.T) {
 	reads.n.Store(0)
 
 	got := statuses(t, op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil))
+	if got["install-audit-chain"] != "fail" || got["tenant-audit-chain"] != "not-applicable" {
+		t.Fatalf("a new organisation's chain reads %s, the installation's %s", got["tenant-audit-chain"], got["install-audit-chain"])
+	}
+	super, err := pgx.Connect(context.Background(), reads.urls.Super)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer super.Close(context.Background())
+	if _, err := super.Exec(context.Background(), `UPDATE tenant SET created_at = created_at - interval '2 days'`); err != nil {
+		t.Fatal(err)
+	}
+	got = statuses(t, op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil))
 	if got["install-audit-chain"] != "fail" || got["tenant-audit-chain"] != "fail" {
 		t.Fatalf("chains nobody verified read %s and %s", got["install-audit-chain"], got["tenant-audit-chain"])
 	}

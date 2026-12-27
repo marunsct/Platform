@@ -8,6 +8,7 @@ import { keys, useMe } from "./queries";
 import { errorText } from "./states";
 import type { SupportAccess, SupportDecision } from "../lib/types";
 import { useToast } from "../ui";
+import { locale } from "../i18n";
 
 /** "1 hour 30 minutes". */
 export function spoken(minutes: number): string {
@@ -47,8 +48,8 @@ export function useSupportDecision(tid: string) {
 /** "14:30", with the date when that is not today. */
 export function until(iso: string): string {
   const at = new Date(iso);
-  const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return at.toDateString() === new Date().toDateString() ? time : `${time} on ${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+  const time = at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === new Date().toDateString() ? time : `${time} on ${at.toLocaleDateString(locale, { month: "short", day: "numeric" })}`;
 }
 
 /**

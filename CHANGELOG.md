@@ -837,6 +837,21 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: agents' names instead of ids among an app's roles; apps by name and logo, not by address name, on every page
+  (directory sync, members, agents, invitations, usage, dashboard), in one colour everywhere; dates in the page's
+  language; long names and welcome lines wrap; the focus returns to the button that opened a dialog; the reason when the
+  sign-in service cannot be reached.
+- API: the detail of a 409 `conflict` no longer starts with `conflict: ` or names a database constraint where a person
+  can cause it. Compare the problem type, not the detail. A name of only spaces is refused (422).
+- The bare address of an installation leads to the portal instead of "404 page not found".
+- A new organisation is no longer counted as one whose audit log fails to verify until its first check
+  (`tenant-audit-chain` in the readiness report, and the trust page).
+- An address with a null character is refused (400) instead of failing (500), and a JSON body of the wrong kind is
+  explained without Go's type names.
+- Sign-up and password pages say what to do ("Choose a password", its length before you type, "No email yet?") in
+  English and Japanese. Take the new Keycloak image for it.
+- Saving a security policy as it was writes no audit event. The portal asks before it deactivates an agent.
+
 - **An audit log with a number spelled `1000000.0` or `1e6` in its data verifies**: the labels of a database server could hold
   one, and the check then reported the event as changed. Events recorded before keep their hash and are still reported.
 - **Sign-ins go on while maturad is restarted or replaced:** Keycloak's extension asks once more when the connection to
@@ -1055,6 +1070,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Development sign-in starts as the README's user and offers the test users used before in this browser.
 
 ### Added
+
+- Portal: archive and restore workspaces, a search above long app lists, and role collections, workspaces and agents in
+  the search box (Ctrl K).
 
 - **Japanese (preview).** `MATURA_LANGUAGES=en,ja` (chart: `maturad.languages`; one server: `init --languages en,ja`) shows the
   sign-in pages, the invitation page, the portal's frame and people's own pages in Japanese to browsers that ask for it; a

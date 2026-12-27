@@ -373,6 +373,9 @@ var Catalogue = []Control{
 		Fix:  "Investigate the first break reported by GET /v1/tenants/{tid}/audit:verify; history was changed outside maturad.",
 		Refs: refs(soc2, "CC7.2", iso, "A.8.15"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
+			if t.Audit.New {
+				return NotApplicable, "a new organisation, whose first check is still to come"
+			}
 			return check(t.Audit.OK, fmt.Sprintf("%d events verified", t.Audit.Events), chainFailure(t.Audit.Reason))
 		},
 	},

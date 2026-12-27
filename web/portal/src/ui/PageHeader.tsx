@@ -33,7 +33,7 @@ export function PageHeader({
     <div className="mb-6 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
       <div className="min-w-0">
         <h1 className="text-title break-words text-fg">{title}</h1>
-        {description ? <div className="mt-1 text-body text-fg-muted">{description}</div> : null}
+        {description ? <div className="mt-1 text-body wrap-anywhere text-fg-muted">{description}</div> : null}
       </div>
       {actions || secondary?.length ? (
         <div className="flex flex-wrap items-center gap-2">
