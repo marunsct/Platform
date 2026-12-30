@@ -5,12 +5,12 @@ go 1.27.5
 require (
 	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/anthropics/anthropic-sdk-go/v2 v2.26.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/beevik/etree v1.8.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
-	github.com/jackc/pgx/v5 v5.13.0
-	github.com/russellhaering/goxmldsig v1.6.1
+	github.com/jackc/pgx/v5 v5.14.1
+	github.com/russellhaering/goxmldsig v1.6.2
 	golang.org/x/sync v0.25.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -23,7 +23,7 @@ require (
 	github.com/invopop/jsonschema v0.14.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
 	github.com/pb33f/ordered-map/v2 v2.3.1 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v0.0.1 // indirect
