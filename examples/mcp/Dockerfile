@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # The sample MCP server on this checkout's Python SDK. From the repository's root: docker build -f examples/mcp/Dockerfile .
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 COPY sdk/python /src/sdk/python
 COPY examples/mcp/pyproject.toml examples/mcp/uv.lock examples/mcp/server.py examples/mcp/agent.py /src/examples/mcp/
 WORKDIR /src/examples/mcp
