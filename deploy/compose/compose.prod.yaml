@@ -16,7 +16,7 @@ x-once: &once # does one thing and ends
 services:
   postgres:
     <<: *service
-    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     # 60 connections: maturad, Keycloak (20) and OpenFGA (10) stay well below
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=60"]
     environment:
