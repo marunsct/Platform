@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # The sample app on this checkout's Python SDK. From the repository's root: docker build -f examples/fastapi/Dockerfile .
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 COPY sdk/python /sdk
 # the versions of the SDK's lock file
 RUN pip install --no-cache-dir uv==0.13.5 \
